@@ -9,10 +9,14 @@
 /* §2.1 HP SRAM banks [HW] */
 #define C5_BANK1_START        0x40820000
 #define C5_BANK1_END          0x40840000
+#define C5_BANK1_UPPER        0x40830000   /* §3.3: the half a snapshot is written to */
 #define C5_BANK2_START        0x40840000
 #define C5_ROM_RESERVED_START 0x4085f4f8   /* §2.2: up to 0x40860000 ROM heap state; never write [HW] */
 
-/* §3.2 SRAM owner register [HW]; used by the RX engine in phase 1 */
+/* §3.3 most words of one snapshot [HW] */
+#define C5_SNAPSHOT_MAX       16380
+
+/* §3.2 SRAM owner register [HW]; 0 = both banks belong to the CPU */
 #define C5_SRAM_OWNER_REG     0x60095004u
 
 /* §7.1 RX gain [HW] */

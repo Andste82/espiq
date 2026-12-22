@@ -9,6 +9,8 @@ typedef struct {
     uint64_t last_tune_hz;
     int32_t last_gain;
     int fail_tune;
+    int snapshots, fail_snapshot;
+    uint32_t last_count;
 } fake_calls_t;
 
 extern fake_calls_t fake_calls;

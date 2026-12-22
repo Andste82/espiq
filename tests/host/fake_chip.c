@@ -79,6 +79,20 @@ static espiq_err_t f_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *act
     return ESPIQ_OK;
 }
 
+/* Word k: I = k mod 1024 - 512, Q = 3, junk in the ignored bits. */
+static espiq_err_t f_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
+{
+    static uint32_t w[16380];
+    (void)p;
+    fake_calls.snapshots++;
+    fake_calls.last_count = n;
+    if (fake_calls.fail_snapshot) return ESPIQ_ERR_HW;
+    for (uint32_t k = 0; k < n; k++) w[k] = ((k + 512u) & 0x3ffu) | 3u << 10 | 0xabc00000u;
+    *words = w;
+    return ESPIQ_OK;
+}
+static const espiq_rx_engine_t rx_engine = {.mirrored = true, .snapshot = f_snapshot};
+
 static espiq_err_t f_temp(int16_t *t) { *t = 3150; return ESPIQ_OK; }
 
 const espiq_chip_t fake_chip = {
@@ -86,5 +100,6 @@ const espiq_chip_t fake_chip = {
     .caps = f_caps,
     .tune = f_tune,
     .set_gain = f_gain,
+    .rx = &rx_engine,
     .temperature = f_temp,
 };

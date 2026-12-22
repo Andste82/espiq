@@ -23,6 +23,10 @@ void phy_force_rx_gain(int force, int index);
 /* §2.5 bring-up through the RF-test API (CONFIG_ESP_PHY_ENABLE_CERT_TEST) [HW] */
 void esp_phy_test_start_stop(uint8_t v);
 
+/* §3.3 dump engine snapshot from librftest.a [HW]/[RE]: count - 1, 0, 0, rate code * 2, then zeros. Blocks. */
+void adctrig(uint32_t n, uint32_t mode, uint32_t b, uint32_t rate, uint32_t a4, uint32_t gmode, uint32_t gain_a,
+             uint32_t gain_b, uint32_t a8);
+
 /* §6.2 PHY private state; int16 at +30 = RF PLL offset in kHz [RE] */
 extern uint8_t phy_param[];
 

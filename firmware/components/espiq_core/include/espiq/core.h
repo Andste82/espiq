@@ -22,11 +22,13 @@ extern "C" {
 #endif
 
 /* Frame output. begin() returns room for a payload of up to *cap bytes (a control frame never needs more than
- * ESPIQ_MIN_PAYLOAD), or NULL if no buffer is free; commit() completes and queues the frame. Control frames have
- * priority and are never dropped by the transport (PROTOCOL.md 3.5). */
+ * ESPIQ_MIN_PAYLOAD), or NULL if no buffer is free; commit() completes and queues the frame, with a CRC-32 if pcrc
+ * is set (always for control frames). Control frames are never dropped by the transport as long as a host reads
+ * (PROTOCOL.md 3.5). commit() of a DATA frame never waits: it returns false if there is no room, and the core
+ * offers the same samples again later. */
 typedef struct {
-    uint8_t *(*begin)(void *ctx, size_t *cap);
-    void (*commit)(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len);
+    uint8_t *(*begin)(void *ctx, uint8_t kind, size_t *cap);
+    bool (*commit)(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc);
     void *ctx;
 } espiq_out_t;
 
@@ -53,6 +55,15 @@ typedef struct {
     uint16_t sinfo_period_ms;
 } espiq_stream_settings_t;
 
+/* A running snapshot: captured at once, then sent as fast as the transport takes it. */
+typedef struct {
+    const uint32_t *words;   /* owned by the chip's RX engine */
+    uint32_t count, next;    /* samples captured; index of the next one to send */
+    uint64_t freq_hz;        /* tuning at the capture: a live change afterwards does not alter these samples */
+    int32_t gain_cdb;
+    uint32_t sinfo_ms;       /* time of the last SINFO */
+} espiq_snapshot_t;
+
 typedef struct {
     const espiq_chip_t *chip;
     const espiq_caps_t *caps;
@@ -63,6 +74,10 @@ typedef struct {
     espiq_stream_settings_t set[ESPIQ_MAX_SID + 1];
     uint8_t state[ESPIQ_MAX_SID + 1];
     uint32_t epoch[ESPIQ_MAX_SID + 1];
+    espiq_snapshot_t snap;         /* half duplex: at most one stream runs */
+    uint32_t now_ms;               /* time of the last espiq_core_poll() */
+    bool announce;                 /* SINFO and EVT STREAM_STATE are due after the current RSP */
+    uint8_t announce_sid;
     int32_t freq_corr_ppb;
     uint16_t link_max_payload;     /* min(device, host) after GET_INFO; ESPIQ_MIN_PAYLOAD before */
 
@@ -85,6 +100,11 @@ void espiq_core_send_boot(espiq_core_t *c);
 
 /* Handles one received frame (a CMD now; TX DATA in later phases). Matches espiq_frame_fn. */
 void espiq_core_on_frame(void *core, const espiq_frame_t *f);
+
+/* Stream work: sends at most one DATA frame and the reports that are due. Call it from the control loop. now_ms is
+ * any monotonic millisecond clock (it may wrap). Returns how long the caller may wait for host bytes before the next
+ * call: 0 while samples are ready, else a few milliseconds. */
+uint32_t espiq_core_poll(espiq_core_t *c, uint32_t now_ms);
 
 /* For the transport's DATA length check (PROTOCOL.md 3.3 step 2). Matches espiq_len_check_fn. */
 bool espiq_core_len_check(void *core, uint8_t kind, uint8_t sid, uint16_t len);

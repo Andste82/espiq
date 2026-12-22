@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
 # The ESP32-C5 chip layer. WHOLE_ARCHIVE keeps memory.c's reservations, which nothing references by name.
-idf_component_register(SRCS "chip.c" "radio.c" "caps.c" "memory.c"
+idf_component_register(SRCS "chip.c" "radio.c" "rx.c" "caps.c" "memory.c"
                        INCLUDE_DIRS "."
                        REQUIRES espiq_hal
                        PRIV_REQUIRES esp_phy esp_hw_support nvs_flash heap soc

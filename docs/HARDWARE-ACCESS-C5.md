@@ -234,6 +234,11 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
   ring by hand. [HW]
 - probe: `OWNSNIFF code` samples the owner register from a 20 µs timer ISR while `adctrig` runs → `0x10200`. [HW]
 
+- **ESPIQ firmware** (`chips/esp32c5/rx.c`, profiles 2 and 3, `tests/hw/snapshot.py`): orientation correct after the
+  Q negation, level equal within 0.3 dB between 20 and 80 MSa/s and between ci16 and ci8, both bands. A 1 kHz step of
+  the LO moves the line by 1 kHz within ±200 Hz (one snapshot resolves no better). 16 380 ci16 samples reach the host
+  in ≈ 90 ms including the settings. Wi-Fi bursts saturate single snapshots at 2440 MHz and gain 76. [HW]
+
 ### 3.4 Starting a ring
 
 1. Buffers allocated, bank optionally filled with a sentinel (`0xa5a0055a`) for checking.
@@ -349,8 +354,7 @@ Conclusions:
    folds into the band at multiples of fs_in. [HW]
 2. Analog filter (default setting, mode 0): ≈ 4 dB attenuation at ±10 MHz, ≥ 29 dB at ±20 MHz (measurement floor)
    [HW]. The filter is adjustable down to ≈ 11 MHz according to `esp-sdr` [Ref], untested here (section 7.2).
-3. Whether the 20 MSa/s setting itself skips samples of an 80 MSa/s stream is not decided [Open]. The analog filter
-   attenuates enough at 20 MHz either way. [HW]
+3. The 20 MSa/s setting skips samples as well (section 7.2). The analog filter attenuates enough at 20 MHz. [HW]
 4. **Use 20 MSa/s as the input rate for any continuous receiver.** At 20 MSa/s the CPU CIC2 removes the ±10 MHz
    region and the analog filter removes ±20 MHz. Lower rates are fine for snapshots only, and the alias problem must
    be flagged there. → capability: rx continuous input 20 MSa/s; snapshot rates 80…4 MSa/s (unfiltered decimation
@@ -508,8 +512,18 @@ Analog channel filter: adjustable according to the reference [Ref]: two PHY chan
 mode 0 ≈ 11–23 MHz, mode 1 ≈ 24–48 MHz; changing the mode needs a full RX preparation) and a 6-bit capacitor code in
 analog I²C block `0x67`, host 1, registers 6 and 7 bits `[5:0]` (both written alike). **This project has not tested it**:
 all measurements here ran in mode 0 with the PHY's default code [HW]. With that default the filter dampens ±10 MHz by
-≈ 4 dB and ±20 MHz by ≥ 29 dB (section 5.2). Whether a narrower setting makes 10 MSa/s (or lower) clean enough for
-continuous profiles is [Open]. The usable output bandwidth is set by the CPU decimation (section 8).
+≈ 4 dB and ±20 MHz by ≥ 29 dB (section 5.2). The curve of the default setting, measured with 80 MSa/s snapshots, so
+without folding (worst value of both signs and of 2440 and 5500 MHz): [HW]
+
+| Offset (MHz) | ±4 | ±6 | ±8 | ±10 | ±12 | ±14 | ±16 | ±18 | ±20 | ≥ ±24 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Attenuation (dB) | ≤ 0.5 | ≤ 0.9 | ≤ 1.3 | 4.2 | 10.4 | 18.0 | 25.1 | 33.1 | 41.2 | ≥ 59 |
+
+At 20 MSa/s the carrier folds with exactly this attenuation (±12 MHz: −11.6 dB), so the 20 MSa/s setting skips samples
+like the lower rates; only the analog filter protects it.
+
+Whether a narrower setting makes 10 MSa/s (or lower) clean enough for continuous profiles is [Open]. The usable
+output bandwidth is set by the CPU decimation (section 8).
 
 ### 7.3 Levels and linearity (4 MSa/s, CW at −30.4 kHz, 5500 MHz)
 
@@ -1261,7 +1275,7 @@ but the 5 GHz result is floor-limited and does not confirm the 38.5 dB of profil
 
 1. Meaning of sample bits `[31:28]`. (4.1)
 2. Ring and playback in the lower 64 KiB halves; use of the full 128 KiB per bank for RX. (3.2)
-3. Whether the 20 MSa/s divider skips samples of an 80 MSa/s stream. (5.2)
+3. (answered: the 20 MSa/s divider skips samples, 7.2)
 4. PLL lock range on both bands; sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
    calibration validity at large offsets. (6)
 5. Sensitivity and absolute RX level; absolute TX power in dBm. (7.3, 10.5)

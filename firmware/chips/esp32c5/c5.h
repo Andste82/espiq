@@ -8,6 +8,7 @@
 espiq_err_t c5_init(void);
 espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
 espiq_err_t c5_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
+extern const espiq_rx_engine_t c5_rx_engine;
 const espiq_caps_t *c5_caps(uint8_t transport);
 
 #endif

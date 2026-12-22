@@ -17,9 +17,10 @@ endif()
 add_library(espiq_proto STATIC ${FW}/espiq_proto/src/frame.c ${FW}/espiq_proto/src/items.c)
 target_include_directories(espiq_proto PUBLIC ${FW}/espiq_proto/include)
 
-add_library(espiq_core STATIC ${FW}/espiq_core/src/core.c ${FW}/espiq_core/src/caps.c)
+add_library(espiq_core STATIC ${FW}/espiq_core/src/core.c ${FW}/espiq_core/src/caps.c
+            ${FW}/espiq_core/src/stream.c)
 target_include_directories(espiq_core PUBLIC ${FW}/espiq_core/include ${FW}/espiq_hal/include)
-target_link_libraries(espiq_core PUBLIC espiq_proto)
+target_link_libraries(espiq_core PUBLIC espiq_proto espiq_dsp)
 
 add_library(espiq_dsp STATIC ${FW}/espiq_dsp/src/cic2.c ${FW}/espiq_dsp/src/rx_chain.c)
 target_include_directories(espiq_dsp PUBLIC ${FW}/espiq_dsp/include ${FW}/espiq_platform/include)

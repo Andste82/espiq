@@ -194,6 +194,27 @@ static void test_convert(void)
     }
 }
 
+static void test_raw_convert(void)
+{
+    static const int raw[] = {0, 1, 2, -2, -3, 509, 510, 511, -512, -511};
+    static const int i8[] = {0, 0, 1, 0, -1, 127, 127, 127, -128, -128};
+    static const int neg8[] = {0, 0, 0, 1, 1, -127, -127, -128, 127, 127};
+    enum { N = sizeof raw / sizeof raw[0] };
+    for (int k = 0; k < N; k++) words[k] = pack(raw[k], raw[k]) | 0xabc00000u;
+    int8_t o8[2 * N];
+    int16_t o16[2 * N];
+    for (int mirrored = 0; mirrored < 2; mirrored++) {
+        espiq_raw_convert(words, N, mirrored, ESPIQ_FMT_CI8, o8);
+        espiq_raw_convert(words, N, mirrored, ESPIQ_FMT_CI16, o16);
+        for (int k = 0; k < N; k++) {
+            CHECK_EQ(o8[2 * k], i8[k]);
+            CHECK_EQ(o8[2 * k + 1], mirrored ? neg8[k] : i8[k]);
+            CHECK_EQ(o16[2 * k], raw[k] * 32);
+            CHECK_EQ(o16[2 * k + 1], (mirrored ? -raw[k] : raw[k]) * 32);
+        }
+    }
+}
+
 /* Level in dB re full scale at the output frequency f_out for an RF carrier at LO + f_rf, 20 MSa/s input, ci16. The
  * raw words are mirrored as on the C5. */
 static double tone_level(const espiq_rx_chain_cfg_t *cfg, double f_rf, double f_out)
@@ -260,6 +281,7 @@ int main(void)
     RUN(test_chain_bit_exact);
     RUN(test_config);
     RUN(test_convert);
+    RUN(test_raw_convert);
     RUN(test_response);
     return test_summary();
 }

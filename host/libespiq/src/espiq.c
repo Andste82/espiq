@@ -18,6 +18,7 @@
 
 #define HOST_MAX_PAYLOAD 4096u
 #define CMD_TIMEOUT_MS   500     /* PROTOCOL.md 4.2 */
+#define START_TIMEOUT_MS 3000
 #define CMD_TRIES        4
 
 struct espiq_dev {
@@ -34,6 +35,13 @@ struct espiq_dev {
     size_t got_len;
     espiq_event_fn on_event;
     void *event_ctx;
+    /* RX stream */
+    uint8_t rx_sid;
+    bool rx_armed;               /* STREAM_START was sent; the first SINFO starts the accounting */
+    bool rx_open;                /* DATA is accepted */
+    espiq_rx_status_t rx_st;
+    espiq_samples_fn on_samples;
+    void *samples_ctx;
 };
 
 static long long now_ms(void)
@@ -62,9 +70,57 @@ static int open_serial(const char *path)
     return fd;
 }
 
+static void on_sinfo(espiq_dev_t *d, const espiq_frame_t *f)
+{
+    if (f->len < 76 || f->sid != d->rx_sid || !(d->rx_armed || d->rx_open)) return;
+    const uint8_t *p = f->payload;
+    espiq_rx_status_t *s = &d->rx_st;
+    const uint64_t index = espiq_get_u64(p);
+    const uint32_t epoch = espiq_get_u32(p + 8);
+    if (d->rx_armed) {
+        d->rx_armed = false;
+        d->rx_open = true;
+        s->next = index;
+    } else if (epoch != s->epoch) {
+        s->next = index;                       /* the device restarted the stream */
+    }
+    s->epoch = epoch;
+    s->state = p[12];
+    s->format = p[13];
+    s->rate_num = espiq_get_u32(p + 24);
+    s->rate_den = espiq_get_u32(p + 28);
+    s->freq_hz = espiq_get_u64(p + 32);
+    s->gain_cdb = (int32_t)espiq_get_u32(p + 40);
+    s->dropped = espiq_get_u64(p + 48);
+    s->missed = espiq_get_u64(p + 56);
+    if (index > s->next) {                     /* everything below index was sent or dropped before this report */
+        s->gaps += index - s->next;
+        s->next = index;
+    }
+    if (s->state != ESPIQ_STATE_RUNNING && s->state != ESPIQ_STATE_PREBUF) d->rx_open = false;
+}
+
+static void on_data(espiq_dev_t *d, const espiq_frame_t *f)
+{
+    if (!d->rx_open || f->sid != d->rx_sid) return;
+    espiq_rx_status_t *s = &d->rx_st;
+    const uint32_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
+    /* 7.3: the 64-bit index with these low 24 bits that is nearest to the expected one */
+    const int32_t delta = (int32_t)((f->aux - (uint32_t)s->next) << 8) >> 8;
+    if (delta < 0 || f->len % bytes) { s->bad_frames++; return; }
+    const uint32_t n = f->len / bytes;
+    const uint64_t index = s->next + (uint32_t)delta;
+    s->gaps += (uint32_t)delta;
+    s->received += n;
+    s->next = index + n;
+    if (d->on_samples) d->on_samples(d->samples_ctx, index, f->payload, n);
+}
+
 static void on_frame(void *ctx, const espiq_frame_t *f)
 {
     espiq_dev_t *d = ctx;
+    if (f->kind == ESPIQ_KIND_DATA) { on_data(d, f); return; }
+    if (f->kind == ESPIQ_KIND_SINFO) { on_sinfo(d, f); return; }
     if (f->kind == ESPIQ_KIND_EVT) {
         if (d->on_event) d->on_event(d->event_ctx, f->payload, f->len);
         return;
@@ -77,12 +133,15 @@ static void on_frame(void *ctx, const espiq_frame_t *f)
     memcpy(d->got_payload, f->payload + 4, d->got_len);
 }
 
-/* Reads until a matching RSP arrived or the time is up. */
-static int wait_rsp(espiq_dev_t *d, int timeout_ms)
+static bool rsp_arrived(const espiq_dev_t *d) { return d->got; }
+static bool rx_ended(const espiq_dev_t *d) { return !espiq_rx_active(d); }
+
+/* Receives frames until done() or the time is up. */
+static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_t *))
 {
     long long end = now_ms() + timeout_ms;
     uint8_t chunk[4096];
-    while (!d->got) {
+    while (!done(d)) {
         long long left = end - now_ms();
         if (left <= 0) return ESPIQ_E_TIMEOUT;
         fd_set rs;
@@ -113,7 +172,7 @@ int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, u
     for (int i = 0; i < tries; i++) {
         d->got = false;
         if (write(d->fd, fr, m) != (ssize_t)m) return ESPIQ_E_IO;   /* same seq and bytes on every try */
-        int r = wait_rsp(d, CMD_TIMEOUT_MS);
+        int r = receive(d, opcode == ESPIQ_OP_STREAM_START ? START_TIMEOUT_MS : CMD_TIMEOUT_MS, rsp_arrived);
         if (r == ESPIQ_E_TIMEOUT) continue;
         if (r) return r;
         if (d->got_op != opcode) return ESPIQ_E_PROTO;
@@ -242,6 +301,56 @@ int espiq_get_caps(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
     }
     return ESPIQ_E_PROTO;
 }
+
+int espiq_set(espiq_dev_t *d, uint8_t flags, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap,
+              size_t *len, uint16_t *status)
+{
+    uint8_t a[ESPIQ_MIN_PAYLOAD];
+    if (n + 1 > sizeof a - 2) return ESPIQ_E_SPACE;
+    a[0] = flags;
+    memcpy(a + 1, set_items, n);
+    return espiq_command(d, ESPIQ_OP_SET, a, n + 1, items, cap, len, status);
+}
+
+int espiq_rx_start(espiq_dev_t *d, uint8_t sid, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status)
+{
+    uint8_t a[16] = {sid}, rsp[ESPIQ_MIN_PAYLOAD];
+    size_t n = 1, len;
+    if (count) {
+        espiq_iw_t w;
+        espiq_iw_init(&w, a + 1, sizeof a - 1);
+        espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, sid);
+        espiq_iw_u64(&w, count);
+        espiq_iw_end(&w);
+        n += w.len;
+    }
+    memset(&d->rx_st, 0, sizeof d->rx_st);
+    d->rx_sid = sid;
+    d->on_samples = fn;
+    d->samples_ctx = ctx;
+    d->rx_open = false;
+    d->rx_armed = true;
+    int r = espiq_command(d, ESPIQ_OP_STREAM_START, a, n, rsp, sizeof rsp, &len, status);
+    if (r || *status != ESPIQ_ST_OK) d->rx_armed = d->rx_open = false;
+    return r;
+}
+
+int espiq_rx_stop(espiq_dev_t *d, uint8_t sid, uint16_t *status)
+{
+    uint8_t rsp[ESPIQ_MIN_PAYLOAD];
+    size_t len;
+    return espiq_command(d, ESPIQ_OP_STREAM_STOP, &sid, 1, rsp, sizeof rsp, &len, status);
+}
+
+int espiq_rx_poll(espiq_dev_t *d, int timeout_ms)
+{
+    int r = receive(d, timeout_ms, rx_ended);
+    return r == ESPIQ_E_TIMEOUT ? ESPIQ_E_OK : r;
+}
+
+bool espiq_rx_active(const espiq_dev_t *d) { return d->rx_armed || d->rx_open; }
+
+const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *d) { return &d->rx_st; }
 
 const char *espiq_status_name(uint16_t s)
 {

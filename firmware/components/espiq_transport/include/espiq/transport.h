@@ -18,6 +18,9 @@
 extern "C" {
 #endif
 
+/* Largest payload sent and accepted (INFO_MAX_PAYLOAD) on USB Full-Speed (PROTOCOL.md 3.4). */
+#define ESPIQ_USJ_MAX_PAYLOAD 2048u
+
 typedef struct {
     uint32_t frames_out;
     uint32_t bytes_out;

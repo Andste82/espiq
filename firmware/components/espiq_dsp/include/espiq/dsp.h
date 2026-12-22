@@ -80,6 +80,9 @@ uint32_t espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n);
  * Full scale (raw +-512): ci16 +-16384, ci8 +-128. */
 void espiq_rx_convert(const espiq_rx_chain_t *c, uint32_t first, uint32_t n, void *dst);
 
+/* Converts n raw words to the wire format without filtering (snapshots), at the same scale as espiq_rx_convert(). */
+void espiq_raw_convert(const uint32_t *words, uint32_t n, bool mirrored, uint8_t format, void *dst);
+
 #ifdef __cplusplus
 }
 #endif

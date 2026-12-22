@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * libespiq: host access to ESPIQ devices (PLAN.md 8). Phase 0: serial transports (USB CDC, UART), discovery,
- * commands with retries (PROTOCOL.md 4.2), device information and capabilities. Streams follow in phase 2.
+ * libespiq: host access to ESPIQ devices (PLAN.md 8). Serial transports (USB CDC, UART), discovery,
+ * commands with retries (PROTOCOL.md 4.2), device information, capabilities, settings and RX streams. TX streams follow
+ * in phase 3.
  * Uses the firmware's espiq_proto unchanged. One espiq_dev_t per device, used from one thread.
  */
 #ifndef LIBESPIQ_H
@@ -49,6 +50,40 @@ int espiq_get_caps(espiq_dev_t *dev, uint8_t *items, size_t cap, size_t *len);
 /* Event frames seen while waiting for replies (EVT payload), for display. Optional. */
 typedef void (*espiq_event_fn)(void *ctx, const uint8_t *payload, size_t len);
 void espiq_set_event_handler(espiq_dev_t *dev, espiq_event_fn fn, void *ctx);
+
+/* SET with setting items (PROTOCOL.md 5.2). items receives the effective values, or ERR_DETAIL if *status is not OK. */
+int espiq_set(espiq_dev_t *dev, uint8_t flags, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap,
+              size_t *len, uint16_t *status);
+
+/* ---------- RX streams (one at a time) ---------- */
+
+/* What the last SINFO said, plus the host's own accounting. */
+typedef struct {
+    uint32_t epoch;
+    uint8_t state;           /* enum espiq_state */
+    uint8_t format;          /* enum espiq_format */
+    uint32_t rate_num, rate_den;
+    uint64_t freq_hz;
+    int32_t gain_cdb;
+    uint64_t dropped, missed;
+    uint64_t next;           /* expected index of the next sample */
+    uint64_t received, gaps; /* samples received; samples missing between received frames */
+    uint32_t bad_frames;     /* index below the expected one, or a length that is no whole sample */
+} espiq_rx_status_t;
+
+/* Samples in device format, in order; index counts from the stream start. A gap shows as a jump of index. */
+typedef void (*espiq_samples_fn)(void *ctx, uint64_t index, const void *samples, uint32_t n);
+
+/* Starts stream sid with START_COUNT = count (0 = until stopped). Samples arrive through fn during this and every later
+ * library call. */
+int espiq_rx_start(espiq_dev_t *dev, uint8_t sid, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status);
+int espiq_rx_stop(espiq_dev_t *dev, uint8_t sid, uint16_t *status);
+
+/* Receives for up to timeout_ms, or until the stream has ended. */
+int espiq_rx_poll(espiq_dev_t *dev, int timeout_ms);
+/* True from espiq_rx_start() until the device reported the end of the stream. */
+bool espiq_rx_active(const espiq_dev_t *dev);
+const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *dev);
 
 const char *espiq_status_name(uint16_t status);
 

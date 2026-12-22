@@ -23,6 +23,19 @@ static const espiq_profile_t rx_profiles[] = {
      .formats = 1u << ESPIQ_FMT_CI8, .default_format = ESPIQ_FMT_CI8,
      .frame_default = 512, .frame_multiple = 1, .length_multiple = 1, .native_num = 20000000, .native_den = 1,
      .load_permille = 920, .bands = 0x1, .name = "156.25 kSa/s, CIC2 + halfband"},
+    /* §3.3: raw bursts without a digital filter; ±8 MHz lies within 1.3 dB of the analog filter (§7.2). At 20 MSa/s
+     * signals from ±12 MHz fold into that band, attenuated only by the filter's 10-12 dB. At 80 MSa/s the first fold
+     * comes from ±72 MHz: ≤ -37 dB at 2.4 GHz, but at 5 GHz only ≤ -19 dB could be shown, so that value stands. */
+    {.id = 2, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = 1000,
+     .flags = ESPIQ_PF_SNAPSHOT, .formats = (1u << ESPIQ_FMT_CI16) | (1u << ESPIQ_FMT_CI8),
+     .default_format = ESPIQ_FMT_CI16,
+     .frame_default = 256, .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .native_num = 20000000,
+     .native_den = 1, .bands = 0x3, .name = "20 MSa/s snapshot"},
+    {.id = 3, .rate_num = 80000000, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = 1900,
+     .flags = ESPIQ_PF_SNAPSHOT, .formats = (1u << ESPIQ_FMT_CI16) | (1u << ESPIQ_FMT_CI8),
+     .default_format = ESPIQ_FMT_CI16,
+     .frame_default = 256, .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .native_num = 80000000,
+     .native_den = 1, .bands = 0x3, .name = "80 MSa/s snapshot"},
 };
 
 /* §7.1: index ≈ 1 dB/step, 0..81 calibrated; absolute level unknown, so relative cdB */
@@ -41,7 +54,7 @@ static const espiq_level_cap_t rx_levels[] = {
 static const espiq_stream_caps_t streams[] = {{
     .dir = 0, .name = "rx",
     .bands = rx_bands, .n_bands = 2,
-    .profiles = rx_profiles, .n_profiles = 2,
+    .profiles = rx_profiles, .n_profiles = sizeof rx_profiles / sizeof rx_profiles[0],
     .gains = rx_gains, .n_gains = 1,
     .live_keys = rx_live, .n_live_keys = 2,
     .agc_flags = 0x1,                         /* AGC exists; samples are not normalised to the gain (§7.1) */

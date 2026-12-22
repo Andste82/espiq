@@ -9,18 +9,29 @@
 
 /* ---------- output capture: every committed frame is encoded like the transport would ---------- */
 static uint8_t obuf[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN];
-static struct { uint8_t kind; uint32_t aux; uint16_t len; uint8_t p[ESPIQ_MIN_PAYLOAD]; } last;
-static int n_out;
+typedef struct { uint8_t kind, sid; bool pcrc; uint32_t aux; uint16_t len; uint8_t p[ESPIQ_MIN_PAYLOAD]; } out_t;
+static out_t last, log_[16];   /* the last RSP or EVT; the last 16 frames */
+static int n_out, data_refused, refuse_data;
 
-static uint8_t *o_begin(void *ctx, size_t *cap) { (void)ctx; *cap = ESPIQ_MIN_PAYLOAD; return obuf + ESPIQ_HDR_LEN; }
-static void o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len)
+static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap)
+{
+    (void)ctx; (void)kind;
+    *cap = ESPIQ_MIN_PAYLOAD;
+    return obuf + ESPIQ_HDR_LEN;
+}
+static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
 {
     (void)ctx;
-    espiq_frame_finish(obuf, kind, sid, aux, len, true);
-    last.kind = kind; last.aux = aux; last.len = len;
-    memcpy(last.p, obuf + ESPIQ_HDR_LEN, len);
-    n_out++;
+    if (kind == ESPIQ_KIND_DATA && refuse_data) { data_refused++; return false; }
+    espiq_frame_finish(obuf, kind, sid, aux, len, pcrc);
+    out_t *o = &log_[n_out++ % 16];
+    o->kind = kind; o->sid = sid; o->aux = aux; o->len = len; o->pcrc = pcrc;
+    memcpy(o->p, obuf + ESPIQ_HDR_LEN, len);
+    if (kind == ESPIQ_KIND_RSP || kind == ESPIQ_KIND_EVT) last = *o;
+    return true;
 }
+/* Frame k counted from the newest (0). */
+static const out_t *recent(int k) { return &log_[(n_out - 1 - k) % 16]; }
 
 static espiq_core_t core;
 static int reboots;
@@ -36,6 +47,7 @@ static void setup(void)
     espiq_hooks_t hooks = {hook_reboot};
     CHECK_EQ(espiq_core_init(&core, &fake_chip, &info, &out, &hooks), ESPIQ_OK);
     n_out = 0;
+    refuse_data = data_refused = 0;
 }
 
 /* Sends a CMD through a real receiver, as the transport does. Returns the RSP status. */
@@ -50,7 +62,8 @@ static uint16_t cmd(uint16_t seq, uint16_t op, const void *args, size_t n)
     espiq_rx_init(&rx, rxbuf, sizeof rxbuf, 4096);
     int before = n_out;
     espiq_rx_feed(&rx, fr, m, espiq_core_on_frame, &core);
-    CHECK_EQ(n_out, before + 1);
+    CHECK(n_out > before);
+    last = log_[before % 16];      /* the RSP comes first, reports of a stream follow it */
     CHECK_EQ(last.kind, ESPIQ_KIND_RSP);
     CHECK_EQ(last.aux, seq);
     CHECK_EQ(espiq_get_u16(last.p), op);
@@ -293,6 +306,163 @@ static void test_repeats(void)
     CHECK_EQ(cmd(8, ESPIQ_OP_STREAM_START, "\0", 1), ESPIQ_ST_NOT_SUPPORTED);
 }
 
+static uint16_t start(uint16_t seq, uint8_t sid, uint8_t scope, uint64_t count)
+{
+    uint8_t a[32] = {sid};
+    espiq_iw_t w;
+    espiq_iw_init(&w, a + 1, sizeof a - 1);
+    espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, scope);
+    espiq_iw_u64(&w, count);
+    espiq_iw_end(&w);
+    return cmd(seq, ESPIQ_OP_STREAM_START, a, w.len + 1);
+}
+
+static void use_profile(uint16_t seq, uint16_t id)
+{
+    uint8_t b[16];
+    espiq_iw_t w;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, 0);
+    espiq_iw_u16(&w, id);
+    espiq_iw_end(&w);
+    CHECK_EQ(set(seq, 0, &w), ESPIQ_ST_OK);
+}
+
+static void check_sinfo(const out_t *f, uint64_t index, uint32_t epoch, uint8_t state)
+{
+    CHECK_EQ(f->kind, ESPIQ_KIND_SINFO);
+    CHECK(f->pcrc);
+    CHECK_EQ(f->len, 80);
+    CHECK_EQ(espiq_get_u64(f->p), index);
+    CHECK_EQ(espiq_get_u32(f->p + 8), epoch);
+    CHECK_EQ(f->p[12], state);
+    CHECK_EQ(espiq_get_u32(f->p + 24), 20000000);
+    CHECK_EQ(espiq_get_u32(f->p + 72), 0x1234567u);
+}
+
+static void check_state_evt(const out_t *f, uint8_t state, uint16_t reason)
+{
+    CHECK_EQ(f->kind, ESPIQ_KIND_EVT);
+    CHECK_EQ(f->len, 6);
+    CHECK_EQ(espiq_get_u16(f->p), ESPIQ_EVT_STREAM_STATE);
+    CHECK_EQ(f->p[2], 0);
+    CHECK_EQ(f->p[3], state);
+    CHECK_EQ(espiq_get_u16(f->p + 4), reason);
+}
+
+static void test_snapshot(void)
+{
+    setup();
+    use_profile(1, 7);
+    CHECK_EQ(start(2, 0, 0, 600), ESPIQ_ST_OK);
+    CHECK_EQ(fake_calls.last_count, 600);
+    CHECK_EQ(last.len, 8);
+    CHECK_EQ(espiq_get_u32(last.p + 4), 1);
+    check_sinfo(recent(1), 0, 1, ESPIQ_STATE_RUNNING);          /* right after the RSP, before any DATA */
+    check_state_evt(recent(0), ESPIQ_STATE_RUNNING, 0);
+    CHECK_EQ(start(3, 0, 0, 600), ESPIQ_ST_STATE);
+
+    /* 256 + 256 + 88 samples, consecutive, mirrored spectrum corrected */
+    uint32_t pos = 0;
+    static const uint32_t sizes[] = {256, 256, 88};
+    for (int k = 0; k < 3; k++) {
+        int before = n_out;
+        uint32_t wait = espiq_core_poll(&core, 5);
+        const out_t *f = &log_[before % 16];
+        CHECK_EQ(f->kind, ESPIQ_KIND_DATA);
+        CHECK(!f->pcrc);
+        CHECK_EQ(f->aux, pos);
+        CHECK_EQ(f->len, 4 * sizes[k]);
+        int bad = 0;
+        for (uint32_t i = 0; i < sizes[k]; i++) {
+            int raw = (int)((pos + i + 512) & 1023);
+            raw = raw >= 512 ? raw - 1024 : raw;
+            int16_t want_i = (int16_t)(raw * 32);
+            bad += (int16_t)espiq_get_u16(f->p + 4 * i) != want_i || (int16_t)espiq_get_u16(f->p + 4 * i + 2) != -96;
+        }
+        CHECK_EQ(bad, 0);
+        pos += sizes[k];
+        CHECK_EQ(wait == 0, k < 2);
+    }
+    check_sinfo(recent(1), 600, 1, ESPIQ_STATE_ENDED);
+    check_state_evt(recent(0), ESPIQ_STATE_ENDED, 1);
+    int before = n_out;
+    CHECK(espiq_core_poll(&core, 6) > 0);
+    CHECK_EQ(n_out, before);
+    CHECK_EQ(cmd(4, ESPIQ_OP_STREAM_STOP, "\0", 1), ESPIQ_ST_STATE);   /* idle again */
+    CHECK_EQ(start(5, 0, 0, 1), ESPIQ_ST_OK);
+    CHECK_EQ(espiq_get_u32(last.p + 4), 2);                            /* new epoch */
+}
+
+static void test_snapshot_errors(void)
+{
+    setup();
+    CHECK_EQ(start(1, 0, 0, 100), ESPIQ_ST_NOT_SUPPORTED);      /* profile 0 is continuous: not yet */
+    use_profile(2, 7);
+    CHECK_EQ(start(3, 1, 1, 100), ESPIQ_ST_OUT_OF_RANGE);       /* no such stream */
+    CHECK_EQ(start(4, 0, 0xFF, 100), ESPIQ_ST_BAD_FRAME);       /* 7.2: scope must be the sid */
+    CHECK_EQ(start(5, 0, 0, 0), ESPIQ_ST_OUT_OF_RANGE);
+    CHECK_EQ(start(6, 0, 0, 16381), ESPIQ_ST_OUT_OF_RANGE);
+    CHECK_EQ(cmd(7, ESPIQ_OP_STREAM_START, "\0", 1), ESPIQ_ST_OUT_OF_RANGE);   /* the count is required */
+    CHECK_EQ(fake_calls.snapshots, 0);
+    fake_calls.fail_snapshot = 1;
+    CHECK_EQ(start(8, 0, 0, 100), ESPIQ_ST_HW_FAIL);
+    CHECK_EQ(recent(0)->kind, ESPIQ_KIND_RSP);                  /* no state change, no report */
+    CHECK_EQ(cmd(9, ESPIQ_OP_STREAM_STOP, "\0", 1), ESPIQ_ST_STATE);
+}
+
+static void test_snapshot_flow(void)
+{
+    setup();
+    use_profile(1, 7);
+    CHECK_EQ(espiq_core_poll(&core, 1000) > 0, 1);
+    CHECK_EQ(start(2, 0, 0, 1000), ESPIQ_ST_OK);
+    int snaps = fake_calls.snapshots;
+    CHECK_EQ(start(2, 0, 0, 1000), ESPIQ_ST_OK);                /* a repeat gets the stored RSP, no second capture */
+    CHECK_EQ(fake_calls.snapshots, snaps);
+    CHECK_EQ(recent(0)->kind, ESPIQ_KIND_RSP);
+
+    /* a full transport delays, it does not lose samples; reports continue */
+    refuse_data = 1;
+    int before = n_out;
+    CHECK_EQ(espiq_core_poll(&core, 1050), 1);
+    CHECK_EQ(n_out, before);
+    CHECK_EQ(espiq_core_poll(&core, 1100), 1);
+    CHECK_EQ(n_out, before + 1);
+    check_sinfo(recent(0), 0, 1, ESPIQ_STATE_RUNNING);
+    CHECK_EQ(data_refused, 2);
+    refuse_data = 0;
+    espiq_core_poll(&core, 1101);
+    CHECK_EQ(recent(0)->kind, ESPIQ_KIND_DATA);
+    CHECK_EQ(recent(0)->aux, 0);
+
+    /* a live retune tunes the chip, but the reports keep the frequency of the captured samples */
+    uint8_t b[32];
+    espiq_iw_t w;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, ESPIQ_KEY_FREQ, 0);
+    espiq_iw_u64(&w, 2450000000ull);
+    espiq_iw_end(&w);
+    CHECK_EQ(set(3, 0, &w), ESPIQ_ST_OK);
+    CHECK_EQ(fake_calls.last_tune_hz, 2450000000ull);
+    /* the running profile again, with another format in effect afterwards, needs a restart */
+    core.set[0].format = ESPIQ_FMT_CI8;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, 0);
+    espiq_iw_u16(&w, 7);
+    espiq_iw_end(&w);
+    CHECK_EQ(set(4, 0, &w), ESPIQ_ST_RESTART_NEEDED);
+    core.set[0].format = ESPIQ_FMT_CI16;
+
+    CHECK_EQ(cmd(5, ESPIQ_OP_STREAM_STOP, "\0", 1), ESPIQ_ST_OK);
+    check_sinfo(recent(1), 256, 1, ESPIQ_STATE_IDLE);
+    CHECK_EQ(espiq_get_u64(recent(1)->p + 32), 2440000000ull);
+    check_state_evt(recent(0), ESPIQ_STATE_IDLE, 0);
+    before = n_out;
+    espiq_core_poll(&core, 1200);
+    CHECK_EQ(n_out, before);
+}
+
 static void test_reboot(void)
 {
     setup();
@@ -312,6 +482,9 @@ int main(void)
     RUN(test_set_atomic);
     RUN(test_set_band_profile);
     RUN(test_repeats);
+    RUN(test_snapshot);
+    RUN(test_snapshot_errors);
+    RUN(test_snapshot_flow);
     RUN(test_reboot);
     return test_summary();
 }

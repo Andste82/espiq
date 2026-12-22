@@ -110,8 +110,15 @@ typedef struct {
     uint32_t reset_reason;      /* chip-specific, for EVT BOOT */
 } espiq_device_info_t;
 
-/* ---------- engines (phase 1 and later; NULL until then) ---------- */
-typedef struct espiq_rx_engine espiq_rx_engine_t;
+/* ---------- engines ---------- */
+typedef struct {
+    bool mirrored;   /* raw words carry RF above the LO at negative frequency; generic code corrects it */
+    /* PF_SNAPSHOT: captures n raw words (1..max_samples of profile p) at the profile's native rate with the current
+     * tuning. Blocks for the capture. *words stays valid and unchanged until the next capture or stream. */
+    espiq_err_t (*snapshot)(const espiq_profile_t *p, uint32_t n, const uint32_t **words);
+} espiq_rx_engine_t;
+
+/* phase 3; NULL until then */
 typedef struct espiq_tx_engine espiq_tx_engine_t;
 
 /* An address range REG_READ/REG_WRITE may touch. The list ends with an entry of size 0. */

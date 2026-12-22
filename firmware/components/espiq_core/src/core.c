@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * Command dispatcher and settings (PROTOCOL.md 4, 5). Capability and information encoding: caps.c.
+ * Command dispatcher and settings (PROTOCOL.md 4, 5). Capability and information encoding: caps.c; streams:
+ * stream.c.
  */
 #include "espiq/core.h"
 
@@ -59,13 +60,8 @@ static bool is_live(const espiq_stream_caps_t *s, uint16_t key)
     return false;
 }
 
-static bool stream_active(const espiq_core_t *c, uint8_t sid)
-{
-    return c->state[sid] == ESPIQ_STATE_RUNNING || c->state[sid] == ESPIQ_STATE_PREBUF;
-}
-
 /* Error result: drops partial results and adds ERR_DETAIL (5.3). */
-static uint16_t fail(espiq_iw_t *w, uint16_t status, uint16_t key, uint8_t scope, uint16_t reason)
+uint16_t espiq_fail(espiq_iw_t *w, uint16_t status, uint16_t key, uint8_t scope, uint16_t reason)
 {
     w->len = 0;
     w->overflow = false;
@@ -213,18 +209,18 @@ static uint16_t cmd_get(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
     for (size_t i = 0; i < n; i += 3) {
         uint16_t key = espiq_get_u16(a + i);
         uint8_t scope = a[i + 2], vlen;
-        if (!setting_exists(c, key, scope, &vlen)) return fail(w, ESPIQ_ST_UNKNOWN_KEY, key, scope, 0);
+        if (!setting_exists(c, key, scope, &vlen)) return espiq_fail(w, ESPIQ_ST_UNKNOWN_KEY, key, scope, 0);
         if (key == ESPIQ_KEY_TEMP) {
             int16_t t = 0;
             espiq_err_t e = c->chip->temperature(&t);
-            if (e != ESPIQ_OK) return fail(w, espiq_status_of(e), key, scope, 0);
+            if (e != ESPIQ_OK) return espiq_fail(w, espiq_status_of(e), key, scope, 0);
             espiq_iw_begin(w, key, scope);
             espiq_iw_i16(w, t);
             espiq_iw_end(w);
         } else {
             put_setting(c, w, key, scope);
         }
-        if (w->overflow) return fail(w, ESPIQ_ST_BAD_FRAME, key, scope, 0);   /* reply would exceed 1024 bytes */
+        if (w->overflow) return espiq_fail(w, ESPIQ_ST_BAD_FRAME, key, scope, 0);   /* reply would exceed 1024 bytes */
     }
     return ESPIQ_ST_OK;
 }
@@ -250,10 +246,11 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
     espiq_ir_init(&r, a + 1, n - 1);
     while (espiq_ir_next(&r, &it)) {
         uint8_t vlen;
-        if (!setting_exists(c, it.key, it.scope, &vlen)) return fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, it.scope, 0);
-        if (it.len < vlen) return fail(w, ESPIQ_ST_BAD_FRAME, it.key, it.scope, 0);
+        if (!setting_exists(c, it.key, it.scope, &vlen))
+            return espiq_fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, it.scope, 0);
+        if (it.len < vlen) return espiq_fail(w, ESPIQ_ST_BAD_FRAME, it.key, it.scope, 0);
         if (it.key == ESPIQ_KEY_TEMP)
-            return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, it.scope, ESPIQ_REASON_READ_ONLY);
+            return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, it.scope, ESPIQ_REASON_READ_ONLY);
     }
     if (r.bad) return ESPIQ_ST_BAD_FRAME;
 
@@ -262,9 +259,11 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
     while (espiq_ir_next(&r, &it)) {
         if (it.key != ESPIQ_KEY_PROFILE) continue;
         const espiq_profile_t *p = espiq_find_profile(&c->caps->streams[it.scope], espiq_get_u16(it.value));
-        if (!p) return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, it.scope, ESPIQ_REASON_UNSPECIFIED);
+        if (!p) return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, it.scope, ESPIQ_REASON_UNSPECIFIED);
         espiq_stream_settings_t *t = &tmp[it.scope];
-        if (t->profile != p->id) nonlive[it.scope] = true;
+        if (t->profile != p->id || t->format != p->default_format || t->frame_samples != p->frame_default ||
+            t->bandwidth_hz)
+            nonlive[it.scope] = true;
         t->profile = p->id;
         t->format = p->default_format;
         t->frame_samples = p->frame_default;
@@ -296,7 +295,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             int b = band_of(s, hz);
             if (b < 0) {
                 uint16_t why = s->n_bands && hz < s->bands[0].min_hz ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX;
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, why);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, why);
             }
             const espiq_band_t *bd = &s->bands[b];
             if (bd->step_hz > 1) {
@@ -313,7 +312,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         case ESPIQ_KEY_FORMAT: {
             uint8_t f = it.value[0];
             if (f > 7 || !(p->formats & (1u << f)))
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_COMBINATION);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_COMBINATION);
             t->format = f;
             break;
         }
@@ -325,7 +324,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
                 const espiq_bw_range_t *br = &s->bw_ranges[i];
                 ok = hz >= br->min_hz && hz <= br->max_hz && (!br->step_hz || (hz - br->min_hz) % br->step_hz == 0);
             }
-            if (!ok) return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
+            if (!ok) return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
             t->bandwidth_hz = hz;
             ch[sid] |= CH_BW;
             break;
@@ -333,7 +332,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         case ESPIQ_KEY_GAIN_MODE: {
             uint8_t m = it.value[0];
             if (m > 1 || (m == 1 && !(s->agc_flags & 1u)))
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
             t->gain_mode = m;
             ch[sid] |= CH_GAIN;
             break;
@@ -345,7 +344,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             break;
         case ESPIQ_KEY_DIG_GAIN: {
             int32_t v = (int32_t)espiq_get_u32(it.value);
-            if (v > 0) return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
+            if (v > 0) return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
             t->dig_gain_cdb = v;
             break;
         }
@@ -356,7 +355,8 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         case ESPIQ_KEY_DC_CORR:
         case ESPIQ_KEY_IQ_CORR: {
             uint8_t m = it.value[0], modes = it.key == ESPIQ_KEY_DC_CORR ? s->dc_modes : s->iq_modes;
-            if (m > 7 || !(modes & (1u << m))) return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
+            if (m > 7 || !(modes & (1u << m)))
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_UNSPECIFIED);
             if (it.key == ESPIQ_KEY_DC_CORR) t->dc_corr = m; else t->iq_corr = m;
             ch[sid] |= CH_CORR;
             break;
@@ -364,7 +364,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         case ESPIQ_KEY_ANTENNA: {
             uint8_t i = it.value[0];
             if (i >= (s->n_antennas ? s->n_antennas : 1))
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
             t->antenna = i;
             ch[sid] |= CH_ANT;
             break;
@@ -373,18 +373,19 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             t->frame_samples = espiq_get_u16(it.value);   /* checked below, against the final format */
             break;
         case ESPIQ_KEY_DATA_CRC:
-            if (it.value[0] > 1) return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
+            if (it.value[0] > 1) return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
             t->data_crc = it.value[0];
             break;
         case ESPIQ_KEY_SINFO_PERIOD: {
             uint16_t ms = espiq_get_u16(it.value);
             if (ms < 10 || ms > 1000)
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ms < 10 ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid,
+                                  ms < 10 ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX);
             t->sinfo_period_ms = ms;
             break;
         }
         default:
-            return fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, sid, 0);
+            return espiq_fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, sid, 0);
         }
     }
 
@@ -399,32 +400,33 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         espiq_stream_settings_t *t = &tmp[sid];
         const espiq_profile_t *p = espiq_find_profile(s, t->profile);
         if (!(p->bands & (1u << t->band)))
-            return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_PROFILE, sid, ESPIQ_REASON_COMBINATION);
+            return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_PROFILE, sid, ESPIQ_REASON_COMBINATION);
         if (!(p->formats & (1u << t->format)))
-            return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FORMAT, sid, ESPIQ_REASON_COMBINATION);
+            return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FORMAT, sid, ESPIQ_REASON_COMBINATION);
         if (t->lo_offset_hz && !(p->flags & ESPIQ_PF_SHIFT))
-            return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_LO_OFFSET, sid, ESPIQ_REASON_COMBINATION);
+            return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_LO_OFFSET, sid, ESPIQ_REASON_COMBINATION);
         if (s->dir == 0) {
             uint16_t fs = t->frame_samples, mult = p->frame_multiple ? p->frame_multiple : 1;
-            if (!fs || fs % mult) return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FRAME_SAMPLES, sid, ESPIQ_REASON_NOT_ON_STEP);
+            if (!fs || fs % mult)
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FRAME_SAMPLES, sid, ESPIQ_REASON_NOT_ON_STEP);
             if ((uint32_t)fs * espiq_format_bytes(t->format) > c->link_max_payload)
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FRAME_SAMPLES, sid, ESPIQ_REASON_ABOVE_MAX);
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FRAME_SAMPLES, sid, ESPIQ_REASON_ABOVE_MAX);
         }
         const espiq_gain_cap_t *g = espiq_gain_cap(s, t->band);
         if (g && (gain_given[sid] || (ch[sid] & CH_BAND))) {
             int32_t v = t->gain_cdb;
             if (gain_given[sid] && (v < g->min_cdb || v > g->max_cdb))
-                return fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_GAIN, sid,
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_GAIN, sid,
                             v < g->min_cdb ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX);
             if (v < g->min_cdb) v = g->min_cdb;     /* band change without GAIN: clamp to the new band (5.2) */
             if (v > g->max_cdb) v = g->max_cdb;
             t->gain_cdb = round_step(v, g->min_cdb, g->step_cdb);
         } else if (!g && gain_given[sid]) {
-            return fail(w, ESPIQ_ST_NOT_SUPPORTED, ESPIQ_KEY_GAIN, sid, 0);
+            return espiq_fail(w, ESPIQ_ST_NOT_SUPPORTED, ESPIQ_KEY_GAIN, sid, 0);
         }
-        if (stream_active(c, sid) && nonlive[sid]) {
-            if (!(flags & ESPIQ_SET_ALLOW_RESTART)) return fail(w, ESPIQ_ST_RESTART_NEEDED, 0, sid, 0);
-            return fail(w, ESPIQ_ST_NOT_SUPPORTED, 0, sid, 0);   /* restart of a running stream: phase 1 */
+        if (espiq_stream_active(c, sid) && nonlive[sid]) {
+            if (!(flags & ESPIQ_SET_ALLOW_RESTART)) return espiq_fail(w, ESPIQ_ST_RESTART_NEEDED, 0, sid, 0);
+            return espiq_fail(w, ESPIQ_ST_NOT_SUPPORTED, 0, sid, 0);   /* restart: with continuous streams */
         }
     }
 
@@ -450,7 +452,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         }
         if (e == ESPIQ_OK && (ch[sid] & CH_CORR) && chip->set_corrections) e = chip->set_corrections(sid, t->dc_corr, t->iq_corr);
         if (e == ESPIQ_OK && (ch[sid] & CH_ANT) && chip->set_antenna) e = chip->set_antenna(sid, t->antenna);
-        if (e != ESPIQ_OK) return fail(w, espiq_status_of(e), 0, sid, 0);
+        if (e != ESPIQ_OK) return espiq_fail(w, espiq_status_of(e), 0, sid, 0);
         c->set[sid] = *t;
     }
 
@@ -459,26 +461,6 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++)
         if (touched[sid]) put_stream_settings(c, w, sid);
     return ESPIQ_ST_OK;
-}
-
-/* ---------- streams (phase 0: no engines yet) ---------- */
-
-static uint16_t cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w)
-{
-    if (n < 1) return ESPIQ_ST_BAD_FRAME;
-    uint8_t sid = a[0];
-    if (sid >= c->caps->n_streams) return fail(w, ESPIQ_ST_OUT_OF_RANGE, 0, sid, 0);
-    if (stream_active(c, sid)) return ESPIQ_ST_STATE;
-    return ESPIQ_ST_NOT_SUPPORTED;   /* the stream engines arrive in phase 1 (RX) and phase 3 (TX) */
-}
-
-static uint16_t cmd_stream_stop(espiq_core_t *c, const uint8_t *a, size_t n)
-{
-    if (n < 1) return ESPIQ_ST_BAD_FRAME;
-    uint8_t sid = a[0];
-    if (sid >= c->caps->n_streams) return ESPIQ_ST_OUT_OF_RANGE;
-    if (!stream_active(c, sid)) return ESPIQ_ST_STATE;
-    return ESPIQ_ST_NOT_SUPPORTED;
 }
 
 /* ---------- dispatcher (4.1, 4.2) ---------- */
@@ -492,10 +474,10 @@ static bool idempotent(uint16_t op)
 static void send_rsp(espiq_core_t *c, uint16_t seq, const uint8_t *payload, uint16_t len)
 {
     size_t cap;
-    uint8_t *p = c->out.begin(c->out.ctx, &cap);
+    uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_RSP, &cap);
     if (!p || cap < len) { c->dropped_out++; return; }
     memcpy(p, payload, len);
-    c->out.commit(c->out.ctx, ESPIQ_KIND_RSP, 0, seq, len);
+    c->out.commit(c->out.ctx, ESPIQ_KIND_RSP, 0, seq, len, true);
 }
 
 void espiq_core_on_frame(void *core, const espiq_frame_t *f)
@@ -513,7 +495,7 @@ void espiq_core_on_frame(void *core, const espiq_frame_t *f)
     }
 
     size_t cap;
-    uint8_t *p = c->out.begin(c->out.ctx, &cap);
+    uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_RSP, &cap);
     if (!p) { c->dropped_out++; return; }
     if (cap > ESPIQ_MIN_PAYLOAD) cap = ESPIQ_MIN_PAYLOAD;
     espiq_iw_t w;
@@ -534,8 +516,8 @@ void espiq_core_on_frame(void *core, const espiq_frame_t *f)
     case ESPIQ_OP_GET_CAPS: st = espiq_cmd_get_caps(c, a, n, &w); break;
     case ESPIQ_OP_GET: st = cmd_get(c, a, n, &w); break;
     case ESPIQ_OP_SET: st = cmd_set(c, a, n, &w); break;
-    case ESPIQ_OP_STREAM_START: st = cmd_stream_start(c, a, n, &w); break;
-    case ESPIQ_OP_STREAM_STOP: st = cmd_stream_stop(c, a, n); break;
+    case ESPIQ_OP_STREAM_START: st = espiq_cmd_stream_start(c, a, n, &w); break;
+    case ESPIQ_OP_STREAM_STOP: st = espiq_cmd_stream_stop(c, a, n); break;
     case ESPIQ_OP_CALIBRATE: st = ESPIQ_ST_NOT_SUPPORTED; break;
     case ESPIQ_OP_REBOOT:
         st = (n >= 1 && a[0] == 0 && c->hooks.reboot) ? ESPIQ_ST_OK : (n < 1 ? ESPIQ_ST_BAD_FRAME : ESPIQ_ST_NOT_SUPPORTED);
@@ -556,18 +538,22 @@ void espiq_core_on_frame(void *core, const espiq_frame_t *f)
         c->last_len = len;
         memcpy(c->last_rsp, p, len);
     }
-    c->out.commit(c->out.ctx, ESPIQ_KIND_RSP, 0, seq, len);
+    c->out.commit(c->out.ctx, ESPIQ_KIND_RSP, 0, seq, len, true);
+    if (c->announce) {
+        c->announce = false;
+        espiq_stream_announce(c, c->announce_sid, 0);
+    }
     if (op == ESPIQ_OP_REBOOT && st == ESPIQ_ST_OK) c->hooks.reboot(a[0]);
 }
 
 void espiq_core_send_boot(espiq_core_t *c)
 {
     size_t cap;
-    uint8_t *p = c->out.begin(c->out.ctx, &cap);
+    uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_EVT, &cap);
     if (!p || cap < 6) { c->dropped_out++; return; }
     espiq_put_u16(p, ESPIQ_EVT_BOOT);
     espiq_put_u32(p + 2, c->info.reset_reason);
-    c->out.commit(c->out.ctx, ESPIQ_KIND_EVT, 0, 0, 6);
+    c->out.commit(c->out.ctx, ESPIQ_KIND_EVT, 0, 0, 6, true);
 }
 
 bool espiq_core_len_check(void *core, uint8_t kind, uint8_t sid, uint16_t len)

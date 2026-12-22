@@ -454,8 +454,8 @@ Further formats (e.g. packed 10/12-bit) may be added by a later minor version, w
 | 0x0003 | `LOG` | `u8 level` (0 error … 3 debug), string |
 | 0x0004 | `FAULT` | `u16 code`, string. Device-wide fault; all streams are stopped and the transmitter is off |
 
-`STREAM_STATE` is sent on every state change of every stream, whatever the cause, after the last `SINFO`/`TXSTAT` of
-the old state.
+`STREAM_STATE` is sent on every state change of every stream, whatever the cause, directly after the `SINFO`/`TXSTAT`
+that reports the new state.
 
 ---
 
@@ -618,7 +618,8 @@ SET sid0: PROFILE=0, FREQ, GAIN ───────▶
           ◀───────────────────────────── RSP effective values
 STREAM_START sid0 ─────────────────────▶
           ◀───────────────────────────── RSP epoch
-          ◀───────────────────────────── SINFO, DATA, DATA, … SINFO every period
+          ◀───────────────────────────── SINFO (RUNNING); EVT STREAM_STATE RUNNING reason 0
+          ◀───────────────────────────── DATA, DATA, … SINFO every period
 STREAM_STOP sid0 ──────────────────────▶
           ◀───────────────────────────── RSP; SINFO (IDLE); EVT STREAM_STATE IDLE reason 0
 ```

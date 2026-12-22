@@ -8,7 +8,7 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_pre.cmake")
   message(FATAL_ERROR "no chip directory for ${IDF_TARGET}")
 endif()
-set(PROJECT_VER "0.1.0-phase0")
+set(PROJECT_VER "0.1.0-phase1")
 include("${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_pre.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(MINIMAL_BUILD ON)   # only main and what it needs, not every IDF component

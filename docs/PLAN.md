@@ -129,7 +129,8 @@ typedef struct espiq_chip {
 
 The engines own the chip's timing loop and call **inline** generic hooks:
 
-- `espiq_rx_engine_t`: `snapshot(profile, n, sink)` and `stream_run(profile, sink, ctl)`. `stream_run` contains the
+- `espiq_rx_engine_t`: `snapshot(profile, n, &words)`, which captures the whole burst and leaves the raw words in place
+  for the core to convert and send, and `stream_run(profile, sink, ctl)`. `stream_run` contains the
   chip's capture loop (bank rotation, DMA ring, …). For each block of raw words it calls the profile's pipeline
   (`espiq_rx_push(p, words, n)`, `static inline` from `espiq_dsp`); between blocks it calls `espiq_ctl_poll(ctl)`
   (transport service, command handling, stop request). A live retune requested by the control path is executed by the

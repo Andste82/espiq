@@ -11,6 +11,19 @@ uint8_t espiq_format_bytes(uint8_t format);
 const espiq_profile_t *espiq_find_profile(const espiq_stream_caps_t *s, uint16_t id);
 const espiq_gain_cap_t *espiq_gain_cap(const espiq_stream_caps_t *s, uint8_t band);
 
+static inline bool espiq_stream_active(const espiq_core_t *c, uint8_t sid)
+{
+    return c->state[sid] == ESPIQ_STATE_RUNNING || c->state[sid] == ESPIQ_STATE_PREBUF;
+}
+
+/* Replaces partial results by ERR_DETAIL (5.3); returns status. */
+uint16_t espiq_fail(espiq_iw_t *w, uint16_t status, uint16_t key, uint8_t scope, uint16_t reason);
+
+/* stream.c. start and stop only set c->announce; the dispatcher calls espiq_stream_announce() after the RSP. */
+uint16_t espiq_cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);
+uint16_t espiq_cmd_stream_stop(espiq_core_t *c, const uint8_t *a, size_t n);
+void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason);
+
 /* caps.c */
 uint16_t espiq_cmd_get_info(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);
 uint16_t espiq_cmd_get_caps(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);

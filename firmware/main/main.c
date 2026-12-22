@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * ESPIQ firmware entry (PLAN.md 6.1): platform info -> chip init -> transport -> core -> control loop.
- * The control loop reads the protocol port, feeds the frame receiver, and lets the core answer.
+ * The control loop reads the protocol port, feeds the frame receiver, and lets the core answer and send samples.
  */
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "espiq/core.h"
 #include "espiq/frame.h"
 #include "espiq/platform.h"
 #include "espiq/transport.h"
 
-#define MAX_PAYLOAD 2048u   /* the device's INFO_MAX_PAYLOAD on USB Full-Speed (PROTOCOL.md 3.4) */
+#define MAX_PAYLOAD ESPIQ_USJ_MAX_PAYLOAD
 #define IDLE_MS     10u     /* a pause this long lets the receiver accept a pending P = 0 frame (3.3 step 4) */
 
 static espiq_core_t core;
@@ -45,8 +46,10 @@ void app_main(void)
     rx.len_ctx = &core;
     uint8_t chunk[256];
     for (;;) {
-        size_t n = espiq_usj_read(chunk, sizeof chunk, IDLE_MS);
+        uint32_t wait = espiq_core_poll(&core, (uint32_t)(esp_timer_get_time() / 1000));
+        if (wait > IDLE_MS) wait = IDLE_MS;
+        size_t n = espiq_usj_read(chunk, sizeof chunk, wait);
         if (n) espiq_rx_feed(&rx, chunk, n, espiq_core_on_frame, &core);
-        else espiq_rx_idle(&rx, espiq_core_on_frame, &core);
+        else if (wait == IDLE_MS) espiq_rx_idle(&rx, espiq_core_on_frame, &core);
     }
 }

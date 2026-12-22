@@ -121,3 +121,18 @@ void ESPIQ_HOT espiq_rx_convert(const espiq_rx_chain_t *c, uint32_t first, uint3
         }
     }
 }
+
+void espiq_raw_convert(const uint32_t *words, uint32_t n, bool mirrored, uint8_t format, void *dst)
+{
+    const int32_t sign = mirrored ? -1 : 1;
+    for (uint32_t k = 0; k < n; k++) {
+        int32_t i = (int32_t)(words[k] << 22) >> 22, q = sign * ((int32_t)(words[k] << 12) >> 22);
+        if (format == ESPIQ_FMT_CI8) {        /* raw * 32 >> 7 */
+            ((int8_t *)dst)[2 * k] = (int8_t)clamp((i + 2) >> 2, -128, 127);
+            ((int8_t *)dst)[2 * k + 1] = (int8_t)clamp((q + 2) >> 2, -128, 127);
+        } else {
+            ((int16_t *)dst)[2 * k] = (int16_t)(i * 32);
+            ((int16_t *)dst)[2 * k + 1] = (int16_t)(q * 32);
+        }
+    }
+}
