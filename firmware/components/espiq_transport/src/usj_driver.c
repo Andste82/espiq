@@ -11,6 +11,8 @@
 #include "espiq/platform.h"
 #include "espiq/transport.h"
 #include "freertos/FreeRTOS.h"
+#include "esp_private/systimer.h"
+#include "hal/systimer_ll.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "soc/usb_serial_jtag_struct.h"
 
@@ -106,12 +108,25 @@ void ESPIQ_HOT espiq_usj_service(void)
     usb_serial_jtag_ll_txfifo_flush();
 }
 
+/* FreeRTOS catches up on every missed tick in one interrupt, ≈ 0.5 µs each: after minutes with interrupts masked the
+ * next retune would lose > 100 ms of samples. So its counter stands still meanwhile. esp_timer has its own counter. */
+static void mask_interrupts(void)
+{
+    irq_state = espiq_irq_mask();
+    systimer_ll_enable_counter(&SYSTIMER, SYSTIMER_COUNTER_OS_TICK, false);
+}
+static void restore_interrupts(void)
+{
+    systimer_ll_enable_counter(&SYSTIMER, SYSTIMER_COUNTER_OS_TICK, true);
+    espiq_irq_restore(irq_state);
+}
+
 void espiq_usj_enter_polled(void)
 {
     /* If nobody reads, the wait runs out and the driver keeps its bytes until leave(); a frame may then be cut, which
      * the receiver's resynchronisation covers. */
     usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
-    irq_state = espiq_irq_mask();
+    mask_interrupts();
     polled = true;
     driver_empty = false;
 }
@@ -124,15 +139,15 @@ void espiq_usj_leave_polled(void)
     rsp_q.head = rsp_q.tail = rsp_q.used = 0;
     frame_left = 0;
     polled = false;
-    espiq_irq_restore(irq_state);
+    restore_interrupts();
 }
 
 void espiq_usj_polled_interrupts(bool on)
 {
     if (on) {
-        espiq_irq_restore(irq_state);
+        restore_interrupts();
     } else {
-        irq_state = espiq_irq_mask();
+        mask_interrupts();
         driver_empty = false;     /* its ISR may have taken bytes from the FIFO */
     }
 }

@@ -886,6 +886,10 @@ In an earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles
 > Trap: `phy_set_chanfreq` while the ring runs hangs the chip, with interrupts masked or not. Stop the ring first
 > (`DUMP_CTRL = 0`), tune, start it again. [HW]
 
+> Trap: FreeRTOS catches up on every tick missed while interrupts were masked, ≈ 0.53 µs each at 1000 Hz. The first
+> retune after 240 s of streaming lost 122 ms that way. Its counter (systimer counter 1) therefore stands still while
+> interrupts are masked; the gap is then 1.1 ms after 1…32 s alike. [HW]
+
 > Trap in the test setup: under WSL2 `CLOCK_MONOTONIC` ran 7.4 % fast for hours while the system time was being
 > corrected, which looked like 6.5 % missing samples. Measure rates against `CLOCK_MONOTONIC_RAW`.
 
