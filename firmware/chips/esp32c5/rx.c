@@ -11,9 +11,6 @@
 
 #define SENTINEL 0xa5a0055au   /* bits [31:28] = 10 with this exact I/Q: not a plausible sample */
 
-static inline uint32_t reg_read(uint32_t addr) { return *(volatile uint32_t *)addr; }
-static inline void reg_write(uint32_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
-
 /* §5.1: the rate code of a native rate, or -1. */
 static int rate_code(uint32_t hz)
 {

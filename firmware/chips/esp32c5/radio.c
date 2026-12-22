@@ -45,6 +45,9 @@ espiq_err_t c5_init(void)
     /* Without the BT modem clock every access to the dump engine waits for a bus timeout (§2.5 step 6). */
     modem_clock_module_enable(PERIPH_BT_MODULE);
     prepare_rx(2440);
+    /* ESPIQ does not use the Wi-Fi MAC, and from esp_phy_rftest_init() on, while its clock runs, single DMA accesses
+     * fail: reads return zero, writes are lost (§2.5 step 8). */
+    reg_write(C5_MODEM_CLK_CONF1_REG, reg_read(C5_MODEM_CLK_CONF1_REG) & ~C5_MODEM_CLK_WIFIMAC);
     return ESPIQ_OK;
 }
 

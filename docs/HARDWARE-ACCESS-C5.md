@@ -155,6 +155,16 @@ Probe `app_main` (verified order) [HW]:
 8. `usb_serial_jtag_driver_install()` with RX buffer 8 KiB, TX buffer 4 KiB. Buffers of 32 + 16 KiB hang the boot
    in `usb_serial_jtag_driver_install` (the ring-buffer code needs internal memory).
 
+ESPIQ adds one step at the end:
+
+8. Switch the Wi-Fi MAC clock off: clear bit 9 (`MODEM_SYSCON_CLK_WIFIMAC_EN`) of `MODEM_SYSCON_CLK_CONF1`
+   (`0x600a9c14`).
+   From `esp_phy_rftest_init()` on, single DMA accesses fail otherwise: a read returns zero, a write is lost.
+   BitScrambler loopback, 614 400 words per run: no error before that call, 14…127 isolated wrong words after it,
+   sometimes a block of 1 024 more or a transfer that never ends. With the clock off 0 errors in 14.3 million words,
+   also after tuning to 5500 and back to 2440 MHz. UART DMA showed the same zeros (≈ 1 of 3 000 bursts of 32 bytes). RX
+   snapshots, streams and tuning work without this clock. [HW] Why the MAC disturbs the DMA is not known. [Open]
+
 `librftest.a` references an application symbol `cmd_parse`. Provide a stub returning −1. [HW]
 
 ### 2.6 Memory rules for hot paths

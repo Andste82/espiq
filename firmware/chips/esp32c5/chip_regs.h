@@ -6,6 +6,8 @@
 #ifndef ESPIQ_C5_REGS_H
 #define ESPIQ_C5_REGS_H
 
+#include <stdint.h>
+
 /* §2.1 HP SRAM banks [HW] */
 #define C5_BANK1_START        0x40820000
 #define C5_BANK1_END          0x40840000
@@ -33,11 +35,18 @@
 #define C5_RING_WORDS         15000u
 #define C5_DUMP_BURST         8u           /* the engine writes 8 words at a time */
 
+/* §2.5 clocks of the modem's blocks [IDF] modem_syscon_reg.h, effect [HW] */
+#define C5_MODEM_CLK_CONF1_REG 0x600a9c14u
+#define C5_MODEM_CLK_WIFIMAC   (1u << 9)
+
 /* §7.1 RX gain [HW] */
 #define C5_GAIN_INDEX_MAX     81           /* highest calibrated index per the register's [14:8] field */
 #define C5_GAIN_AGC_INDEX     82           /* phy_force_rx_gain(0, 82) re-enables the AGC */
 
 /* §6.2 RF PLL offset field in the PHY's private state [RE]/[HW] */
 #define C5_PHY_PARAM_PLL_OFFSET_KHZ 30     /* byte offset of an int16, kHz */
+
+static inline uint32_t reg_read(uint32_t addr) { return *(volatile uint32_t *)addr; }
+static inline void reg_write(uint32_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
 
 #endif
