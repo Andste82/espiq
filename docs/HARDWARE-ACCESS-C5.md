@@ -118,6 +118,7 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
 |---|---|---|
 | `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y` | exposes the RF test API (`esp_phy_rftest_*`, `esp_phy_wifi_tx_tone`, …) | [HW] |
 | `CONFIG_SPIRAM=y`, `_MODE_QUAD`, `_SPEED_40M`, `CONFIG_SPIRAM_USE_MALLOC=y` | heap outside the banks | [HW] |
+| ESPIQ: `CONFIG_SPIRAM_SPEED_80M=y`, `CONFIG_ESPTOOLPY_FLASHMODE_QIO=y` (flash at 80 MHz) | measured beyond the cache: PSRAM write 69, read 39 cycles per 32-bit word; flash read 40 instead of 66 with DIO; no errors in 48 MiB PSRAM, 24 MiB flash | [HW] |
 | `CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=0` | **mandatory**: 4 KB or 32 KB abort the boot ("Could not reserve internal/DMA pool") | [HW] |
 | `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`, `CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY=y` | keep allocations out of the small internal heap | [HW] |
 | `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` + `main/linker.lf` | moves `librftest.a` `.bss` to PSRAM (2.4) | [HW] |
