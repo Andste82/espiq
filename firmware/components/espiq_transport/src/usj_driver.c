@@ -8,6 +8,7 @@
 
 #include "bloc/bloc.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_attr.h"
 #include "espiq/platform.h"
 #include "espiq/transport.h"
 #include "freertos/FreeRTOS.h"
@@ -36,10 +37,13 @@ static espiq_usj_stats_t stats;
  *
  * Two queues of whole frames, each stored as a 16-bit length and the bytes. RSP frames overtake at a frame boundary;
  * everything about the stream (DATA, SINFO, EVT) stays in order, because the indices in it refer to each other
- * (PROTOCOL.md 3.5). C5 §8.6: 16 KiB cover host pauses of ≈ 50 ms at 312 kB/s; PSRAM is too slow here.
+ * (PROTOCOL.md 3.5). 16 KiB cover host pauses of ≈ 50 ms at 312 kB/s. In a longer pause new stream frames go to the
+ * spill queue in PSRAM, until that is empty again: so everything in stream_q is older. PSRAM is slow, but then it only
+ * costs time after a pause (C5 §8.6).
  */
 #define PACKET         64u
 #define STREAM_QUEUE   16384u
+#define SPILL_QUEUE    262144u
 #define RSP_QUEUE      2560u
 #define DATA_RESERVE   1024u          /* room DATA leaves for SINFO and EVT */
 #define SINFO_RESERVE  512u           /* room SINFO leaves for EVT */
@@ -52,6 +56,12 @@ typedef struct {
 
 static uint8_t stream_buf[STREAM_QUEUE] __attribute__((aligned(4))), rsp_buf[RSP_QUEUE] __attribute__((aligned(4)));
 static queue_t stream_q = {.buf = stream_buf, .size = STREAM_QUEUE}, rsp_q = {.buf = rsp_buf, .size = RSP_QUEUE};
+#if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+static EXT_RAM_BSS_ATTR uint8_t spill_buf[SPILL_QUEUE];
+static queue_t spill_q = {.buf = spill_buf, .size = SPILL_QUEUE};
+#else
+static queue_t spill_q;               /* size 0: takes nothing */
+#endif
 static queue_t *sending;              /* the queue whose frame is partly sent */
 static uint32_t frame_left;
 static bool polled, driver_empty;
@@ -69,7 +79,7 @@ static void queue_copy_in(queue_t *q, const void *src, uint32_t n)
 
 static bool queue_put(queue_t *q, const uint8_t *frame, uint32_t n, uint32_t reserve)
 {
-    if (q->used + n + 2 + reserve > q->size) { stats.queue_full++; return false; }
+    if (q->used + n + 2 + reserve > q->size) return false;
     const uint8_t len[2] = {(uint8_t)n, (uint8_t)(n >> 8)};
     queue_copy_in(q, len, 2);
     queue_copy_in(q, frame, n);
@@ -85,10 +95,11 @@ static inline void queue_advance(queue_t *q, uint32_t n)
 
 void ESPIQ_HOT espiq_usj_service(void)
 {
-    if ((!frame_left && !rsp_q.used && !stream_q.used) || !usb_serial_jtag_ll_txfifo_writable()) return;
+    if (!frame_left && !rsp_q.used && !stream_q.used && !spill_q.used) return;
+    if (!usb_serial_jtag_ll_txfifo_writable()) return;
     for (uint32_t room = PACKET; room;) {
         if (!frame_left) {
-            sending = rsp_q.used ? &rsp_q : &stream_q;
+            sending = rsp_q.used ? &rsp_q : stream_q.used ? &stream_q : &spill_q;
             if (!sending->used) break;
             const uint32_t t = sending->tail, t1 = t + 1 == sending->size ? 0 : t + 1;
             frame_left = sending->buf[t] | (uint32_t)sending->buf[t1] << 8;
@@ -134,8 +145,10 @@ void espiq_usj_enter_polled(void)
 void espiq_usj_leave_polled(void)
 {
     const uint32_t t0 = espiq_cycles();
-    while ((frame_left || rsp_q.used || stream_q.used) && espiq_cycles() - t0 < DRAIN_CYCLES) espiq_usj_service();
+    while ((frame_left || rsp_q.used || stream_q.used || spill_q.used) && espiq_cycles() - t0 < DRAIN_CYCLES)
+        espiq_usj_service();
     stream_q.head = stream_q.tail = stream_q.used = 0;
+    spill_q.head = spill_q.tail = spill_q.used = 0;
     rsp_q.head = rsp_q.tail = rsp_q.used = 0;
     frame_left = 0;
     polled = false;
@@ -154,10 +167,15 @@ void espiq_usj_polled_interrupts(bool on)
 
 static bool polled_send(uint8_t kind, const uint8_t *frame, uint32_t n)
 {
-    if (kind == ESPIQ_KIND_RSP) return queue_put(&rsp_q, frame, n, 0);
-    return queue_put(&stream_q, frame, n, kind == ESPIQ_KIND_DATA    ? DATA_RESERVE
-                                          : kind == ESPIQ_KIND_SINFO ? SINFO_RESERVE
-                                                                     : 0);
+    bool ok;
+    if (kind == ESPIQ_KIND_RSP) {
+        ok = queue_put(&rsp_q, frame, n, 0);
+    } else {
+        const uint32_t reserve = kind == ESPIQ_KIND_DATA ? DATA_RESERVE : kind == ESPIQ_KIND_SINFO ? SINFO_RESERVE : 0;
+        ok = (!spill_q.used && queue_put(&stream_q, frame, n, reserve)) || queue_put(&spill_q, frame, n, reserve);
+    }
+    if (!ok) stats.queue_full++;
+    return ok;
 }
 
 /* ---------- frame output ---------- */

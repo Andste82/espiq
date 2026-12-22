@@ -84,7 +84,7 @@ The probe stream formats used during the analysis (`STREAM`, `TXF`) are probe-on
 | Region | Address | Size | Use | Tag |
 |---|---|---|---|---|
 | HP SRAM, bank 0 | `0x40800000..0x4081ffff` | 128 KiB | IRAM code ≈ 61 KB, `.data` ≈ 12 KB, `.bss` ≈ 8 KB, internal heap ≈ 46 KiB (main stack 6 KiB, USB driver buffers 12 KiB, tasks) | [HW] |
-| HP SRAM, bank 1 | `0x40820000..0x4083ffff` | 128 KiB | dump/playback buffer; engine writes the upper half `0x40830000..0x4083ffff`. With owner = 0 it is plain fast SRAM (TX stream ring) | [HW] |
+| HP SRAM, bank 1 | `0x40820000..0x4083ffff` | 128 KiB | dump/playback buffer; engine writes the upper half `0x40830000..0x4083ffff`; the lower half is not free either (2.2). With owner = 0 it is plain fast SRAM (TX stream ring) | [HW] |
 | HP SRAM, bank 2 | `0x40840000..0x4085f4f7` | 125 KiB | dump/playback buffer; engine writes from `0x40850000` | [HW] |
 | ROM-reserved | `0x4085f4f8..0x4085ffff` | 2.8 KiB | **ROM data (ROM heap state). Never write.** | [HW] |
 | LP SRAM | `0x50000000..0x50003fe7` | 15 KiB | added to the heap by default (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y`); slow, keep nothing hot there. ESPIQ takes it out of the heap (2.4) | [HW] |
@@ -104,6 +104,11 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
   ways this happened: an RX ring of `0x8000` words with bank 2 owned, and TX playback patterns of 16 384 words written to
   `0x40850000`. Rules: an RX ring is at most **15 000 words**; a buffer starting at `0x40850000` holds at most
   **15 678 words** (`(0x4085f4f8 − 0x40850000) / 4`). [HW]
+
+- **The lower halves of the banks are usable only while the CPU owns the bank.** Ownership covers the whole bank, not
+  the half the engine writes. Test: patterns written and checked in both lower halves during a stream. While the engine
+  owned the bank every read was wrong (4.7 of 4.7 million words); in a bank taken for the harvest none was, and the data
+  had survived the engine's turn. So they suit scratch data within one harvest, not a permanent queue. [HW]
 
 ### 2.3 Build configuration that works
 
@@ -140,15 +145,15 @@ entries:
 Result: bank 0 use drops from 127 633 B to 81 575 B, internal heap ≈ 46 KiB, main stack at `0x408176xx` (HP SRAM). A
 stack switch into a bank for hot loops is no longer needed. [HW]
 
+**ESPIQ keeps LP SRAM out of the heap** (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n`). All stacks were in HP SRAM,
+but only ≈ 4 KB of it was free after the boot; of the 19 940 bytes `MALLOC_CAP_INTERNAL` reported, 15 944 were LP SRAM.
+The next larger stack would have gone there unnoticed; now its creation fails visibly. [HW]
+
 ### 2.5 Boot and bring-up without the Wi-Fi stack
 
 Probe `app_main` (verified order) [HW]:
 
 1. `nvs_flash_init()` (erase and retry on `ESP_ERR_NVS_NO_FREE_PAGES` / `ESP_ERR_NVS_NEW_VERSION_FOUND`).
-**ESPIQ keeps LP SRAM out of the heap** (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n`). All stacks were in HP SRAM,
-but only ≈ 4 KB of it was free after the boot; of the 19 940 bytes `MALLOC_CAP_INTERNAL` reported, 15 944 were LP SRAM.
-The next larger stack would have gone there unnoticed; now its creation fails visibly. [HW]
-
 2. `esp_wifi_power_domain_on()`
 3. `esp_phy_rftest_config(1)`
 4. `esp_phy_rftest_init()`
@@ -741,6 +746,19 @@ Software queue of the polled mode (`sq`) [HW]:
 (fragmentation). PSRAM traffic during the stream slows the kernel's bank reads: hot buffers stay internal. How deep
 the queue must be depends on the host, not the chip; see section 14.
 
+**ESPIQ: 16 KiB internal plus a spill queue of 256 KiB in PSRAM**, used only while the internal one is full or the spill
+queue is not yet empty. PSRAM at 80 MHz instead of the 40 MHz of the table above. The host's reader was held with
+SIGSTOP during a 5 s stream: [HW]
+
+| Queue | Load, profile 0 / 4 | Lost with a pause of 100 / 300 ms |
+|---|---|---|
+| 16 KiB internal only | 91 % / 95.5 % | profile 0: 2 816 samples at 100 ms, 10 752 at 200 ms |
+| 256 KiB in PSRAM only, 40 MHz | 95.4 % / overruns | profile 4 loses without any pause |
+| 256 KiB in PSRAM only, 80 MHz | 93.6 % / overruns | profile 0: none at 600 ms; profile 4 loses without any pause |
+| **16 KiB internal + spill, 80 MHz** | **91.2 % / 95.3 %** | **profiles 0, 1, 5: none; profile 4: 2 808 / 8 892** |
+
+Profile 4 has too little time left to empty the spill queue; the samples are lost as ring overruns after the pause.
+
 156.25 kSa/s ci8 in mode 4 (`STREAM 2 100000 600 1 7 128 <fir> 4`, 60 s): [HW]
 
 | Chain | Kernel | Chain + output | Total mean / max | Late / overruns |
@@ -920,8 +938,8 @@ the data rate. Profile 4 loses samples with 2048 words per block (98.3 % load wi
 | Profile 0, ci16, 2440 MHz, same, first run | 46 874 624 | 256 dropped: the 16 KB USB queue was full, i.e. the host read nothing for about 50 ms; cause on the host not proven |
 | Profile 0, ci16, 2440 MHz, same, repeated | 46 874 368 | 0 |
 
-In an earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles and the USB queue held at most 4 208 of
-16 384 bytes.
+These runs had the 16 KB queue without the spill queue (8.6). In an earlier 10-minute run of profile 0 the longest
+harvest took 100 800 cycles and the USB queue held at most 4 208 of 16 384 bytes.
 
 > Trap: `adctrig` prints through stdio. With interrupts masked the stdio lock calls `abort()`. Call it before masking.
 
