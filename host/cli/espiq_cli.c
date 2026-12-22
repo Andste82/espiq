@@ -247,6 +247,7 @@ int main(int argc, char **argv)
     }
     espiq_dev_t *d;
     int r = espiq_open(&d, port);
+    if (r == ESPIQ_E_BUSY) { fprintf(stderr, "the ESPIQ device is in use by another program\n"); return 1; }
     if (r) { fprintf(stderr, "no ESPIQ device found (%d)\n", r); return 1; }
     espiq_set_event_handler(d, on_event, NULL);
     int rc;

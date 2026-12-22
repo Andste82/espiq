@@ -366,7 +366,12 @@ transport ─▶ DATA frame parse ─▶ credit ring (index-addressed, zeros for
 - **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
   accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
 - **SoapyESPIQ** (C++): maps SoapySDR calls to libespiq; sample rates = the stream's profiles; gains in dB from cdB
-  with the caps' gain `kind`; gaps reported through SoapySDR flags. This makes SDR++, GQRX and GNU Radio work.
+  with the caps' gain `kind`; a gap in the samples is one `SOAPY_SDR_OVERFLOW` from `readStream()`, except
+  the expected gap of a retune, which only shows in the time stamp.
+  Only continuous profiles are offered. If the application does not read, the newest second is kept. This makes SDR++,
+  GQRX and GNU Radio work. It is built when SoapySDR is installed (`libsoapysdr-dev`); without installing it,
+  `SOAPY_SDR_PLUGIN_PATH=<build>/soapy` makes applications find it.
+- An open port is locked (`flock`), so two ESPIQ programs cannot take each other's frames.
 - **espiq CLI**: info, caps, rx to file, tx from file, bench.
 - **USB vendor devices on Windows** use WinUSB without a manual driver install: the firmware provides Microsoft OS 2.0
   descriptors (WinUSB compatible ID). CDC devices need no driver on any OS.

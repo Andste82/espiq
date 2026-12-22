@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/file.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -51,13 +52,20 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* Raw 8N1 without flow control. HUPCL off, so closing does not drop DTR (which can reset a board). */
+/* Returns the descriptor or a negative ESPIQ_E_* code. The lock keeps two ESPIQ programs from reading each other's
+ * frames; it ends with the descriptor.
+ * Raw 8N1 without flow control. HUPCL off, so closing does not drop DTR (which can reset a board). */
 static int open_serial(const char *path)
 {
     int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0) return ESPIQ_E_IO;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        const int r = errno == EWOULDBLOCK ? ESPIQ_E_BUSY : ESPIQ_E_IO;
+        close(fd);
+        return r;
+    }
     struct termios t;
-    if (tcgetattr(fd, &t) != 0) { close(fd); return -1; }
+    if (tcgetattr(fd, &t) != 0) { close(fd); return ESPIQ_E_IO; }
     cfmakeraw(&t);
     t.c_cflag &= ~(tcflag_t)(HUPCL | CRTSCTS);
     t.c_cflag |= CLOCAL | CREAD;
@@ -65,7 +73,7 @@ static int open_serial(const char *path)
     cfsetospeed(&t, B115200);
     t.c_cc[VMIN] = 0;
     t.c_cc[VTIME] = 0;
-    if (tcsetattr(fd, TCSANOW, &t) != 0) { close(fd); return -1; }
+    if (tcsetattr(fd, TCSANOW, &t) != 0) { close(fd); return ESPIQ_E_IO; }
     tcflush(fd, TCIOFLUSH);
     return fd;
 }
@@ -200,7 +208,7 @@ static int identify(espiq_dev_t *d)
 static int try_port(espiq_dev_t *d, const char *path)
 {
     d->fd = open_serial(path);
-    if (d->fd < 0) return ESPIQ_E_IO;
+    if (d->fd < 0) return d->fd;
     snprintf(d->port, sizeof d->port, "%s", path);
     espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, HOST_MAX_PAYLOAD);
     int r = identify(d);
@@ -220,6 +228,20 @@ static int known_usb_port(const char *tty)
     return strncmp(vid, "303a", 4) == 0;
 }
 
+int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max)
+{
+    int n = 0;
+    DIR *dir = opendir("/sys/class/tty");
+    struct dirent *e;
+    while (dir && n < max && (e = readdir(dir))) {
+        if (strncmp(e->d_name, "ttyACM", 6) && strncmp(e->d_name, "ttyUSB", 6)) continue;
+        if (!known_usb_port(e->d_name)) continue;
+        if (snprintf(paths[n], ESPIQ_PORT_LEN, "/dev/%s", e->d_name) < ESPIQ_PORT_LEN) n++;
+    }
+    if (dir) closedir(dir);
+    return n;
+}
+
 int espiq_open(espiq_dev_t **out, const char *port)
 {
     espiq_dev_t *d = calloc(1, sizeof *d);
@@ -231,17 +253,14 @@ int espiq_open(espiq_dev_t **out, const char *port)
     if (port) {
         r = try_port(d, port);
     } else {
-        DIR *dir = opendir("/sys/class/tty");
-        struct dirent *e;
-        while (dir && (e = readdir(dir))) {
-            if (strncmp(e->d_name, "ttyACM", 6) && strncmp(e->d_name, "ttyUSB", 6)) continue;
-            if (!known_usb_port(e->d_name)) continue;
-            char path[300];
-            snprintf(path, sizeof path, "/dev/%s", e->d_name);
-            if ((r = try_port(d, path)) == ESPIQ_E_OK) break;
+        char paths[16][ESPIQ_PORT_LEN];
+        const int n = espiq_list_ports(paths, 16);
+        bool busy = false;
+        for (int i = 0; i < n && r; i++) {
+            r = try_port(d, paths[i]);
+            busy |= r == ESPIQ_E_BUSY;
         }
-        if (dir) closedir(dir);
-        if (r) r = ESPIQ_E_NOTFOUND;
+        if (r) r = busy ? ESPIQ_E_BUSY : ESPIQ_E_NOTFOUND;
     }
     if (r) { free(d); return r; }
     *out = d;

@@ -29,12 +29,17 @@ enum {
     ESPIQ_E_NOTFOUND = -4,  /* no ESPIQ device answered */
     ESPIQ_E_VERSION = -5,   /* another protocol major version */
     ESPIQ_E_SPACE = -6,     /* a caller buffer was too small */
+    ESPIQ_E_BUSY = -7,      /* the port is in use by another ESPIQ program */
 };
 
 /* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 6.1 step 1). port NULL: try the
  * USB ports of known chip families (Espressif VID 0x303a) in order. */
 int espiq_open(espiq_dev_t **dev, const char *port);
 void espiq_close(espiq_dev_t *dev);
+
+/* USB ports of known chip families, without opening them. Returns the number written to paths. */
+#define ESPIQ_PORT_LEN 64
+int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max);
 const char *espiq_port(const espiq_dev_t *dev);
 
 /* One command with retries. rsp receives the result bytes (after opcode and status); *status the device status. */

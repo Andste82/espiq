@@ -2,9 +2,12 @@
 # Host side (PLAN.md 8): libespiq and the espiq CLI. SoapyESPIQ follows in phase 2.
 #   cmake -S host -B build/hostside -G Ninja && ninja -C build/hostside
 cmake_minimum_required(VERSION 3.20)
-project(espiq_host C)
+project(espiq_host C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)     # the static libraries go into the SoapySDR module
 set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../firmware/components)
 add_compile_options(-Wall -Wextra -Werror -O2)
 
@@ -22,3 +25,17 @@ target_link_libraries(espiq_cli espiq)
 # Hardware test (tests/hw), run by hand with a device attached
 add_executable(rx_stream ${CMAKE_CURRENT_SOURCE_DIR}/../tests/hw/rx_stream.c)
 target_link_libraries(rx_stream espiq m)
+
+# SoapySDR driver, built when SoapySDR is installed (Debian/Ubuntu: libsoapysdr-dev)
+find_package(SoapySDR CONFIG QUIET)
+if(SoapySDR_FOUND)
+    find_package(Threads REQUIRED)
+    add_library(SoapyESPIQ MODULE soapy/SoapyESPIQ.cpp)
+    set_target_properties(SoapyESPIQ PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/soapy)
+    target_link_libraries(SoapyESPIQ PRIVATE espiq SoapySDR Threads::Threads)
+    install(TARGETS SoapyESPIQ LIBRARY DESTINATION lib/SoapySDR/modules${SOAPY_SDR_ABI_VERSION})
+    add_executable(soapy_rx ${CMAKE_CURRENT_SOURCE_DIR}/../tests/hw/soapy_rx.cpp)
+    target_link_libraries(soapy_rx SoapySDR)
+else()
+    message(STATUS "SoapySDR not found: SoapyESPIQ is not built")
+endif()
