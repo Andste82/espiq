@@ -606,6 +606,14 @@ Verified in `probe.c` [HW]:
   (after the first two output pairs, the offset start transient). **9.0 cycles/word** (reference 13.7) from internal
   SRAM.
 
+- ESPIQ (`espiq_dsp`): with the loop fully unrolled (32 words, no inner branch) **8.61 cycles/word** instead of 8.93, in
+  the same benchmark, output identical. [HW]
+- The C5 core is `rv32imac` without Zba/Zbb, SIMD or hardware loops, so no instruction shortens the 8 per word further.
+- **Packed input, not used yet:** with I in bits 0…9 and Q in bits 16…25 one addition serves both channels:
+  **5.80 cycles/word**, output identical. [HW] The repacking must cost the CPU nothing. The BitScrambler in GDMA
+  loopback does it in 14.7 cycles/word (64-byte bursts; 16 with 32, 37 without bursts) [HW], but 20 MSa/s leaves 12. It
+  could therefore only take part of the words. [Open]
+
 ### 8.4 Second stage and scaling
 
 - R > 32: a second CIC2 with R2 = dr / 32 at the low rate. Together exactly one CIC2 with R = dr (noble identity).
