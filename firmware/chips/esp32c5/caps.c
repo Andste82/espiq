@@ -17,12 +17,25 @@ static const espiq_profile_t rx_profiles[] = {
     {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .alias_cdb = 3850, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = (1u << ESPIQ_FMT_CI16) | (1u << ESPIQ_FMT_CI8), .default_format = ESPIQ_FMT_CI16,
      .frame_default = 256, .frame_multiple = 1, .length_multiple = 1, .native_num = 20000000, .native_den = 1,
-     .load_permille = 931, .r2_log2 = 1, .halfbands = 2, .bands = 0x3, .name = "78.125 kSa/s, CIC2 + halfbands"},
+     .load_permille = 913, .r2_log2 = 1, .halfbands = 2, .bands = 0x3, .name = "78.125 kSa/s, CIC2 + halfbands"},
     /* §8.5, §8.8: CIC2 32 -> CIC2 2 -> hbf23; ≈ 30 dB measured at 2440 MHz, 5 GHz not resolvable: band 0 only */
     {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .alias_cdb = 3000, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = 1u << ESPIQ_FMT_CI8, .default_format = ESPIQ_FMT_CI8,
      .frame_default = 512, .frame_multiple = 1, .length_multiple = 1, .native_num = 20000000, .native_den = 1,
-     .load_permille = 938, .r2_log2 = 1, .halfbands = 1, .bands = 0x1, .name = "156.25 kSa/s, CIC2 + halfband"},
+     .load_permille = 920, .r2_log2 = 1, .halfbands = 1, .bands = 0x1, .name = "156.25 kSa/s, CIC2 + halfband"},
+    /* §8.9: the same chain as profile 1 with 16 bits; at 96 % load there is little reserve */
+    {.id = 4, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .alias_cdb = 3000,
+     .flags = ESPIQ_PF_CONTINUOUS | ESPIQ_PF_EXPERIMENTAL,
+     .formats = 1u << ESPIQ_FMT_CI16, .default_format = ESPIQ_FMT_CI16,
+     .frame_default = 256, .frame_multiple = 1, .length_multiple = 1, .native_num = 20000000, .native_den = 1,
+     .load_permille = 955, .r2_log2 = 1, .halfbands = 1, .bands = 0x1, .name = "156.25 kSa/s 16 bit, CIC2 + halfband"},
+    /* §8.9: CIC2 32 -> CIC2 2 only: weak against folding near the edge (17 dB), and the edge lies
+     * 2.6 dB lower. 8 bits: with weak input the noise is below one step, and lines under it vanish */
+    {.id = 5, .rate_num = 312500, .rate_den = 1, .usable_bw_hz = 187500, .alias_cdb = 1700,
+     .flags = ESPIQ_PF_CONTINUOUS | ESPIQ_PF_EXPERIMENTAL,
+     .formats = 1u << ESPIQ_FMT_CI8, .default_format = ESPIQ_FMT_CI8,
+     .frame_default = 512, .frame_multiple = 1, .length_multiple = 1, .native_num = 20000000, .native_den = 1,
+     .load_permille = 897, .r2_log2 = 1, .halfbands = 0, .bands = 0x3, .name = "312.5 kSa/s, CIC2 only"},
     /* §3.3: raw bursts without a digital filter; ±8 MHz lies within 1.3 dB of the analog filter (§7.2). At 20 MSa/s
      * signals from ±12 MHz fold into that band, attenuated only by the filter's 10-12 dB. At 80 MSa/s the first fold
      * comes from ±72 MHz: ≤ -37 dB at 2.4 GHz, but at 5 GHz only ≤ -19 dB could be shown, so that value stands. */
@@ -40,7 +53,8 @@ static const espiq_profile_t rx_profiles[] = {
 
 /* §7.1: index ≈ 1 dB/step, 0..81 calibrated; absolute level unknown, so relative cdB */
 static const espiq_gain_cap_t rx_gains[] = {
-    {.band = ESPIQ_BAND_ALL, .min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600, .kind = ESPIQ_GAIN_RELATIVE},
+    {.band = ESPIQ_BAND_ALL, .min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600,
+     .kind = ESPIQ_GAIN_RELATIVE},
 };
 
 static const uint16_t rx_live[] = {ESPIQ_KEY_FREQ, ESPIQ_KEY_GAIN};

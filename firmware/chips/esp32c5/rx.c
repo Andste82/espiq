@@ -46,7 +46,9 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
  * that one recorded without a break. The CPU must return before the ring is full: 750 µs at 20 MSa/s.
  */
 #define HARVEST_WORDS 8192u    /* read as soon as this many are there; leaves 45 % of the ring for delays */
-#define BLOCK_WORDS   2048u    /* 102 µs at 20 MSa/s between two calls of the transport */
+/* 77 µs at 20 MSa/s between two calls of the transport. Each call sends at most one 64-byte packet, so this limits the
+ * rate to 0.83 MB/s: 2048 words were too many for 0.65 MB/s, 1024 cost too much time (§8.9). */
+#define BLOCK_WORDS   1536u
 
 static espiq_rx_stats_t rx_stats;
 

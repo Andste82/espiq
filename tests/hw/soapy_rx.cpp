@@ -75,7 +75,7 @@ try {
     SoapySDR::Device *d = SoapySDR::Device::make(found[0]);
     check(SoapySDR::Device::enumerate("driver=espiq").size() == 1, "still found while it is open");
     const auto rates = d->listSampleRates(SOAPY_SDR_RX, 0);
-    check(rates.size() == 2, "two sample rates");
+    check(rates.size() == 3, "three sample rates");
 
     auto *s = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);

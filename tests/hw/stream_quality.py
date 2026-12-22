@@ -19,7 +19,7 @@ from hwlib import capture, carrier, check, finish, level, spectrum, strongest
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--mhz", type=float, default=2440)
-ap.add_argument("--profile", type=int, default=0, choices=(0, 1))
+ap.add_argument("--profile", type=int, default=0, choices=(0, 1, 4, 5))
 ap.add_argument("--espiq", default=hwlib.ESPIQ)
 ap.add_argument("--amp", type=int, default=20, help="HackRF carrier amplitude, 0..127")
 ap.add_argument("--gain", type=float, default=76)
@@ -27,7 +27,8 @@ a = ap.parse_args()
 hwlib.ESPIQ = a.espiq
 
 CARRIER = a.mhz * 1e6
-RATE, HALF_BW, ALIAS, FMT = {0: (78125.0, 31250, 38.5, "ci16"), 1: (156250.0, 48000, 30.0, "ci8")}[a.profile]
+RATE, HALF_BW, ALIAS, FMT = {0: (78125.0, 31250, 38.5, "ci16"), 1: (156250.0, 48000, 30.0, "ci8"),
+                             4: (156250.0, 48000, 30.0, "ci16"), 5: (312500.0, 93750, 17.0, "ci8")}[a.profile]
 BAND = (2400e6, 2500e6) if a.mhz < 4000 else (5150e6, 5895e6)
 N = 8192
 SEARCH = 1500        # Hz around the expected place: crystals drift
@@ -92,18 +93,20 @@ def main():
     check(all(abs(r[1]) < 2 for r in ripple), "pass band: " + ", ".join("%+d kHz %+.1f" % r for r in ripple) + " dB")
 
     gains = [(g, peak(spectrum(cap(lo0 - 20e3, g)), 20e3)[0]) for g in (40, 50, 60, 70, 76)]
-    steps = [(b[1] - a_[1]) / (b[0] - a_[0]) for a_, b in zip(gains, gains[1:])]
-    check(all(0.5 < s < 1.5 for s in steps), "gain: " + ", ".join("%g: %.1f dBFS" % g for g in gains))
+    # In ci8 a line below half a step (-48 dBFS) may vanish in the rounding: no statement about the gain there.
+    shown = [g for g in gains if FMT == "ci16" or g[1] > -48]
+    steps = [(b[1] - a_[1]) / (b[0] - a_[0]) for a_, b in zip(shown, shown[1:])]
+    check(steps and all(0.5 < s < 1.5 for s in steps), "gain: " + ", ".join("%g: %.1f dBFS" % g for g in gains))
 
     worst, noise = None, -200     # strongest fold; highest noise where there was none
     text = []
     ref80 = level(capture(3, lo0 - 2e6, 16380, a.gain), 80e6, 2e6)
-    offsets = [50e3, 60e3, 70e3, 110e3, 120e3, 135e3, 200e3, 270e3, 333e3, 645e3, 1.27e6, 2.52e6, 5.02e6, 10.02e6,
-               19.98e6, 20.02e6]
+    offsets = [50e3, 60e3, 70e3, 110e3, 120e3, 135e3, 200e3, 220e3, 270e3, 333e3, 645e3, 1.27e6, 2.52e6, 5.02e6,
+               10.02e6, 19.98e6, 20.02e6]
     for off in sorted(sign * o for o in offsets for sign in (1, -1)):
         fold = off - RATE * round(off / RATE)
         lo = lo0 - off
-        if abs(fold) > HALF_BW or not BAND[0] <= lo <= BAND[1]:
+        if fold == off or abs(fold) > HALF_BW or not BAND[0] <= lo <= BAND[1]:
             continue
         s = quiet(lo)
         l = peak(s, fold)[0] - ref
@@ -131,7 +134,7 @@ def main():
     check(worst is None or worst[1] < -ALIAS + 1, "worst fold: %s (profile: -%.1f dB)"
           % ("%+.0f kHz, %.1f dB" % (worst[0] / 1e3, worst[1]) if worst else "none seen", ALIAS))
     print("      where no line was seen, noise limits the proof to %.1f dB" % noise)
-    check(noise < -30, "every point shows at least the 30 dB of PLAN.md 1")
+    check(noise < -30, "the noise is low enough to prove the 30 dB of PLAN.md 1")
 
 
 with carrier(CARRIER, a.amp, 80):

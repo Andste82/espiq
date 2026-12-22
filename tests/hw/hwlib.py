@@ -23,10 +23,12 @@ def capture(profile, lo, n, gain=76, fmt="ci16"):
         sys.exit("espiq rx failed: " + r.stdout + r.stderr)
     with open(path, "rb") as f:
         v = struct.unpack("<%d%s" % (2 * n, "h" if fmt == "ci16" else "b"), f.read())
-    # A receiver always shows noise, except below one step of ci8 at low gain. 64 equal samples in a row mean that it,
-    # or the capture engine, stood still.
-    for k in range(0, 2 * n - 127, 128) if fmt == "ci16" or gain >= 60 else ():
-        if len(set(v[k:k + 128:2])) == 1 and len(set(v[k + 1:k + 128:2])) == 1:
+    # A receiver always shows noise. Many equal samples in a row mean that it, or the capture engine, stood still. In
+    # ci8 the noise can be below one step, then some hundred equal samples happen by chance: 2048 are needed, and
+    # enough gain.
+    run = 128 if fmt == "ci16" else 4096
+    for k in range(0, 2 * n - run + 1, run) if fmt == "ci16" or gain >= 60 else ():
+        if len(set(v[k:k + run:2])) == 1 and len(set(v[k + 1:k + run:2])) == 1:
             keep = os.path.join(tempfile.gettempdir(), "espiq-constant-%d.iq" % time.time())
             shutil.copy(path, keep)
             check(False, "constant samples from index %d, profile %d, LO %.6f MHz; kept as %s"

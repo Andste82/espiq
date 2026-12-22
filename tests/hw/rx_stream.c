@@ -32,7 +32,7 @@ static double now(void)
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
-typedef struct { uint64_t next, jumps, constant; int bytes; } seen_t;
+typedef struct { uint64_t next, jumps, constant; int bytes; uint32_t equal; char last[4]; } seen_t;
 
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
@@ -40,8 +40,14 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
     if (index < s->next) s->next = index;       /* a restart begins at 0 */
     s->jumps += index != s->next;
     s->next = index + n;
-    /* noise is always there: a frame of equal samples means that the receiver or the capture engine stood still */
-    s->constant += n > 32 && !memcmp(samples, (const char *)samples + s->bytes, (n - 1) * (size_t)s->bytes);
+    /* Noise is always there: many equal samples mean that the receiver or the capture engine stood still. In ci8 the
+     * noise can be below one step; up to 309 equal samples were seen while the same signal in ci16 was alive. */
+    const uint32_t limit = s->bytes == 2 ? 2048 : 32;
+    for (const char *p = samples; n; n--, p += s->bytes) {
+        s->equal = memcmp(p, s->last, (size_t)s->bytes) ? 1 : s->equal + 1;
+        memcpy(s->last, p, (size_t)s->bytes);
+        s->constant += s->equal == limit;
+    }
 }
 
 static uint16_t set_key(espiq_dev_t *d, uint8_t flags, uint16_t key, uint64_t v, int bytes)
@@ -100,7 +106,7 @@ int main(int argc, char **argv)
     const uint16_t profile = (uint16_t)atoi(argv[i]);
     const double seconds = atof(argv[i + 1]);
     const bool live = argc - i > 2 && !strcmp(argv[i + 2], "live");
-    const bool ci8 = profile == 1 || (argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
+    const bool ci8 = profile == 1 || profile == 5 || (argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
     const uint64_t hz = argc - i > 3 ? (uint64_t)strtod(argv[i + 3], NULL) : 2440000000ull;
     const bool crc = !strcmp(argv[argc - 1], "crc");      /* DATA_CRC */
     char text[256];
@@ -151,6 +157,7 @@ int main(int argc, char **argv)
         }
         if (!restarted && t - t0 > seconds / 2) {
             restarted = true;
+            for (int k = 0; k < 5; k++) espiq_rx_poll(d, 20);   /* a retune just now: its gap and SINFO must be in */
             gaps_before = q->gaps;
             dropped_before = q->dropped;
             tunes_before = tunes;
@@ -183,7 +190,7 @@ int main(int argc, char **argv)
     snprintf(text, sizeof text, "the device's account of losses matches the host's (%llu before the restart: %llu)",
              (unsigned long long)gaps_before, (unsigned long long)dropped_before);
     check(q->gaps - gaps_before == q->dropped, text);
-    snprintf(text, sizeof text, "%llu frames of constant samples", (unsigned long long)seen.constant);
+    snprintf(text, sizeof text, "%llu times constant samples", (unsigned long long)seen.constant);
     check(!seen.constant, text);
     if (live) {
         snprintf(text, sizeof text, "%d pings: %d bad, mean %.2f ms, max %.2f ms", pings, ping_bad,

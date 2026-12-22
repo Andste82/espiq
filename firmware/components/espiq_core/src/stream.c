@@ -5,7 +5,8 @@
  * PF_SNAPSHOT: the chip captures the whole burst while STREAM_START is executed, espiq_core_poll() then sends it at the
  * pace of the transport.
  * PF_CONTINUOUS: espiq_core_poll() hands the CPU to the chip's engine, which calls the sink functions below with
- * interrupts masked. They run once per 2048 raw words (budget at 20 MSa/s: 24 576 cycles, filter included).
+ * interrupts masked. They run once per block of the chip (C5: 1536 raw words, 18 432 cycles at 20 MSa/s, filter
+ * included).
  */
 #include <string.h>
 

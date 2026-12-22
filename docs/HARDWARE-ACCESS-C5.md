@@ -860,13 +860,19 @@ CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 24
 harvest starts as soon as 8192 words are there, not on a fixed period (45 % of the ring stays free for delays); host
 commands are executed between harvests; lost ring passes are found by the clock (3.6) and advance the sample index.
 
-| Profile | Load, mean | Longest harvest (budget to a full ring: 180 000 cycles) | Tag |
+| Profile | Load, mean | Longest harvest with commands and retunes (full ring: 180 000 cycles) | Tag |
 |---|---|---|---|
-| 0 (78.125 kSa/s ci16) | 93.1 % | 99 100 cycles; 109 800 with commands and retunes | [HW] |
-| 1 (156.25 kSa/s ci8) | 93.8 % | 99 800 cycles | [HW] |
+| 0 (78.125 kSa/s ci16) | 91.3 % | 112 000 cycles | [HW] |
+| 1 (156.25 kSa/s ci8) | 92.0 % | 112 400 cycles | [HW] |
+| 4 (156.25 kSa/s ci16, experimental) | 95.5 % | 119 200 cycles | [HW] |
+| 5 (312.5 kSa/s ci8, no halfband, experimental) | 89.7 % | 121 000 cycles | [HW] |
 
-The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. With `DATA_CRC` it is 95.3 % in profile
-0 and 96.0 % in profile 1, longest harvest 121 900 cycles, no loss in runs of 10 s each. [HW]
+The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. `DATA_CRC` added 2.2 percentage points
+in profiles 0 and 1 (measured with the previous kernel: 93.1 → 95.3 % and 93.8 → 96.0 %, no loss in runs of 10 s). [HW]
+
+**Block size.** The USB FIFO takes one 64-byte packet per call and is served once per filter block, so the block limits
+the data rate. Profile 4 loses samples with 2048 words per block (98.3 % load without loss with 1536, 99.0 % with 1280,
+99.9 % with 1024; previous kernel). ESPIQ uses 1536. 312.5 kSa/s with a halfband lost 8…18 % at every size. [HW]
 
 - **Counting:** 74 612 294 words in 895 346 631 cycles, which is 12.0000 cycles per word: no word lost over 8 896 bank
   hand-offs. [HW]
@@ -880,10 +886,19 @@ The load includes filter, framing, FIFO and command polling, without `DATA_CRC`.
 |---|---|---|
 | Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
 | Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s; at the fold itself HackRF spurs (−13…−17 dB) hide it |
-| Profile 1 | −31.5…−33.5 dB (±270 kHz) | not measured |
+| Profile 1 | −30.7…−33.5 dB (±270 kHz) | not measured |
+| Profile 4 | −31.2…−32.6 dB (±270 kHz) | not measured |
+| Profile 5 (±220 kHz, near the edge) | −17.6…−18.7 dB at amplitude 40, −16.0…−17.7 dB at 20 | −17.1…−17.7 dB at amplitude 40, −16.6…−17.7 dB at 20 (5500 MHz) |
 
   So at 5 GHz the limiting mechanism of profile 0, the analog filter, reaches the 38.5 dB as well, and the 30 dB
   required by `PLAN.md` 1 hold at every point measured. [HW]
+- **Foreign signals:** Wi-Fi devices nearby disturb single measurements (once a foreign line was taken for the carrier).
+  Repeat a doubtful one with `--amp 40`: a real fold keeps its distance to the carrier, everything else moves away. At
+  5500 MHz amplitude 20 is not always enough to prove 30 dB (noise −28…−32 dB), amplitude 40 is (−35…−37 dB). [HW]
+- **8 bits and weak signals:** the noise can be far smaller than one ci8 step (128 of ci16): sd 43 at gain 70 and 81 at
+  gain 76 in profile 4 at 2440 MHz, 23 in quiet moments. ci8 then shows up to 309 equal samples in a row; ci16 data
+  rounded to 8 bits on the host does the same, so the receiver is alive. In profile 5 at
+  5500 MHz a line of −54 dBFS at gain 60 shows at −62 dBFS or not at all; profile 0 in ci16 shows it correctly. [HW]
 - The C5's own lines at ±8.1 kHz reach −31…−35 dB relative to the test carrier at 5500 MHz. [HW]
 - **Commands during a stream:** `PING` round trip mean 1.6 ms, max 5.3 ms. A live `FREQ` costs ≈ 2 ms of samples in the
   mean, 3.3 ms at most (waiting samples, ring stop, tune, restart). [HW]
@@ -895,6 +910,11 @@ The load includes filter, framing, FIFO and command polling, without `DATA_CRC`.
 | Profile 0, ci16, 2440 MHz | 46 874 624 | 0 |
 | Profile 0, ci8, 5500 MHz | 46 874 624 | 0 |
 | Profile 1, ci8, 2440 MHz | 93 747 200 | 0 |
+| Profile 5, ci8, 5500 MHz, final firmware of 2026-12-22 | 187 496 960 | 0 |
+| Profile 4, ci16, 2440 MHz, same | 93 748 736 | 0 |
+| Profile 1, ci8, 2440 MHz, same | 93 749 760 | 0 |
+| Profile 0, ci16, 2440 MHz, same, first run | 46 874 624 | 256 dropped: the 16 KB USB queue was full, i.e. the host read nothing for about 50 ms; cause on the host not proven |
+| Profile 0, ci16, 2440 MHz, same, repeated | 46 874 368 | 0 |
 
 In an earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles and the USB queue held at most 4 208 of
 16 384 bytes.

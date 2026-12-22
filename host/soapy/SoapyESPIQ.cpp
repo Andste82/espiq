@@ -40,7 +40,7 @@ constexpr size_t MTU = 1024;
 constexpr auto RETUNE_WINDOW = std::chrono::milliseconds(300);   /* a gap this soon after a retune belongs to it */
 
 struct Band { double min, max, def; };
-struct Profile { uint16_t id; double rate, usable; uint8_t formats; uint16_t bands; std::string name; };
+struct Profile { uint16_t id; double rate, usable; uint8_t formats; bool experimental; std::string name; };
 struct Gain { double min, max, step, def; };
 
 struct Block {
@@ -98,6 +98,9 @@ public:
         if (r) throw std::runtime_error("ESPIQ: no device found (" + std::to_string(r) + ")");
         try {
             info_ = describe(dev_);
+            const auto format = args.find("format");
+            if (format != args.end())
+                wanted_ = 1u << (format->second == "ci8" ? ESPIQ_FMT_CI8 : ESPIQ_FMT_CI16);
             uint16_t st;
             espiq_rx_stop(dev_, 0, &st);       /* whatever an earlier host left running (PROTOCOL.md 2.3) */
             read_caps();
@@ -177,6 +180,7 @@ public:
         std::vector<double> l;
         for (const Profile &p : profiles_) l.push_back(p.rate);
         std::sort(l.begin(), l.end());
+        l.erase(std::unique(l.begin(), l.end()), l.end());
         return l;
     }
     SoapySDR::RangeList getSampleRateRange(const int dir, const size_t ch) const override
@@ -187,8 +191,13 @@ public:
     }
     void setSampleRate(const int, const size_t, const double rate) override
     {
-        const auto nearer = [rate](const Profile &a, const Profile &b) {
-            return std::fabs(a.rate - rate) < std::fabs(b.rate - rate);
+        /* Of profiles with the same rate: the one with the format asked for (device argument format=ci16 or ci8), else
+         * the proven one. */
+        const auto nearer = [rate, this](const Profile &a, const Profile &b) {
+            const double da = std::fabs(a.rate - rate), db = std::fabs(b.rate - rate);
+            if (da != db) return da < db;
+            const bool fa = (a.formats & wanted_) != 0, fb = (b.formats & wanted_) != 0;
+            return fa != fb ? fa : a.experimental < b.experimental;
         };
         const Profile &p = *std::min_element(profiles_.begin(), profiles_.end(), nearer);
         if (std::fabs(p.rate - rate) > 1)
@@ -276,6 +285,7 @@ public:
         if (queue_.empty()) return failed_ ? SOAPY_SDR_STREAM_ERROR : SOAPY_SDR_TIMEOUT;
         if (queue_.front().gap) {              /* reported once, then the samples behind it */
             queue_.front().gap = false;
+            SoapySDR::log(SOAPY_SDR_SSI, "O");   /* the usual sign; many applications show nothing themselves */
             return SOAPY_SDR_OVERFLOW;
         }
         size_t done = 0;
@@ -358,7 +368,8 @@ private:
                                   static_cast<double>(espiq_get_u64(v + 16))});
             if (it.key == ESPIQ_CAP_PROFILE && it.len >= 44 && (espiq_get_u16(v + 16) & ESPIQ_PF_CONTINUOUS))
                 profiles_.push_back({espiq_get_u16(v), static_cast<double>(espiq_get_u32(v + 2)) / espiq_get_u32(v + 6),
-                                     static_cast<double>(espiq_get_u32(v + 10)), v[18], espiq_get_u16(v + 42),
+                                     static_cast<double>(espiq_get_u32(v + 10)), v[18],
+                                     (espiq_get_u16(v + 16) & ESPIQ_PF_EXPERIMENTAL) != 0,
                                      text(v + 44, it.len - 44u)});
             if (it.key == ESPIQ_CAP_GAIN && it.len >= 18)
                 gains_[v[0]] = {static_cast<int32_t>(espiq_get_u32(v + 1)) / 100.0,
@@ -377,7 +388,8 @@ private:
     /* The richest format the profile has; the queue is 16 bit either way. */
     void select_profile(const Profile &p, uint8_t flags)
     {
-        const uint8_t format = p.formats & (1u << ESPIQ_FMT_CI16) ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
+        const uint8_t usable = p.formats & wanted_ ? p.formats & wanted_ : p.formats;
+        const uint8_t format = usable & (1u << ESPIQ_FMT_CI16) ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
         set(Items().u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format), flags, p.name.c_str());
     }
 
@@ -489,6 +501,7 @@ private:
     std::vector<Profile> profiles_;
     std::map<uint8_t, Gain> gains_;            /* by band; ESPIQ_BAND_ALL for all others */
     bool agc_ = false;
+    unsigned wanted_ = 0;                      /* format bits asked for; 0: any */
     double full_scale_ = 32768;                /* of the queue */
     int ci8_scale_ = 256;                      /* ci8 to the scale of ci16 */
 
