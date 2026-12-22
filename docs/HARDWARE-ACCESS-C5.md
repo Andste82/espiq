@@ -87,7 +87,7 @@ The probe stream formats used during the analysis (`STREAM`, `TXF`) are probe-on
 | HP SRAM, bank 1 | `0x40820000..0x4083ffff` | 128 KiB | dump/playback buffer; engine writes the upper half `0x40830000..0x4083ffff`. With owner = 0 it is plain fast SRAM (TX stream ring) | [HW] |
 | HP SRAM, bank 2 | `0x40840000..0x4085f4f7` | 125 KiB | dump/playback buffer; engine writes from `0x40850000` | [HW] |
 | ROM-reserved | `0x4085f4f8..0x4085ffff` | 2.8 KiB | **ROM data (ROM heap state). Never write.** | [HW] |
-| LP SRAM | `0x50000000..0x50003fe7` | 15 KiB | added to the heap by default (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y`); slow, keep nothing hot there | [HW] |
+| LP SRAM | `0x50000000..0x50003fe7` | 15 KiB | added to the heap by default (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=y`); slow, keep nothing hot there. ESPIQ takes it out of the heap (2.4) | [HW] |
 | PSRAM | mapped at `0x42xxxxxx` | 8 MB | general `malloc` heap, `librftest.a` `.bss`, large non-hot buffers | [HW] |
 | Flash | `0x42000000..` (cached) | 16 MB | code (probe ≈ 161 KB), constants | [HW] |
 
@@ -145,6 +145,10 @@ stack switch into a bank for hot loops is no longer needed. [HW]
 Probe `app_main` (verified order) [HW]:
 
 1. `nvs_flash_init()` (erase and retry on `ESP_ERR_NVS_NO_FREE_PAGES` / `ESP_ERR_NVS_NEW_VERSION_FOUND`).
+**ESPIQ keeps LP SRAM out of the heap** (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n`). All stacks were in HP SRAM,
+but only ≈ 4 KB of it was free after the boot; of the 19 940 bytes `MALLOC_CAP_INTERNAL` reported, 15 944 were LP SRAM.
+The next larger stack would have gone there unnoticed; now its creation fails visibly. [HW]
+
 2. `esp_wifi_power_domain_on()`
 3. `esp_phy_rftest_config(1)`
 4. `esp_phy_rftest_init()`
