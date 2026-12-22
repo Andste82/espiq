@@ -624,6 +624,21 @@ At 156.25 kSa/s (`dr` 128) two chains were built, both bit-exact against the hos
 - Chain cost per input word (`FIRTEST`, standalone, all three variants bit-exact against the host model): variant 1
   1.79, **variant 2 1.51**, variant 3 1.56 cycles. Variant 2 saves ≈ 3 400 cycles per 12 000-word harvest. [HW]
 
+**Product code** (`firmware/components/espiq_dsp`, measured 2026-12-22 with a temporary benchmark: 12 000 words in blocks
+of 2048, 200 passes, interrupts masked, words read from bank 1, engine and radio off). Output identical to the host
+build for every chain. Load = share of the 12 cycles per word at 20 MSa/s: [HW]
+
+| Chain | Cycles per word, mean / max | Load |
+|---|---|---|
+| CIC2 R = 32 alone | 8.97 / 8.97 | 74.7 % |
+| CIC2 32 → CIC2 8, ci16 (no halfbands) | 9.74 / 9.75 | 81.2 % |
+| profile 0: CIC2 2 + `hbw7` + `hbf23`, ci16 | 10.54 / 10.55 | 87.8 % |
+| profile 0, ci8 | 10.55 / 10.55 | 87.8 % |
+| profile 1: CIC2 2 + `hbf23`, ci8 | 10.62 / 10.63 | 88.5 % |
+
+From the heap in bank 0 every chain takes 0.1 cycles per word more. The conversion to the wire format is included
+(0.09 cycles per word in profile 0, 0.17 in profile 1). Bank switching, framing and USB are not.
+
 ### 8.6 Measured loads
 
 `LOOP` (no USB, 20 harvests per line unless noted): [HW]
