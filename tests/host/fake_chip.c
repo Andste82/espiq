@@ -16,10 +16,12 @@ static const espiq_band_t bands[] = {
 static const espiq_profile_t profiles[] = {
     {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .alias_cdb = 3850, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = 3, .default_format = ESPIQ_FMT_CI16, .frame_default = 128, .frame_multiple = 1, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 904, .bands = 3, .name = "78k ci16"},
+     .native_num = 20000000, .native_den = 1, .load_permille = 904, .r2_log2 = 1, .halfbands = 2,
+     .bands = 3, .name = "78k ci16"},
     {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .alias_cdb = 3000, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = 2, .default_format = ESPIQ_FMT_CI8, .frame_default = 256, .frame_multiple = 2, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 920, .bands = 1, .name = "156k ci8 band 0 only"},
+     .native_num = 20000000, .native_den = 1, .load_permille = 920, .r2_log2 = 1, .halfbands = 1,
+     .bands = 1, .name = "156k ci8 band 0 only"},
     {.id = 7, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = 3850, .flags = ESPIQ_PF_SNAPSHOT,
      .formats = 1, .default_format = 0, .frame_default = 256, .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1,
      .native_num = 20000000, .native_den = 1, .bands = 3, .name = LONG_NAME " (1)"},
@@ -91,7 +93,29 @@ static espiq_err_t f_snapshot(const espiq_profile_t *p, uint32_t n, const uint32
     *words = w;
     return ESPIQ_OK;
 }
-static const espiq_rx_engine_t rx_engine = {.mirrored = true, .snapshot = f_snapshot};
+
+/* Four blocks per harvest, constant I = 100, Q = -7; a retune costs 26000 words. */
+static espiq_err_t f_stream(const espiq_profile_t *p, const espiq_rx_sink_t *sink)
+{
+    static uint32_t w[2048];
+    (void)p;
+    fake_calls.streams++;
+    if (fake_calls.fail_stream) return ESPIQ_ERR_HW;
+    for (int k = 0; k < 2048; k++) w[k] = 100u | (0x3ffu & (uint32_t)-7) << 10;
+    for (int h = 1; h < 10000; h++) {
+        if (h == fake_calls.gap_at) sink->gap(sink->ctx, fake_calls.gap_words, true);
+        for (int k = 0; k < 4; k++) {
+            fake_calls.stream_blocks++;
+            if (!sink->block(sink->ctx, w, 2048)) return ESPIQ_OK;
+        }
+        sink->service(sink->ctx);
+        espiq_ctl_t ctl = sink->control(sink->ctx);
+        if (ctl == ESPIQ_CTL_STOP) return ESPIQ_OK;
+        if (ctl == ESPIQ_CTL_DISCARD) sink->gap(sink->ctx, 26000, false);
+    }
+    return ESPIQ_ERR_HW;       /* nobody stopped it: the test is wrong */
+}
+static const espiq_rx_engine_t rx_engine = {.mirrored = true, .snapshot = f_snapshot, .stream_run = f_stream};
 
 static espiq_err_t f_temp(int16_t *t) { *t = 3150; return ESPIQ_OK; }
 

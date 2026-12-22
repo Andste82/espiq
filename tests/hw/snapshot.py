@@ -8,7 +8,10 @@ carrier stays fixed and the device is retuned, so the source level is constant a
 usage: snapshot.py [--mhz 2440] [--espiq build/hostside/espiq] [--amp 20] [--gain 76] [--folds] [--dry]
 Needs hackrf_transfer; standard library only. --dry does not transmit (shows what lines the receiver has itself).
 """
-import argparse, cmath, math, os, statistics, struct, subprocess, sys, tempfile, time
+import argparse, statistics
+
+import hwlib
+from hwlib import capture, carrier, check, finish, level, strongest
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--mhz", type=float, default=2440)
@@ -18,55 +21,17 @@ ap.add_argument("--gain", type=float, default=76)
 ap.add_argument("--folds", action="store_true", help="only the reference level and the folds")
 ap.add_argument("--dry", action="store_true")
 a = ap.parse_args()
+hwlib.ESPIQ = a.espiq
 
 CARRIER = a.mhz * 1e6
 N = 16380
 P20, P80 = 2, 3          # snapshot profiles
 RATE = {P20: 20e6, P80: 80e6}
 BAND = (2400e6, 2500e6) if a.mhz < 4000 else (5150e6, 5895e6)
-TMP = tempfile.mkdtemp()
-WINDOW = [0.5 - 0.5 * math.cos(2 * math.pi * (k + 0.5) / N) for k in range(N)]
-failures = []
-
-
-def check(ok, text):
-    print(("ok    " if ok else "FAIL  ") + text, flush=True)
-    if not ok:
-        failures.append(text)
 
 
 def snap(profile, lo, fmt="ci16"):
-    """One snapshot, DC removed, as complex samples with full scale 1."""
-    path = os.path.join(TMP, "s.iq")
-    r = subprocess.run([a.espiq, "rx", "-P", str(profile), "-n", str(N), "-f", str(round(lo)), "-g", str(a.gain),
-                        "-F", fmt, "-o", path], capture_output=True, text=True, timeout=20)
-    if r.returncode:
-        sys.exit("espiq rx failed: " + r.stdout + r.stderr)
-    raw = open(path, "rb").read()
-    v = struct.unpack("<%d%s" % (2 * N, "h" if fmt == "ci16" else "b"), raw)
-    s = 1 / (16384 if fmt == "ci16" else 128)
-    x = [complex(v[2 * k] * s, v[2 * k + 1] * s) for k in range(N)]
-    m = sum(x) / N
-    return [c - m for c in x]
-
-
-def fft(x):
-    n = len(x)
-    if n == 1:
-        return x
-    e, o = fft(x[::2]), fft(x[1::2])
-    t = [cmath.exp(-2j * math.pi * k / n) * o[k] for k in range(n // 2)]
-    return [e[k] + t[k] for k in range(n // 2)] + [e[k] - t[k] for k in range(n // 2)]
-
-
-def level(x, rate, f):
-    """Amplitude at frequency f in dB re full scale."""
-    w = cmath.exp(-2j * math.pi * f / rate)
-    acc, ph = 0, 1
-    for k in range(N):
-        acc += x[k] * WINDOW[k] * ph
-        ph *= w
-    return 20 * math.log10(abs(acc) / (N / 2) + 1e-12)
+    return capture(profile, lo, N, a.gain, fmt)
 
 
 def refine(x, rate, f, width):
@@ -75,13 +40,6 @@ def refine(x, rate, f, width):
         f = max((f - width, f - width / 2, f, f + width / 2, f + width), key=lambda g: level(x, rate, g))
         width /= 2
     return f
-
-
-def strongest(x, rate):
-    s = [abs(c) for c in fft([c * w for c, w in zip(x, WINDOW)] + [0] * (16384 - N))]
-    k = max(range(16384), key=lambda i: s[i])
-    f = (k if k < 8192 else k - 16384) * rate / 16384
-    return f, 20 * math.log10(s[k] / statistics.median(s))
 
 
 def quiet_level(profile, lo, f, fmt="ci16"):
@@ -154,19 +112,6 @@ def main():
     print("      folded at 80 MSa/s: " + (", ".join(text) or "no offset fits into the band") + " dB")
 
 
-hackrf = None
-try:
-    if not a.dry:
-        hackrf = subprocess.Popen(["hackrf_transfer", "-c", str(a.amp), "-f", str(round(CARRIER)), "-s", "2000000",
-                                   "-x", "0", "-a", "0", "-n", str(90 * 2000000)],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        time.sleep(1.2)
-        if hackrf.poll() is not None:
-            sys.exit("hackrf_transfer ended: " + hackrf.stderr.read().decode(errors="replace")[-300:])
+with carrier(CARRIER, a.amp, 90, not a.dry):
     main()
-finally:
-    if hackrf and hackrf.poll() is None:
-        hackrf.terminate()
-        hackrf.wait(5)
-print("%d failures" % len(failures))
-sys.exit(1 if failures else 0)
+finish()

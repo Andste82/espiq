@@ -810,7 +810,7 @@ Results [HW]:
 5. **Caveat for 5 GHz:** the 38.5 dB are measured at 2440 MHz only. At 5500 MHz no fold into `usable_bw` was seen, but
    the floor limits the proof to ≈ 26–36 dB depending on the point (≈ 30 dB at ±20 MHz, section 5.2). That profile 0
    reaches 38.5 dB, or at every point the 30 dB required by `PLAN.md` 1, in the 5 GHz band is therefore not shown
-   [Open]; a cleaner measurement is needed (section 14, item 7).
+   by these runs. Section 8.9 closes most of this gap.
 
 156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz (8.5): [HW]
 
@@ -835,6 +835,62 @@ without a carrier as well (`--dry`: 15.3 and 12.6 dB over the median, 0.1–0.4 
 near DC, not aliases. CIC2 alone: +110 / +120 kHz fold at −16.7 / −20.3 dB, as at 2440 MHz. 5500 MHz confirms the
 CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 2440 MHz run and the calculation. [HW]
 
+
+### 8.9 ESPIQ firmware: continuous RX
+
+`chips/esp32c5/rx.c` and `espiq_core/src/stream.c`, measured 2026-12-22/23. Differences from the probe's `STREAM`: a
+harvest starts as soon as 8192 words are there, not on a fixed period (45 % of the ring stays free for delays); host
+commands are executed between harvests; lost ring passes are found by the clock (3.6) and advance the sample index.
+
+| Profile | Load, mean | Longest harvest (budget to a full ring: 180 000 cycles) | Tag |
+|---|---|---|---|
+| 0 (78.125 kSa/s ci16) | 93.1 % | 99 100 cycles; 109 800 with commands and retunes | [HW] |
+| 1 (156.25 kSa/s ci8) | 93.8 % | 99 800 cycles | [HW] |
+
+The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. With `DATA_CRC` it is 95.3 % in profile
+0 and 96.0 % in profile 1, longest harvest 121 900 cycles, no loss in runs of 10 s each. [HW]
+
+- **Counting:** 74 612 294 words in 895 346 631 cycles, which is 12.0000 cycles per word: no word lost over 8 896 bank
+  hand-offs. [HW]
+- **Boundaries (T4):** temporary diagnostic firmware kept 16 raw words on each side of 177 hand-offs, carrier 2 MHz off
+  centre (one sample = 0.62 rad). In the 145 with an undisturbed carrier the step was −0.005 samples in the mean,
+  sd 0.13, never above 0.5: nothing lost or doubled. In 7 the HackRF carrier was missing, in 25 it was disturbed. [HW]
+- **Quality** (`tests/hw/stream_quality.py`, amplitude 20): orientation correct, 1 kHz steps within ±200 Hz, gain
+  0.9…1.2 dB per index step from 40 to 76. [HW]
+
+| Worst fold into `usable_bw` | 2440 MHz | 5500, 5600 MHz |
+|---|---|---|
+| Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
+| Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s; at the fold itself HackRF spurs (−13…−17 dB) hide it |
+| Profile 1 | −31.5…−33.5 dB (±270 kHz) | not measured |
+
+  So at 5 GHz the limiting mechanism of profile 0, the analog filter, reaches the 38.5 dB as well, and the 30 dB
+  required by `PLAN.md` 1 hold at every point measured. [HW]
+- The C5's own lines at ±8.1 kHz reach −31…−35 dB relative to the test carrier at 5500 MHz. [HW]
+- **Commands during a stream:** `PING` round trip mean 1.6 ms, max 5.3 ms. A live `FREQ` costs ≈ 2 ms of samples in the
+  mean, 3.3 ms at most (waiting samples, ring stop, tune, restart). [HW]
+
+**Endurance (T6)**, 10 minutes per output format, every sample index checked by the host (`tests/hw/rx_stream.c`): [HW]
+
+| Run | Samples | Gaps, dropped, missed deadlines |
+|---|---|---|
+| Profile 0, ci16, 2440 MHz | 46 874 624 | 0 |
+| Profile 0, ci8, 5500 MHz | 46 874 624 | 0 |
+| Profile 1, ci8, 2440 MHz | 93 747 200 | 0 |
+
+In an earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles and the USB queue held at most 4 208 of
+16 384 bytes.
+
+> Trap: `adctrig` prints through stdio. With interrupts masked the stdio lock calls `abort()`. Call it before masking.
+
+> Trap: `phy_set_chanfreq` while the ring runs hangs the chip, with interrupts masked or not. Stop the ring first
+> (`DUMP_CTRL = 0`), tune, start it again. [HW]
+
+> Trap in the test setup: under WSL2 `CLOCK_MONOTONIC` ran 7.4 % fast for hours while the system time was being
+> corrected, which looked like 6.5 % missing samples. Measure rates against `CLOCK_MONOTONIC_RAW`.
+
+One unexplained event: a single capture at 5600 MHz contained almost constant samples (2026-12-22). It did not come back
+in more than 1 500 captures; the tests now report and keep such a capture. [Open]
 
 ---
 
@@ -879,6 +935,10 @@ Used by `STREAM` mode 4 (RX) and `TXF` (TX). [HW]
   `usb_serial_jtag_ll_txfifo_flush()`. Pump between 2048-word kernel pieces and while waiting for the next harvest.
   Cost per harvest ≈ 290 cycles (driver: ≈ 4 400 plus interrupts). After the stream, drain the queue (probe: ≤ 0.5 s),
   then unmask.
+- `usb_serial_jtag_ll_write_txfifo` reads the status register before every byte: ≈ 56 cycles per byte including the
+  caller. Writing `USB_SERIAL_JTAG.ep1.val` directly, up to 64 bytes after one `txfifo_writable()`, brought the load of
+  the whole receiver from 96 to 93 %. It is safe if every write ends with a flush: the FIFO then reports room only after
+  the host fetched all of it. [HW]
 - RX direction: `usb_serial_jtag_ll_read_rxfifo(buf, n)`. **Reading 64 bytes at once costs ≈ 5 500 cycles (≈ 86 cycles
   per byte)**, which at 1 MS/s pacing delays 23 output slots. Read **1 byte per output slot** (≈ 86 of ≈ 210 spare
   cycles). An empty poll costs ≈ 28 cycles.
@@ -1180,12 +1240,12 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 | RX frequency range | 2.4 GHz and 5 GHz bands; verified 2437, 2440, 5240, 5500 MHz; full lock range [Open] | §6.1 [HW] |
 | TX frequency range | 2.4 GHz (ch 1–13, 2437 verified) and 5 GHz (5240 verified; probe whitelist 5180/5200/5240) | §10.6 [HW] |
 | Tuning step | 1 kHz (int16 kHz offset, ±32 767 kHz), RX and TX | §6.2 [HW] |
-| Retune time | ≈ 0.7–1.3 ms | §6.1 [HW] |
+| Retune time | ≈ 0.7–1.3 ms; during a stream ≤ 3.3 ms of samples lost | §6.1, §8.9 [HW] |
 | Frequency accuracy | crystal −5…−7 ppm vs reference, drift ≈ 0.5 ppm / 20 s, ≈ 2.4 ppm overnight: needs calibration | §6.3 [HW] |
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB at 2440 MHz, 5500 MHz floor-limited, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable; measured at 2440 MHz, 5500 MHz floor-limited); 10 minutes gap-free in polled mode; 156 kSa/s ci16 at the limit; 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6 [HW] |
+| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable; measured at 2440 MHz, 5500 MHz floor-limited); 10 minutes gap-free in polled mode; 156 kSa/s ci16 at the limit; 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
@@ -1217,8 +1277,8 @@ The C5 has two bands. What is known per band:
 | Frequency drift | — | 0.5 ppm in 20 s ≈ 2.7 kHz during TX tests (section 6) [HW] |
 
 → capability: two `CAP_FREQ_RANGE` items per stream (one per band); profiles claim a band only after their fold and
-alias tests ran in it; the CIC2 and CIC2 + halfband profiles at 20 MSa/s are measured in both bands (section 8.8),
-but the 5 GHz result is floor-limited and does not confirm the 38.5 dB of profile 0 (section 8.8, result 5).
+alias tests ran in it. Profile 0 is measured in both bands (sections 8.8, 8.9); at 5 GHz the digital folds are only
+shown to lie below the noise at −34.8 dB or better.
 
 ## 13. Development setup and test method
 
@@ -1279,11 +1339,9 @@ but the 5 GHz result is floor-limited and does not confirm the 38.5 dB of profil
 4. PLL lock range on both bands; sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
    calibration validity at large offsets. (6)
 5. Sensitivity and absolute RX level; absolute TX power in dBm. (7.3, 10.5)
-6. Worst-case CPU reserve of the default halfband chain (variant 2) is only 2–4 %; the spikes are the FIFO pump
-   catching up (≈ 30 cycles per byte). A cheaper FIFO write (word access, fewer flushes) is untested. (8.6)
-7. Channel and gain changes during a polled stream; command reception in the polled loop for RX. Queue depth the
-   host needs (usbip on WSL pauses > 50 ms; native Linux/Windows untested). A cleaner 5 GHz alias measurement (C5
-   spurs near DC and the weak HackRF level limit it to ≈ 25 dB). (8.6, 8.8)
+6. Worst-case CPU reserve of the default halfband chain (variant 2): 7 % in the mean with the cheaper FIFO write. (8.9)
+7. Queue depth the host needs (usbip on WSL pauses > 50 ms; native Linux/Windows untested). The single capture of
+   constant samples. Channel and gain changes and commands during a stream are answered. (8.6, 8.9)
 8. Cause of the `malloc`-after-engine-start crash (possibly the ROM overwrite). (2.6)
 9. TX: half-rate bit 17 (40 MSa/s) on hardware; bits 14–16 of `0x600a900c`; whether `0x10600` really sums both banks
    (and whether the level tables taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`;

@@ -136,8 +136,12 @@ A wrong `pcrc` on a `CMD` is not answered (the host repeats, 4.2). `DATA` rules:
 
 ### 3.5 Send order and priority (device)
 
-- The device keeps **control frames** (`RSP`, `EVT`, `SINFO`, `TXSTAT`) apart from `DATA`. A control frame is sent at
-  the next frame boundary, ahead of any queued `DATA`, and is **never dropped**; the device reserves room for it.
+- The device keeps `RSP` frames apart from `DATA`. An `RSP` is sent at the next frame boundary, ahead of any queued
+  `DATA`.
+- `SINFO` and `EVT` **keep their order with `DATA`**: an index or a state they report refers to the frames before and
+  after them. After an `RSP` to `STREAM_STOP` the host therefore still receives the queued samples, then the final
+  `SINFO` and `EVT STREAM_STATE`.
+- Control frames are **never dropped** while a host reads; the device reserves room for them.
 - Only `DATA` frames are dropped when the transport cannot keep up (7.4). A `SINFO` that reports the drop follows
   within one `SINFO_PERIOD`.
 - Frames are never interleaved: a frame, once started, is completed before the next one.

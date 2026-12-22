@@ -11,6 +11,10 @@ typedef struct {
     int fail_tune;
     int snapshots, fail_snapshot;
     uint32_t last_count;
+    int streams, stream_blocks;
+    /* script of the fake engine: at harvest gap_at report gap_words missing (0: never) */
+    int gap_at; uint32_t gap_words;
+    int fail_stream;
 } fake_calls_t;
 
 extern fake_calls_t fake_calls;

@@ -19,6 +19,20 @@
 /* §3.2 SRAM owner register [HW]; 0 = both banks belong to the CPU */
 #define C5_SRAM_OWNER_REG     0x60095004u
 
+#define C5_OWNER_BANK1        0x10200u     /* upper half of bank 1 to the engine */
+#define C5_OWNER_BANK2        0x10400u
+#define C5_OWNER_BOTH         0x10600u     /* the same words into both */
+#define C5_BANK2_UPPER        0x40850000
+
+/* §3.1, §3.4 dump engine as a ring [HW] */
+#define C5_DUMP_CTRL_REG      0x600a9004u
+#define C5_DUMP_CTRL_RING     (1u << 17)
+#define C5_DUMP_CTRL_RUN      (1u << 31)
+#define C5_DUMP_MODE_REG      0x600a9008u
+#define C5_DUMP_INDEX_MASK    0x1ffffu
+#define C5_RING_WORDS         15000u
+#define C5_DUMP_BURST         8u           /* the engine writes 8 words at a time */
+
 /* §7.1 RX gain [HW] */
 #define C5_GAIN_INDEX_MAX     81           /* highest calibrated index per the register's [14:8] field */
 #define C5_GAIN_AGC_INDEX     82           /* phy_force_rx_gain(0, 82) re-enables the AGC */

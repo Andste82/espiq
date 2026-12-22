@@ -3,7 +3,7 @@
 idf_component_register(SRCS "chip.c" "radio.c" "rx.c" "caps.c" "memory.c"
                        INCLUDE_DIRS "."
                        REQUIRES espiq_hal
-                       PRIV_REQUIRES esp_phy esp_hw_support nvs_flash heap soc
+                       PRIV_REQUIRES espiq_platform esp_rom esp_phy esp_hw_support nvs_flash heap soc
                        LDFRAGMENTS "linker.lf"
                        WHOLE_ARCHIVE)
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)

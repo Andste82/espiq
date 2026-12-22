@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  * espiq_core against the fake chip: dispatcher, GET_INFO, GET_CAPS paging, GET/SET rules, repeated commands. */
+#include <stdlib.h>
 #include <string.h>
 
 #include "espiq/core.h"
@@ -8,22 +9,62 @@
 #include "test.h"
 
 /* ---------- output capture: every committed frame is encoded like the transport would ---------- */
-static uint8_t obuf[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN];
+static uint8_t obufs[2][ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN];   /* control, DATA */
 typedef struct { uint8_t kind, sid; bool pcrc; uint32_t aux; uint16_t len; uint8_t p[ESPIQ_MIN_PAYLOAD]; } out_t;
 static out_t last, log_[16];   /* the last RSP or EVT; the last 16 frames */
 static int n_out, data_refused, refuse_data;
 
 static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap)
 {
-    (void)ctx; (void)kind;
+    (void)ctx;
     *cap = ESPIQ_MIN_PAYLOAD;
-    return obuf + ESPIQ_HDR_LEN;
+    return obufs[kind == ESPIQ_KIND_DATA] + ESPIQ_HDR_LEN;
 }
+/* What a host sees of a continuous stream, checked frame by frame. */
+static struct {
+    bool on;
+    uint64_t next, received, gaps, sinfo_index, sinfo_dropped, sinfo_missed, sinfo_retunes, sinfo_freq;
+    uint32_t epoch, bad, short_frames, sinfos, max_step;
+    uint16_t frame_bytes, evt_reason;
+    uint8_t bytes, evt_state;
+} track;
+
+static void track_frame(uint8_t kind, uint32_t aux, uint16_t len, const uint8_t *p)
+{
+    if (kind == ESPIQ_KIND_DATA) {
+        uint32_t d = (aux - (uint32_t)track.next) & 0xffffffu;
+        if (d > 0x7fffff) track.bad++;
+        track.gaps += d;
+        track.next += d + len / track.bytes;
+        track.received += len / track.bytes;
+        track.short_frames += len != track.frame_bytes;
+        /* the filtered constant: I = 100 * 32, Q = +7 * 32 after the orientation fix */
+        if (track.bytes == 4 && track.received > 200 && !track.gaps)
+            track.bad += abs((int16_t)espiq_get_u16(p) - 3200) > 40 || abs((int16_t)espiq_get_u16(p + 2) - 224) > 5;
+    } else if (kind == ESPIQ_KIND_SINFO) {
+        track.sinfos++;
+        if (espiq_get_u32(p + 8) != track.epoch) { track.epoch = espiq_get_u32(p + 8); track.next = 0; }
+        track.sinfo_index = espiq_get_u64(p);
+        track.bad += track.sinfo_index < track.next;
+        track.gaps += track.sinfo_index - track.next;
+        track.next = track.sinfo_index;
+        track.sinfo_freq = espiq_get_u64(p + 32);
+        track.sinfo_dropped = espiq_get_u64(p + 48);
+        track.sinfo_missed = espiq_get_u64(p + 56);
+        track.sinfo_retunes = espiq_get_u64(p + 64);
+    } else if (kind == ESPIQ_KIND_EVT) {
+        track.evt_state = p[3];
+        track.evt_reason = espiq_get_u16(p + 4);
+    }
+}
+
 static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
 {
     (void)ctx;
     if (kind == ESPIQ_KIND_DATA && refuse_data) { data_refused++; return false; }
+    uint8_t *obuf = obufs[kind == ESPIQ_KIND_DATA];
     espiq_frame_finish(obuf, kind, sid, aux, len, pcrc);
+    if (track.on) track_frame(kind, aux, len, obuf + ESPIQ_HDR_LEN);
     out_t *o = &log_[n_out++ % 16];
     o->kind = kind; o->sid = sid; o->aux = aux; o->len = len; o->pcrc = pcrc;
     memcpy(o->p, obuf + ESPIQ_HDR_LEN, len);
@@ -37,6 +78,19 @@ static espiq_core_t core;
 static int reboots;
 static void hook_reboot(uint8_t mode) { (void)mode; reboots++; }
 
+/* Hooks of continuous streams; the test script runs in receive(), call number loop.calls. */
+static struct { int depth, enters, services, calls, windows; void (*script)(int call); } loop;
+static void h_enter(void) { loop.depth++; loop.enters++; }
+static void h_leave(void) { loop.depth--; }
+static void h_interrupts(bool on) { loop.depth += on ? -1 : 1; loop.windows += on; }
+static void h_service(void) { loop.services++; }
+static void h_receive(void)
+{
+    CHECK_EQ(loop.depth, 1);
+    if (loop.script) loop.script(loop.calls);
+    loop.calls++;
+}
+
 static void setup(void)
 {
     memset(&fake_calls, 0, sizeof fake_calls);
@@ -44,7 +98,9 @@ static void setup(void)
                                 .serial = "00:11", .ref_clock_hz = 48000000, .max_payload = 4096,
                                 .transport = ESPIQ_TP_USB_CDC, .boot_id = 0x1234567u};
     espiq_out_t out = {o_begin, o_commit, NULL};
-    espiq_hooks_t hooks = {hook_reboot};
+    espiq_hooks_t hooks = {hook_reboot, h_enter, h_leave, h_interrupts, h_service, h_receive};
+    memset(&loop, 0, sizeof loop);
+    memset(&track, 0, sizeof track);
     CHECK_EQ(espiq_core_init(&core, &fake_chip, &info, &out, &hooks), ESPIQ_OK);
     n_out = 0;
     refuse_data = data_refused = 0;
@@ -303,6 +359,7 @@ static void test_repeats(void)
     CHECK_EQ(set(5, 0, &w), ESPIQ_ST_OK);              /* after GET_INFO: executed again */
     CHECK_EQ(fake_calls.tune, t0 + 3);
     CHECK_EQ(cmd(7, ESPIQ_OP_STREAM_STOP, "\0", 1), ESPIQ_ST_STATE);   /* idle stream */
+    core.hooks.stream_enter = NULL;
     CHECK_EQ(cmd(8, ESPIQ_OP_STREAM_START, "\0", 1), ESPIQ_ST_NOT_SUPPORTED);
 }
 
@@ -397,7 +454,6 @@ static void test_snapshot(void)
 static void test_snapshot_errors(void)
 {
     setup();
-    CHECK_EQ(start(1, 0, 0, 100), ESPIQ_ST_NOT_SUPPORTED);      /* profile 0 is continuous: not yet */
     use_profile(2, 7);
     CHECK_EQ(start(3, 1, 1, 100), ESPIQ_ST_OUT_OF_RANGE);       /* no such stream */
     CHECK_EQ(start(4, 0, 0xFF, 100), ESPIQ_ST_BAD_FRAME);       /* 7.2: scope must be the sid */
@@ -463,6 +519,175 @@ static void test_snapshot_flow(void)
     CHECK_EQ(n_out, before);
 }
 
+static void begin_stream(uint64_t count)
+{
+    track.on = true;
+    track.bytes = 4;
+    track.frame_bytes = 4 * 128;
+    CHECK_EQ(start(1, 0, 0, count), ESPIQ_ST_OK);
+    CHECK_EQ(fake_calls.streams, 0);           /* the engine starts after the reports, from poll() */
+    check_state_evt(recent(0), ESPIQ_STATE_RUNNING, 0);
+}
+
+static void set_u64(uint16_t seq, uint8_t flags, uint16_t key, uint64_t v, uint8_t bytes, uint16_t want)
+{
+    uint8_t b[32];
+    espiq_iw_t w;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, key, 0);
+    if (bytes == 8) espiq_iw_u64(&w, v);
+    else if (bytes == 4) espiq_iw_i32(&w, (int32_t)v);
+    else espiq_iw_u16(&w, (uint16_t)v);
+    espiq_iw_end(&w);
+    CHECK_EQ(set(seq, flags, &w), want);
+}
+
+static void test_continuous_count(void)
+{
+    setup();
+    begin_stream(1000);
+    CHECK_EQ(espiq_core_poll(&core, 0), 0);
+    CHECK_EQ(loop.enters, 1);
+    CHECK_EQ(loop.depth, 0);
+    CHECK_EQ(track.received, 1000);
+    CHECK_EQ(track.gaps, 0);
+    CHECK_EQ(track.bad, 0);
+    CHECK_EQ(track.short_frames, 1);           /* 7 * 128 + 104 */
+    CHECK_EQ(track.sinfo_index, 1000);
+    CHECK_EQ(track.evt_state, ESPIQ_STATE_ENDED);
+    CHECK_EQ(track.evt_reason, 1);
+    CHECK_EQ(core.state[0], ESPIQ_STATE_IDLE);
+    CHECK_EQ(loop.services > 100, 1);          /* 256000 words / 2048 */
+    /* a count on a frame boundary, and a count of one */
+    setup(); begin_stream(256); espiq_core_poll(&core, 0);
+    CHECK_EQ(track.received, 256); CHECK_EQ(track.short_frames, 0);
+    setup(); begin_stream(1); espiq_core_poll(&core, 0);
+    CHECK_EQ(track.received, 1); CHECK_EQ(track.evt_state, ESPIQ_STATE_ENDED);
+}
+
+static void live_script(int k)
+{
+    if (k == 20) CHECK_EQ(cmd(2, ESPIQ_OP_PING, "abc", 3), ESPIQ_ST_OK);
+    if (k == 30) set_u64(3, 0, ESPIQ_KEY_GAIN, 5000, 4, ESPIQ_ST_OK);
+    if (k == 31) { CHECK_EQ(track.sinfo_retunes, 0); CHECK_EQ(espiq_get_u32(recent(0)->p + 40), 5000); }
+    if (k == 40) set_u64(4, 0, ESPIQ_KEY_FREQ, 2450000000ull, 8, ESPIQ_ST_OK);
+    if (k == 42) {
+        CHECK_EQ(track.sinfo_retunes, 1);
+        CHECK_EQ(track.sinfo_freq, 2450000000ull);
+        CHECK_EQ(track.sinfo_dropped, 101);    /* 26000 / 256; the rest of 144 words keeps the phase */
+        CHECK_EQ(track.gaps, 101);
+    }
+    if (k == 50) set_u64(5, 0, ESPIQ_KEY_PROFILE, 1, 2, ESPIQ_ST_RESTART_NEEDED);
+    if (k == 51) set_u64(6, ESPIQ_SET_ALLOW_RESTART, ESPIQ_KEY_PROFILE, 7, 2, ESPIQ_ST_NOT_SUPPORTED);   /* snapshot */
+    if (k == 60) CHECK_EQ(cmd(7, ESPIQ_OP_STREAM_START, "\0", 1), ESPIQ_ST_STATE);
+    if (k == 70) {
+        CHECK_EQ(cmd(8, ESPIQ_OP_STREAM_STOP, "\0", 1), ESPIQ_ST_OK);
+        CHECK_EQ(cmd(9, ESPIQ_OP_STREAM_START, "\0", 1), ESPIQ_ST_BUSY_RADIO);   /* the engine still runs */
+    }
+    CHECK(k <= 70);
+}
+
+static void test_continuous_live(void)
+{
+    setup();
+    begin_stream(0);
+    loop.script = live_script;
+    espiq_core_poll(&core, 0);
+    CHECK_EQ(loop.calls, 71);
+    CHECK_EQ(loop.windows, 1);                 /* interrupts on for the tune only */
+    CHECK_EQ(loop.depth, 0);
+    CHECK_EQ(track.bad, 0);
+    CHECK_EQ(track.gaps, 101);
+    CHECK_EQ(track.evt_state, ESPIQ_STATE_IDLE);
+    CHECK_EQ(track.evt_reason, 0);
+    /* 70 harvests of 8192 words and the 26000 of the retune are 2341 samples; the last frame was open */
+    CHECK_EQ((70 * 8192 + 26000) / 256, 2341);
+    CHECK(track.next <= 2341 && track.next > 2341 - 128);
+    CHECK_EQ(track.sinfo_index, track.next);
+    CHECK_EQ(core.state[0], ESPIQ_STATE_IDLE);
+}
+
+static void restart_script(int k)
+{
+    if (k == 20) {
+        track.bytes = 2;
+        track.frame_bytes = 2 * 256;
+        set_u64(2, ESPIQ_SET_ALLOW_RESTART, ESPIQ_KEY_PROFILE, 1, 2, ESPIQ_ST_OK);
+        check_state_evt(recent(0), ESPIQ_STATE_RUNNING, 5);
+        CHECK_EQ(track.epoch, 2);
+        CHECK_EQ(track.sinfo_index, 0);
+        CHECK_EQ(recent(1)->p[13], ESPIQ_FMT_CI8);
+        track.received = 0;
+    }
+}
+
+static void test_continuous_restart(void)
+{
+    setup();
+    begin_stream(2000);
+    loop.script = restart_script;
+    espiq_core_poll(&core, 0);
+    CHECK_EQ(fake_calls.streams, 2);
+    CHECK_EQ(loop.enters, 2);
+    CHECK_EQ(loop.depth, 0);
+    CHECK_EQ(track.received, 2000);            /* the count starts anew */
+    CHECK_EQ(track.gaps, 0);
+    CHECK_EQ(track.bad, 0);
+    CHECK_EQ(track.evt_state, ESPIQ_STATE_ENDED);
+}
+
+static void refuse_script(int k) { refuse_data = k >= 10 && k < 20; }
+static void reboot_script(int k)
+{
+    if (k == 5) { CHECK_EQ(cmd(2, ESPIQ_OP_REBOOT, "\0", 1), ESPIQ_ST_OK); CHECK_EQ(reboots, 0); }
+}
+
+static void test_continuous_faults(void)
+{
+    /* two lost ring passes: the index moves on, the count ends in time */
+    setup();
+    fake_calls.gap_at = 10;
+    fake_calls.gap_words = 30000;
+    begin_stream(1000);
+    espiq_core_poll(&core, 0);
+    CHECK_EQ(track.gaps, 117);
+    CHECK_EQ(track.received, 1000 - 117);
+    CHECK_EQ(track.sinfo_missed, 1);
+    CHECK_EQ(track.sinfo_dropped, 117);
+    CHECK_EQ(track.sinfo_index, 1000);
+    CHECK_EQ(track.bad, 0);
+
+    /* a full transport: whole frames are dropped and counted */
+    setup();
+    begin_stream(2000);
+    loop.script = refuse_script;
+    espiq_core_poll(&core, 0);
+    CHECK(track.gaps > 0);
+    CHECK_EQ(track.gaps % 128, 0);
+    CHECK_EQ(track.sinfo_dropped, track.gaps);
+    CHECK_EQ(track.received + track.gaps, 2000);
+    CHECK_EQ(track.sinfo_missed, 0);
+    CHECK_EQ(track.bad, 0);
+
+    /* the hardware fails: reported once, then idle */
+    setup();
+    fake_calls.fail_stream = 1;
+    begin_stream(0);
+    espiq_core_poll(&core, 0);
+    CHECK_EQ(track.evt_state, ESPIQ_STATE_ABORTED);
+    CHECK_EQ(track.evt_reason, 2);
+    CHECK_EQ(core.state[0], ESPIQ_STATE_IDLE);
+
+    /* REBOOT inside the loop waits until interrupts are on again */
+    setup();
+    reboots = 0;
+    begin_stream(0);
+    loop.script = reboot_script;
+    espiq_core_poll(&core, 0);
+    CHECK_EQ(reboots, 1);
+    CHECK_EQ(loop.depth, 0);
+}
+
 static void test_reboot(void)
 {
     setup();
@@ -485,6 +710,10 @@ int main(void)
     RUN(test_snapshot);
     RUN(test_snapshot_errors);
     RUN(test_snapshot_flow);
+    RUN(test_continuous_count);
+    RUN(test_continuous_live);
+    RUN(test_continuous_restart);
+    RUN(test_continuous_faults);
     RUN(test_reboot);
     return test_summary();
 }

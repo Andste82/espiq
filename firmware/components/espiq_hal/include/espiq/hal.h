@@ -5,7 +5,8 @@
  * against a fake chip.
  *
  * Context: all functions are called from the control task (normal interrupts), never from a masked loop, unless
- * stated otherwise.
+ * stated otherwise. During a continuous stream, espiq_rx_sink_t.control() also calls tune()
+ * (interrupts on, capture running) and set_gain() (interrupts masked).
  */
 #ifndef ESPIQ_HAL_H
 #define ESPIQ_HAL_H
@@ -68,6 +69,7 @@ typedef struct {
     uint32_t max_samples, length_multiple;
     uint32_t native_num, native_den;
     uint16_t load_permille;
+    uint8_t r2_log2, halfbands;   /* PF_CONTINUOUS: receive chain behind the first CIC2 (espiq/dsp.h) */
     uint16_t bands;            /* bit n = valid in band n */
     const char *name;
 } espiq_profile_t;
@@ -111,11 +113,42 @@ typedef struct {
 } espiq_device_info_t;
 
 /* ---------- engines ---------- */
+
+/* What the engine does after a control call. */
+typedef enum {
+    ESPIQ_CTL_CONTINUE,
+    ESPIQ_CTL_DISCARD,   /* the radio was retuned: drop everything captured so far and report it with gap() */
+    ESPIQ_CTL_STOP,
+} espiq_ctl_t;
+
+/* The consumer of a continuous stream (espiq_core). All calls come from the engine's loop, interrupts masked. */
+typedef struct {
+    void *ctx;
+    /* n <= 2048 consecutive raw words, valid during the call; false: stop */
+    bool (*block)(void *ctx, const uint32_t *words, uint32_t n);
+    /* words raw words are missing before the next block; overrun: the CPU was too slow */
+    void (*gap)(void *ctx, uint32_t words, bool overrun);
+    void (*service)(void *ctx);         /* short transport work; call it whenever the engine waits */
+    espiq_ctl_t (*control)(void *ctx);  /* host commands; between two harvests, all banks owned by the engine */
+} espiq_rx_sink_t;
+
+/* Cycle counts of the last continuous stream, for load figures. A harvest is one bank hand-off. */
+typedef struct {
+    uint32_t harvests, overruns, words_max;
+    uint32_t cycles_max;                /* longest harvest including control */
+    uint64_t cycles_busy, cycles_total;
+} espiq_rx_stats_t;
+
 typedef struct {
     bool mirrored;   /* raw words carry RF above the LO at negative frequency; generic code corrects it */
     /* PF_SNAPSHOT: captures n raw words (1..max_samples of profile p) at the profile's native rate with the current
      * tuning. Blocks for the capture. *words stays valid and unchanged until the next capture or stream. */
     espiq_err_t (*snapshot)(const espiq_profile_t *p, uint32_t n, const uint32_t **words);
+    /* PF_CONTINUOUS. prepare: everything that needs interrupts on (vendor code may print); called before every run.
+     * run: captures without gaps until the sink stops it, with interrupts masked by the caller. */
+    espiq_err_t (*stream_prepare)(const espiq_profile_t *p);
+    espiq_err_t (*stream_run)(const espiq_profile_t *p, const espiq_rx_sink_t *sink);
+    const espiq_rx_stats_t *stats;
 } espiq_rx_engine_t;
 
 /* phase 3; NULL until then */

@@ -426,7 +426,9 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         }
         if (espiq_stream_active(c, sid) && nonlive[sid]) {
             if (!(flags & ESPIQ_SET_ALLOW_RESTART)) return espiq_fail(w, ESPIQ_ST_RESTART_NEEDED, 0, sid, 0);
-            return espiq_fail(w, ESPIQ_ST_NOT_SUPPORTED, 0, sid, 0);   /* restart: with continuous streams */
+            /* a snapshot has nothing to continue: the host stops it and starts a new one */
+            if (!c->run.continuous || !(p->flags & ESPIQ_PF_CONTINUOUS))
+                return espiq_fail(w, ESPIQ_ST_NOT_SUPPORTED, 0, sid, 0);
         }
     }
 
@@ -440,7 +442,10 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         espiq_err_t e = ESPIQ_OK;
         if (rx && (ch[sid] & CH_TUNE) && chip->tune) {
             uint64_t actual = t->freq_hz;
+            /* PHY calls may wait for an interrupt. The samples of a retune are dropped anyway (9.3). */
+            if (c->run.in_loop) c->hooks.stream_interrupts(true);
             e = chip->tune(sid, t->freq_hz, corr, &actual);
+            if (c->run.in_loop) c->hooks.stream_interrupts(false);
             t->freq_hz = actual;
         }
         if (e == ESPIQ_OK && rx && (ch[sid] & CH_GAIN) && chip->set_gain)
@@ -454,6 +459,10 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         if (e == ESPIQ_OK && (ch[sid] & CH_ANT) && chip->set_antenna) e = chip->set_antenna(sid, t->antenna);
         if (e != ESPIQ_OK) return espiq_fail(w, espiq_status_of(e), 0, sid, 0);
         c->set[sid] = *t;
+        if (espiq_stream_active(c, sid)) {
+            if (nonlive[sid]) espiq_stream_restart(c, sid);
+            else espiq_stream_changed(c, sid, ch[sid] & CH_TUNE);
+        }
     }
 
     /* reply: the effective value of every setting of every scope touched */
@@ -541,9 +550,12 @@ void espiq_core_on_frame(void *core, const espiq_frame_t *f)
     c->out.commit(c->out.ctx, ESPIQ_KIND_RSP, 0, seq, len, true);
     if (c->announce) {
         c->announce = false;
-        espiq_stream_announce(c, c->announce_sid, 0);
+        espiq_stream_announce(c, c->announce_sid, c->announce_reason);
     }
-    if (op == ESPIQ_OP_REBOOT && st == ESPIQ_ST_OK) c->hooks.reboot(a[0]);
+    if (op == ESPIQ_OP_REBOOT && st == ESPIQ_ST_OK) {
+        if (c->run.in_loop) c->reboot_due = true;     /* the RSP leaves with the loop */
+        else c->hooks.reboot(a[0]);
+    }
 }
 
 void espiq_core_send_boot(espiq_core_t *c)

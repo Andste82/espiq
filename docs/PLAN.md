@@ -130,12 +130,13 @@ typedef struct espiq_chip {
 The engines own the chip's timing loop and call **inline** generic hooks:
 
 - `espiq_rx_engine_t`: `snapshot(profile, n, &words)`, which captures the whole burst and leaves the raw words in place
-  for the core to convert and send, and `stream_run(profile, sink, ctl)`. `stream_run` contains the
-  chip's capture loop (bank rotation, DMA ring, …). For each block of raw words it calls the profile's pipeline
-  (`espiq_rx_push(p, words, n)`, `static inline` from `espiq_dsp`); between blocks it calls `espiq_ctl_poll(ctl)`
-  (transport service, command handling, stop request). A live retune requested by the control path is executed by the
-  engine at a block boundary: it stops capture, retunes, restarts, and advances the sample index by the elapsed time
-  (the gap is reported, `PROTOCOL.md` 9.3).
+  for the core to convert and send, `stream_prepare(profile)` and `stream_run(profile, &sink)`. `stream_prepare`
+  holds what needs interrupts (vendor code); `stream_run` contains the
+  chip's capture loop (bank rotation, DMA ring, …) and calls the core's sink: `block()` for every ≤ 2048 raw words
+  (filter, framing), `gap()` for raw words that were lost, `service()` while it waits (one USB packet), and `control()`
+  between two harvests (host commands, reports, stop request). A live retune is executed inside `control()`; the chip's
+  `tune()` pauses the capture by itself, `control()` then returns `DISCARD`, and the engine reports the time that passed
+  as a gap (`PROTOCOL.md` 9.3).
 - `espiq_tx_engine_t`: `ring_memory(&base, &samples)` (the chip supplies the TX ring storage, e.g. a capture bank),
   `loop_play(profile, buffer, n, repeat, period)`, `stream_run(profile, source, ctl)`: the chip's output loop (paced
   register writes on C5, bank flip on S3, gate rotation on S31) pulling samples from the generic credit ring
@@ -259,8 +260,10 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
 - **Idle**: a FreeRTOS task runs the control loop on the transport driver (blocking reads, normal interrupts).
 - **Streaming on a single core**: the stream engine takes over the CPU with interrupts masked for the whole stream.
   The transport switches to its polled mode (on USB-Serial/JTAG: FIFOs accessed directly; never while the driver ISR
-  is active, C5 §9). Between raw blocks the engine calls `espiq_ctl_poll`, which moves at most one FIFO packet in each
-  direction, parses complete `CMD` frames and answers them (live settings, `STREAM_STOP`, `GET`, `PING`). C5 §8
+  is active, C5 §9). While it waits and after every raw block the engine calls `service()`, which moves at most one FIFO
+  packet to the host; between harvests it calls `control()`, which reads at most one packet, parses complete `CMD`
+  frames and answers them (live settings, `STREAM_STOP`, `GET`, `PING`). For a retune interrupts are on. A restart
+  leaves the masked loop and enters it again. C5 §8
   shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
 - **Streaming on dual cores (S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
   keeps FreeRTOS, the USB/Ethernet stack and the control loop. Buffers cross between the cores through lock-free
@@ -283,9 +286,10 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   per chip (`memory.c`, `memory_guard.ld`); large vendor `.bss` that is never a DMA target moves to PSRAM with
   `linker.lf` (C5 §2).
 - **Transmit buffering in polled mode**: the RX frames waiting for the USB FIFO need ≥ 50 ms of stream data in
-  internal RAM (C5: ≥ 16 KiB at 312 kB/s; hosts pause for longer than 24 ms). The pool is allocated first, as the
-  largest block, at boot. PSRAM is not an option there: PSRAM traffic during a stream tripled the kernel's cost per
-  word on the C5 (C5 §8.6).
+  internal RAM (C5: ≥ 16 KiB at 312 kB/s; hosts pause for longer than 24 ms). The queue is a static byte ring of whole
+  frames, which uses the memory fully for every `FRAME_SAMPLES`; frames are built in one BLOC buffer and copied. `RSP`
+  frames have a small queue of their own and overtake at a frame boundary (`PROTOCOL.md` 3.5). PSRAM is not an option:
+  PSRAM traffic during a stream tripled the kernel's cost per word on the C5 (C5 §8.6).
 
 ### 6.4 RX pipeline
 

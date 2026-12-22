@@ -2,10 +2,12 @@
  *
  * espiq: command line tool (PLAN.md 8).
  *   espiq [-p PORT] info | caps | ping [count]
- *   espiq [-p PORT] rx -P PROFILE -n COUNT [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
- * rx writes interleaved I/Q in the chosen format; missing samples are written as zeros, so time stays right.
+ *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
+ * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
+ * format; missing samples are written as zeros, so time stays right.
  */
 #include <inttypes.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +158,9 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
     s->written += n;
 }
 
+static volatile sig_atomic_t interrupted;
+static void on_sigint(int s) { (void)s; interrupted = 1; }
+
 static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
 {
     long profile = -1;
@@ -175,7 +180,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
         else if (!strcmp(o, "-F") && !strcmp(v, "ci8")) format = ESPIQ_FMT_CI8;
         else { fprintf(stderr, "bad option %s %s\n", o, v); return 2; }
     }
-    if (profile < 0 || !count) { fprintf(stderr, "rx needs -P and -n\n"); return 2; }
+    if (profile < 0) { fprintf(stderr, "rx needs -P\n"); return 2; }
 
     uint8_t items[1024], buf[128];
     size_t n;
@@ -203,10 +208,15 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     if (r || st) fprintf(stderr, "STREAM_START failed: %d, %s\n", r, espiq_status_name(st));
     const espiq_rx_status_t *q = espiq_rx_status(d);
     int silent = 0;
-    while (!r && !st && espiq_rx_active(d) && silent < 5) {
+    signal(SIGINT, on_sigint);
+    while (!r && !st && espiq_rx_active(d) && silent < 5 && !interrupted) {
         uint64_t before = q->next;
         r = espiq_rx_poll(d, 200);
         silent = q->next == before ? silent + 1 : 0;
+    }
+    if (interrupted && espiq_rx_active(d)) {
+        espiq_rx_stop(d, 0, &st);
+        espiq_rx_poll(d, 1000);     /* what was still queued, then the final report */
     }
     if (s.f && fclose(s.f)) s.failed = true;
     if (r || st) return 1;
@@ -214,7 +224,9 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
            (unsigned long long)q->received, (double)q->rate_num / q->rate_den / 1e6, q->freq_hz / 1e6,
            q->gain_cdb / 100.0, (unsigned long long)q->gaps, (unsigned long long)q->dropped, q->bad_frames, q->state);
     if (s.failed) { fprintf(stderr, "writing %s failed\n", path); return 1; }
-    return q->state == ESPIQ_STATE_ENDED && !q->gaps && !q->bad_frames && q->received == count ? 0 : 1;
+    const bool complete = interrupted ? q->state == ESPIQ_STATE_IDLE
+                                      : q->state == ESPIQ_STATE_ENDED && q->received == count;
+    return complete && !q->gaps && !q->bad_frames ? 0 : 1;
 }
 
 static void on_event(void *ctx, const uint8_t *p, size_t n)
@@ -230,7 +242,7 @@ int main(int argc, char **argv)
     if (i + 1 < argc && !strcmp(argv[i], "-p")) { port = argv[i + 1]; i += 2; }
     if (i >= argc) {
         fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count]\n"
-                        "       espiq [-p PORT] rx -P PROFILE -n COUNT [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n");
+                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n");
         return 2;
     }
     espiq_dev_t *d;

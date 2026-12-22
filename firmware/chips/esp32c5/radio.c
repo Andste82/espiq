@@ -58,7 +58,9 @@ espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual
     int64_t off_hz = (int64_t)hz - (int64_t)(mhz * 1000000u);
     int16_t off_khz = (int16_t)((off_hz >= 0 ? off_hz + 500 : off_hz - 500) / 1000);
     *(volatile int16_t *)(phy_param + C5_PHY_PARAM_PLL_OFFSET_KHZ) = off_khz;
+    const bool streaming = c5_ring_pause();
     prepare_rx((uint32_t)mhz);
+    if (streaming) c5_ring_resume();
     *actual_hz = mhz * 1000000u + (uint64_t)((int64_t)off_khz * 1000);
     return ESPIQ_OK;
 }

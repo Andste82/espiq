@@ -18,3 +18,7 @@ target_link_libraries(espiq PUBLIC espiq_proto)
 add_executable(espiq_cli cli/espiq_cli.c)
 set_target_properties(espiq_cli PROPERTIES OUTPUT_NAME espiq)
 target_link_libraries(espiq_cli espiq)
+
+# Hardware test (tests/hw), run by hand with a device attached
+add_executable(rx_stream ${CMAKE_CURRENT_SOURCE_DIR}/../tests/hw/rx_stream.c)
+target_link_libraries(rx_stream espiq m)

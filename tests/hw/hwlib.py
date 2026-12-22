@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+"""Shared parts of the hardware tests: captures through the espiq CLI, spectra, the HackRF as a carrier source.
+Standard library only."""
+import cmath, contextlib, math, os, shutil, statistics, struct, subprocess, sys, tempfile, time
+
+ESPIQ = "build/hostside/espiq"
+TMP = tempfile.mkdtemp()
+failures = []
+
+
+def check(ok, text):
+    print(("ok    " if ok else "FAIL  ") + text, flush=True)
+    if not ok:
+        failures.append(text)
+
+
+def capture(profile, lo, n, gain=76, fmt="ci16"):
+    """n samples with full scale 1, DC removed. Any gap is an error."""
+    path = os.path.join(TMP, "s.iq")
+    r = subprocess.run([ESPIQ, "rx", "-P", str(profile), "-n", str(n), "-f", str(round(lo)), "-g", str(gain),
+                        "-F", fmt, "-o", path], capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        sys.exit("espiq rx failed: " + r.stdout + r.stderr)
+    with open(path, "rb") as f:
+        v = struct.unpack("<%d%s" % (2 * n, "h" if fmt == "ci16" else "b"), f.read())
+    # A receiver always shows noise, except below one step of ci8 at low gain. 64 equal samples in a row mean that it,
+    # or the capture engine, stood still.
+    for k in range(0, 2 * n - 127, 128) if fmt == "ci16" or gain >= 60 else ():
+        if len(set(v[k:k + 128:2])) == 1 and len(set(v[k + 1:k + 128:2])) == 1:
+            keep = os.path.join(tempfile.gettempdir(), "espiq-constant-%d.iq" % time.time())
+            shutil.copy(path, keep)
+            check(False, "constant samples from index %d, profile %d, LO %.6f MHz; kept as %s"
+                  % (k // 2, profile, lo / 1e6, keep))
+            break
+    s = 1 / (16384 if fmt == "ci16" else 128)
+    x = [complex(v[2 * k] * s, v[2 * k + 1] * s) for k in range(n)]
+    m = sum(x) / n
+    return [c - m for c in x]
+
+
+def window(n):
+    return [0.5 - 0.5 * math.cos(2 * math.pi * (k + 0.5) / n) for k in range(n)]
+
+
+def fft(x):
+    n = len(x)
+    if n == 1:
+        return x
+    e, o = fft(x[::2]), fft(x[1::2])
+    t = [cmath.exp(-2j * math.pi * k / n) * o[k] for k in range(n // 2)]
+    return [e[k] + t[k] for k in range(n // 2)] + [e[k] - t[k] for k in range(n // 2)]
+
+
+def level(x, rate, f):
+    """Amplitude at frequency f in dB re full scale."""
+    n = len(x)
+    w = cmath.exp(-2j * math.pi * f / rate)
+    acc, ph = 0, 1
+    for c, g in zip(x, window(n)):
+        acc += c * g * ph
+        ph *= w
+    return 20 * math.log10(abs(acc) / (n / 2) + 1e-12)
+
+
+def spectrum(x):
+    """dB re full scale per bin, length padded to a power of two; bin k is k * rate / len, negative ones at the end."""
+    n = 1 << (len(x) - 1).bit_length()
+    s = fft([c * g for c, g in zip(x, window(len(x)))] + [0] * (n - len(x)))
+    return [20 * math.log10(abs(c) / (len(x) / 2) + 1e-12) for c in s]
+
+
+def strongest(x, rate):
+    """Frequency of the strongest line and its height over the median."""
+    s = spectrum(x)
+    n = len(s)
+    k = max(range(n), key=lambda i: s[i])
+    return (k if k < n // 2 else k - n) * rate / n, s[k] - statistics.median(s)
+
+
+@contextlib.contextmanager
+def carrier(hz, amp, seconds, on=True):
+    """An unmodulated carrier at minimum level: RF amplifier off, TX VGA 0."""
+    p = None
+    try:
+        if on:
+            p = subprocess.Popen(["hackrf_transfer", "-c", str(amp), "-f", str(round(hz)), "-s", "2000000", "-x", "0",
+                                  "-a", "0", "-n", str(seconds * 2000000)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            time.sleep(1.2)
+            if p.poll() is not None:
+                sys.exit("hackrf_transfer ended: " + p.stderr.read().decode(errors="replace")[-300:])
+        yield
+    finally:
+        if p and p.poll() is None:
+            p.terminate()
+            p.wait(5)
+
+
+def finish():
+    print("%d failures" % len(failures))
+    sys.exit(1 if failures else 0)

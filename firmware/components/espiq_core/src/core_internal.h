@@ -23,6 +23,9 @@ uint16_t espiq_fail(espiq_iw_t *w, uint16_t status, uint16_t key, uint8_t scope,
 uint16_t espiq_cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);
 uint16_t espiq_cmd_stream_stop(espiq_core_t *c, const uint8_t *a, size_t n);
 void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason);
+/* Settings of the running stream sid changed (PROTOCOL.md 5.2, 9.3): live, or as a restart with a new epoch. */
+void espiq_stream_changed(espiq_core_t *c, uint8_t sid, bool retuned);
+void espiq_stream_restart(espiq_core_t *c, uint8_t sid);
 
 /* caps.c */
 uint16_t espiq_cmd_get_info(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);
