@@ -21,6 +21,10 @@ add_library(espiq_core STATIC ${FW}/espiq_core/src/core.c ${FW}/espiq_core/src/c
 target_include_directories(espiq_core PUBLIC ${FW}/espiq_core/include ${FW}/espiq_hal/include)
 target_link_libraries(espiq_core PUBLIC espiq_proto)
 
+add_library(espiq_dsp STATIC ${FW}/espiq_dsp/src/cic2.c ${FW}/espiq_dsp/src/rx_chain.c)
+target_include_directories(espiq_dsp PUBLIC ${FW}/espiq_dsp/include ${FW}/espiq_platform/include)
+target_link_libraries(espiq_dsp PUBLIC espiq_proto)
+
 enable_testing()
 
 add_executable(test_proto test_proto.c)
@@ -31,3 +35,7 @@ add_test(NAME proto COMMAND test_proto)
 add_executable(test_core test_core.c fake_chip.c)
 target_link_libraries(test_core espiq_core)
 add_test(NAME core COMMAND test_core)
+
+add_executable(test_dsp test_dsp.c)
+target_link_libraries(test_dsp espiq_dsp m)
+add_test(NAME dsp COMMAND test_dsp)
