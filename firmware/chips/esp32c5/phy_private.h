@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+ *
+ * Private PHY and RF-test symbols of the ESP32-C5 binary libraries, for ESP-IDF v6.1 (PLAN.md 2.3). Declarations
+ * only; behaviour and sources in docs/HARDWARE-ACCESS-C5.md §2.5, §6, §7. Nothing outside the chip includes this.
+ */
+#ifndef ESPIQ_C5_PHY_PRIVATE_H
+#define ESPIQ_C5_PHY_PRIVATE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* §6.1 channel setting and RX preparation [HW] */
+void phy_set_chanfreq(uint32_t mhz, uint32_t mode);
+void phy_stop_tx_tone(uint32_t v);
+void phy_pbus_workmode(void);
+void phy_pbus_xpd_tx_off(void);
+void phy_pbus_xpd_rx_on(uint32_t v);
+void phy_set_rxclk_en(uint32_t v);
+
+/* §7.1 gain [HW] */
+void phy_force_rx_gain(int force, int index);
+
+/* §2.5 bring-up through the RF-test API (CONFIG_ESP_PHY_ENABLE_CERT_TEST) [HW] */
+void esp_phy_test_start_stop(uint8_t v);
+
+/* §6.2 PHY private state; int16 at +30 = RF PLL offset in kHz [RE] */
+extern uint8_t phy_param[];
+
+#endif

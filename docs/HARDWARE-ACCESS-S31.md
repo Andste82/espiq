@@ -1,0 +1,1073 @@
+# ESP32-S31: hardware access reference
+
+Chip-specific facts for IQ receive and transmit on the **ESP32-S31**. This file holds only what is particular to
+this chip: addresses, bit fields, values, call sequences, limits and analysis results. The host protocol is in
+`PROTOCOL.md`, the implementation plan in `PLAN.md`. Where a fact decides what the chip can offer, a short
+"→ capability" note names the protocol capability it maps to.
+
+**Nothing in this file has been verified on hardware by this project.** No line carries [HW].
+
+## Source tags
+
+| Tag | Meaning |
+|---|---|
+| **[IDF]** | Address, name and bit field defined in ESP-IDF v6.1 headers. Independent source. |
+| **[IDF-Block]** | Only the register block (base address, name) is in ESP-IDF; the individual register is not. |
+| **[RE]** | Own static disassembly of Espressif's S31 binaries (`libphy.a`, `librftest.a`, ROM ELF). Primary source for the undocumented registers; not checked on the chip. |
+| **[Ref]** | Taken from the reference repositories only (`esp-sdr`, `esp32-iq-tx`). Not independently confirmed. |
+| **[Ref+M]** | As [Ref], with a measurement (RF or counters) reported by the reference authors. |
+| **[Hyp]** | Own inference. May be wrong. |
+| **[Open]** | Unknown; must be settled on hardware. |
+| **[HW]** | Confirmed on hardware by this project. **Not reached for any S31 fact.** |
+
+**Precedence:** where [RE] contradicts or refines a [Ref] statement, [RE] wins for what Espressif's code does; the
+[Ref] value is still listed when the reference relies on it. Conflicts are marked [Open].
+
+Mask notation: `a |= m` read, set mask bits, write back; `a &= ~m` clear mask bits; `a = (a & ~m) | v` replace
+field. "Barrier" means a memory barrier (`fence`) after the write.
+
+---
+
+## 0. Status and sources
+
+| Source | Version |
+|---|---|
+| ESP-IDF | tag `v6.1`, commit `fff9895c82d744c7237be8847347bdd1b07c6643` (Apache-2.0/MIT), checkout `/home/user/dev/esp-idf` |
+| `esp-sdr` (ESPARGOS, GPL-3.0) | commit `9b61e74`; pins ESP-IDF `master` `26dd2948925d44f41e3bb614fb044b7a0839a242`; RX (snapshot, bank rotation, PARLIO stream) |
+| `esp32-iq-tx` (whstudio123, GPL-3.0) | commit `cf88cb6`; pins ESP-IDF `master` `624ded6069c4399e190d62b39ea67d2789ea496f`; TX (loop and periodic playback) |
+| `esp32s31/libphy.a` | `esp-phy-lib` `20f1db053a0e6cb9f1c09d255c43bf42483041d0` (as used by `esp32-iq-tx` and IDF `master`), SHA256 `116c7c3a55e2ddfd7937edad2667b5d64717f1967519a0201ca6354246f0b1a2` (matches the `esp32-iq-tx` README); local `/home/user/dev/esp-phy-lib-s31-20f1db0/` |
+| `esp32s31/libphy.a` | `esp-phy-lib` `b88e4b76e090ae59c51cb00b916d38def895b396` (as used by `esp-sdr`), SHA256 `d4218e359b9716c616cbf116172f44d9195d4f2e020fad73279067e92d08e580`; local `/home/user/dev/esp-phy-lib-s31-b88e4b7/` |
+| `librftest.a`, `libbttestmode.a`, `libbtbb.a` | same two `esp-phy-lib` commits |
+| `esp32s31_rev0_rom.elf` | `esp-rom-elfs` release `20260528`, archive SHA256 `caa463d3cbef2430a5a35847c1d9f2f152403b17a802050927ff60c8da54fe46` (checked against the release checksum file); local `/home/user/dev/esp-rom-elfs-20260528/` |
+
+Notes on the sources:
+
+- The `esp-phy-lib` versions were taken from the submodule pointers of the two pinned IDF `master` commits. The
+  submodule of IDF `v6.1` points to an older `esp-phy-lib` **without an S31 folder**. [RE]
+- The [IDF] cross-check was done against `v6.1`, not against the pinned `master` commits. Behaviour on `v6.1` is
+  [Open].
+- Method for [RE]: `llvm-objdump` 18, `--triple=riscv32`. The libraries are not stripped (function names present).
+  Absolute register addresses were computed from `lui` constants plus offset; accesses through pointers or
+  structures are **not** covered by this scan. Argument meanings are inferred from use, not from prototypes.
+- The ROM PHY addresses in `components/esp_rom/esp32s31/ld/esp32s31.rom.phy.ld` are **jump-table entries**; the
+  function bodies are elsewhere in the ROM ELF (e.g. `phy_set_rxclk_en` at `0x2f827cf6`). [RE]
+- Values and orders from [Ref] come from GPL-3.0 sources; only facts were taken. The tag column allows filtering
+  them out later and replacing them with own measurements.
+
+---
+
+## 1. Chip summary
+
+| Item | Fact | Tag |
+|---|---|---|
+| CPU | RISC-V (32-bit), two cores; the reference stops the second core during RX path setup | [RE] (ISA), [Ref] (cores) |
+| CPU clock | 320 MHz (`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320`) | [Ref] |
+| Crystal | PHY selector `phy_param[0x4f]`: 1 → 26 MHz, 2 → 32 MHz, 3 → 48 MHz, other (incl. 0) → 40 MHz | [RE] |
+| RF-SRAM | two groups of 128 KiB at `0x2f040000` (A) and `0x2f060000` (B); top of B is ROM-reserved (section 2) | [Ref], B size [RE] |
+| PSRAM | 16 MB on the Function-CoreBoard | [Ref] |
+| Ethernet PHY | YT8531 on the Function-CoreBoard | [Ref] |
+| USB | USB-OTG **High-Speed** (480 Mbit/s); the only chip of the family with HS (section 7) | [Ref] |
+| RX engines | data-dump engine into RF-SRAM (snapshot, bank ring); diagnostic bus → GPIO matrix → PARLIO → GDMA (continuous stream) | [Ref], [RE] |
+| TX engine | RF-SRAM playback (loop, periodic) | [Ref+M] |
+| ESP-IDF support | reference builds use `--preview` on IDF `master`; IDF `v6.1` release contains the S31 SoC headers | [Ref], [IDF] |
+
+---
+
+## 2. Memory map and reservations
+
+### 2.1 Register blocks
+
+Source: `components/soc/esp32s31/`. [IDF]
+
+| Block | Base | IDF name | Note |
+|---|---|---|---|
+| Modem (whole) | `0x20100000` | `MODEM_BASE` | |
+| Frontend Coex | `0x20100000` | `DR_REG_FE_BASE` / `REG_FECOEX_BASE` | |
+| Frontend Data (FEDATA) | `0x20100400` | `REG_FEDATA_BASE` | |
+| Frontend Control (FECTRL) | `0x20100800` | `REG_FECTRL_BASE` | |
+| Frontend Data WiFi | `0x20100c00` | `REG_FEDATAWIFI_BASE` | |
+| AGC | `0x20107000` | `AGC_BASE` | |
+| BB TX | `0x20107400` | `BB_TX_BASE` | |
+| NRX | `0x20107800` | `NRX_BASE` | |
+| BB | `0x20107c00` | `BB_BASE` | |
+| BRX | `0x20108000` | `BRX_BASE` | |
+| Modem Datadump | `0x20109000` | `DR_REG_MODEM_DATADUMP_BASE` | registers not defined [IDF-Block] |
+| Modem Widgets | `0x20109400` | `DR_REG_MODEM_WIDGETS_BASE` | header `modem/modem_widgets_reg.h` |
+| Modem SysCon | `0x20109c00` | `DR_REG_MODEM_SYSCON_BASE` / `MODEM_SYSCON` | header `modem/modem_syscon_reg.h` |
+| Modem Power | `0x2010d000` | `MODEM_PWR_BASE` | |
+| Analog I²C master | `0x2010f800` | `MODEM_PWR_BASE + 0x2800` | `I2C_ANA_MST_*` |
+| PAU (REGDMA) | `0x20341000` | `DR_REG_PAU_BASE` | |
+| PARLIO | `0x2038e000` | `DR_REG_PARL_IO_BASE` | |
+| Timer Group 0 | `0x20580000` | `DR_REG_TIMERG0_BASE` | |
+| HP System | `0x20586000` | `DR_REG_HP_SYS_BASE` | |
+| LP System | `0x20700000` | `DR_REG_LP_SYS_BASE` | |
+| ROM PHY jump table | `0x2f801000…` | `esp32s31.rom.phy.ld` | section 6.1 |
+
+Undocumented registers used below (e.g. `0x201070b8` → AGC, `0x20100890` → FECTRL, `0x2010041c` → FEDATA) are
+assigned to blocks by these bases only. [IDF-Block]
+
+### 2.2 RF-SRAM and reserved regions
+
+| Range | Use | Tag |
+|---|---|---|
+| `0x2f040000 … 0x2f05ffff` | Group A, 128 KiB | [Ref] |
+| `0x2f060000 … 0x2f07ffff` | Group B, 128 KiB; Espressif's `adctrig` uses `0x2f060000`, length `0x20000` bytes | [Ref], [RE] |
+| `0x2f040000 … 0x2f07f170` | reserved from heap and linker by both references (`esp-sdr`: wraps `soc_get_available_memory_regions`; `esp32-iq-tx`: `SOC_RESERVE_MEMORY_REGION`). Static data (IRAM, data, BSS) must end below `0x2f040000` (`esp-sdr` checks this in its linker script). | [Ref] |
+| `0x2f07f170 … 0x2f080000` | ROM end, reserved by the SDK; do not reserve again | [Ref] |
+| upper limit of usable B | `esp-sdr` checks that a buffer of `(26 624 + 4) × 4` bytes from `0x2f060000` stays below `0x2f07afb0`. Conservative usable length from `0x2f060000`: **27 628 words** (to `0x2f07afb0`); the other limit (`0x2f07f170`) gives < 31 836 words | [Ref], **conflict** [Open] |
+| `0x2f07f9e4` | ROM heap lock pointer; lies in the RF group, hence `CONFIG_HEAP_TLSF_USE_ROM_IMPL=n` is mandatory | [Ref] |
+| `0x2f07fc40` | ROM pointer to `phy_param` (PHY state structure) | [RE] |
+| `0x2f050000` | `esp-sdr` snapshot repack buffer (group A, when the gate gives only B to RF) | [Ref] |
+
+- A group belongs at any time either to the **CPU** or to the **RF block**. While RF owns it, CPU reads return
+  invalid values and CPU writes are lost. [Ref]
+- Opening the diagnostic path (stream RX, section 3.8) briefly enables the RF-SRAM writer, so the region from
+  `0x2f060000` must stay reserved in stream mode too, although samples do not pass through it. [Ref]
+
+### 2.3 Ownership gate `0x20586114`
+
+`HP_SYSTEM_TCM_DATA_DUMP_CTRL_REG`, field `[31:0]` `TCM_DATA_DUMP_EN`, described as "hp tcm_data dump switch"
+(32 single switches). [IDF] The group mapping is not in the IDF:
+
+| Value | Effect | Tag |
+|---|---|---|
+| `0xff000000` (bits `[31:24]`) | RF owns group B (`0x2f060000`, 128 KiB); CPU has A | [Ref+M], [RE] (`adctrig`) |
+| `0x00ff0000` (bits `[23:16]`) | RF owns group A (`0x2f040000`); CPU has B | [Ref+M]; no vendor use found [RE] |
+| `0x00000000` | CPU owns both | [Ref+M] |
+| single bits (e.g. `0xfe000000`) | partial release; the CPU sees interleaved words, no contiguous window. Not usable. | [Ref] |
+
+- Use whole bytes only. After the write, a barrier, then a short settling time (RX side of the reference: 16
+  sample periods). [Ref]
+- Switching groups is a **single register write** and works while the RF engine runs (RX). [Ref+M]
+- In Espressif's code only `adctrig` (`librftest.a`) writes the gate; `libphy.a` and the ROM do not (for
+  `lui`-based addressing). [RE]
+
+---
+
+## 3. RX capture paths
+
+Three paths exist. Paths 1 (3.6) and 2 (3.7) use the data-dump engine and RF-SRAM; path 3 (3.8) uses the diagnostic bus and
+PARLIO.
+
+### 3.1 Registers: HP System `0x20586000` [IDF]
+
+| Address | IDF name | Field | Use |
+|---|---|---|---|
+| `0x20586004` | `HP_SYSTEM_CLK_EN_REG` | bit 0 `REG_CLK_EN` | stream RX: set |
+| `0x20586028` | `HP_SYSTEM_MODEM_DIAG_EN_REG` | `[15:0]` route `hp_probe_out[15:0]` as `modem_diag[15:0]`; `[31:16]` route `lcd_data_out[15:0]` as `modem_diag[31:16]` | stream RX: `0xffffffff` |
+| `0x2058603c` | `HP_SYSTEM_TCM_RAM_PWR_CTRL0_REG` | bit 0 `TCM_CLK_FORCE_ON` | dump and TX init: set |
+| `0x20586050` | `HP_SYSTEM_PROBEA_CTRL_REG` | `[15:0]` `PROBE_A_MOD_SEL`, `[23:16]` `PROBE_A_TOP_SEL`, bit 28 `PROBE_GLOBAL_EN` | stream RX: set bit 28 |
+| `0x20586114` | `HP_SYSTEM_TCM_DATA_DUMP_CTRL_REG` | gate, section 2.3 | |
+
+### 3.2 Registers: Modem SysCon `0x20109c00` [IDF]
+
+| Address | IDF name | Bits | Use [Ref] |
+|---|---|---|---|
+| `0x20109c04` | `MODEM_SYSCON_CLK_CONF_REG` | 31 `CLK_DATA_DUMP_EN`; **21 `CLK_DATA_DUMP_MUX`** (reset 1); 22 `CLK_ETM_EN`; 12 `CLK_I2C_MST_SEL_160M`; 9–11 `…_INV_ENA` | TX init: `0xffffffff`; TX rate: bit 21 per rate (5.2); RX: `0xffffffff`, then set bits 31 and 21 |
+| `0x20109c08` | `MODEM_SYSCON_CLK_CONF_FORCE_ON_REG` | 31 `CLK_DATA_DUMP_FO` | set bit 31 |
+| `0x20109c0c` | `MODEM_SYSCON_CLK_CONF_POWER_ST_REG` | `[31:28]` `CLK_MODEM_APB_ST_MAP`, `[27:24]` `CLK_MODEM_PERI_ST_MAP`, `[23:20]` `CLK_WIFI_ST_MAP`, `[19:16]` `CLK_BT_ST_MAP`, `[15:12]` `CLK_FE_ST_MAP`, `[11:8]` `CLK_ZB_ST_MAP` | clear `[31:24]` and `[15:12]`, then `| 0x44004000` (APB = 4, PERI = 4, FE = 4) |
+| `0x20109c10` | `MODEM_SYSCON_MODEM_RST_CONF_REG` | 31 `RST_DATA_DUMP`; 12 `RST_FE_ADC`; 11 `RST_FE_DAC` | pulse bit 31 (set, clear): reset of the data-dump block |
+| `0x20109c14` | `MODEM_SYSCON_CLK_CONF1_REG` | 21 `CLK_FE_DAC_EN`; 20 `CLK_FE_ADC_EN`; 15 `CLK_FE_APB_EN`; 14 `CLK_FE_160M_EN`; 13 `CLK_FE_80M_EN`; 12 `CLK_FE_40M_EN`; 11 `CLK_FE_20M_EN`; 10 `CLK_WIFI_APB_EN` | set mask `0xe400` (bits 15, 14, 13, 10) |
+| `0x20109c18` | – | bit 1 read by `phy_pbus_workmode` | the only `0x20109xxx` register the ROM touches [RE] |
+
+Espressif's `rftest_open_clk` enables **all** modem clocks (`0x20109c0c = 0xffffffff`, `0x20109c14 = 0xffffffff`);
+the references set only the subset above. [RE]
+
+### 3.3 Registers: Modem Datadump `0x20109000` (not defined in the IDF)
+
+| Address | Field | Function | Tag |
+|---|---|---|---|
+| `0x20109004` | `[16:0]` | count field; Espressif writes `(n + 1) & 0x1ffff` (17 bit) | [RE] |
+| | `[21:0]` | the references treat the low 22 bits as ring length (mask `0x803fffff`), overwriting `[21:17]` | [Ref]; conflict with [RE], [Open] |
+| | bit 17 | aperture (continuous, wraps at the ring) mode; the references **set** it (the finite mode writes at SRAM offset 0); Espressif **clears** it (finite mode) | [Ref] / [RE] |
+| | bit 18 | references: reset pulse (write with, then without bit 18). Espressif: **done flag** (read) | [Ref] / [RE] |
+| | bit 19 | trigger pulse for a snapshot (set, clear) | [Ref], [RE] (mode 0) |
+| | bits 21:20 | Espressif clears them; the references do not touch them | [RE] |
+| | bits `[30:22]` | implementation-specific; must not be cleared or the writer stalls (e.g. `0x03c00000`). Keep the read value on every write. | [Ref] |
+| | bit 31 | writer running (start/stop) | [Ref], [RE] |
+| `0x20109008` | `[20:17]` | capture point / mode; dump and play use 3 (Espressif mode 5 also sets 3) | [Ref], [RE] |
+| | `[24:21]` | rate divider (tables in 3.4 and 5.2); Espressif writes `rate > 1 ? rate >> 1 : 0` | [Ref+M], [RE] |
+| | `[16:0]` read | capture write pointer | [Ref]; during playback [Open] |
+| `0x2010900c` | low bits | playback count (width unknown) | [Ref], width [Open] |
+| | bit 19 | loop | [Ref+M] |
+| | bit 31 | start/enable; **the RX start clears this bit** | [Ref+M] |
+| `0x20109018` | `[23:0]` | four 6-bit lane fields `f0 [5:0]`, `f1 [11:6]`, `f2 [17:12]`, `f3 [23:18]`; default 24, 25, 26, 27 | [Ref], [RE] |
+| | bit 24 | set | [Ref], [RE] |
+
+- `esp-sdr` names `0x2010900c` "DUMP_MAC" in the capture path, `esp32-iq-tx` names it "PLAY"; same address. [Ref]
+- **`0x2010900c` appears in none of the four S31 libraries and not in the ROM.** Playback rests on the experiments
+  of `esp32-iq-tx` alone; it is the weakest-documented part of this file. [RE]
+
+### 3.4 Espressif's dump function `adctrig` [RE]
+
+`librftest.a`, object `mac_common.o`. The only Espressif code that drives `0x20109004/08/18` and the gate.
+
+Parameters (from use): `n` (a0) count; `mode` (a1) capture point; `b` (a2, mode 7 only) low byte of `0x20104e3c`;
+`rate` (a3); `gmode` (a5) gain handling (1 = fixed, 2 = delay while waiting, 3 = alternate two gains); `gain_a`
+(a6), `gain_b` (a7); on the stack `delay_us`, `print`.
+
+1. `0x20109008[24:21] = rate > 1 ? rate >> 1 : 0`.
+2. `0x20109c04 = 0xffffffff`.
+3. `0x20100800 |= 0x4`.
+4. `0x20109004[16:0] = (n + 1) & 0x1ffff`; clear bit 17 (cleared a second time before the mode selection).
+5. `0x20109018` lanes and bit 24 (lane table below).
+6. Gate `= 0xff000000`.
+7. `0x20109004 &= ~0x00300000` (bits 21:20).
+8. Gain: `gmode == 1`: `0x2010702c[31:24] = gain_a`, then set bit 23. `gmode == 3`: the same with `gain_b`.
+9. Mode: `0x20109008[20:17]` and extra writes (table below).
+10. `0x20109004 |= 0x80000000` (start).
+11. `mode == 0` only: `0x20109004 |= 0x80000`, then `&= ~0x80000` (trigger). `mode == 12`: `ble_rx_start(0, 0)`
+    instead. Other modes wait for an external trigger.
+12. Wait until `0x20109004` bit 18 (done) is set or `0x2010d800 − start > 1 000 000` (time counter). `gmode == 3`
+    alternates `gain_b`/`gain_a` per pass; `gmode == 2` waits `delay_us`.
+13. Read `0x20109008` (end pointer, `& 0xffff` for the log).
+14. `0x20109004 &= ~0x80000000` (stop); gate `= 0`.
+15. Optional log: start `0x2f060000`, length `0x20000`.
+
+| `mode` | `0x20109008[20:17]` | Extra writes |
+|---:|---:|---|
+| 0 | `0xf` | `0x201020b4 &= ~1` |
+| 1 | 1 | `0x201020b4 &= ~1` |
+| 2 | 0 | `0x201020b4 &= ~1` |
+| 3 | 1 | `0x201020b4 &= ~1` |
+| 4 | 2 | `0x201020b4 &= ~1` |
+| 5 | 3 | `0x201020b4 &= ~1` (the RX reference uses field value 3) |
+| 6 | 4 | `0x201020b4 &= ~1` |
+| 7 | 5 | `0x201020b4 &= ~1`; `0x20104e3c |= 0x100`; low byte of `0x20104e3c` = `b` |
+| 8–11 | `mode & 0xf` | `0x201020b4 &= ~1` |
+| 12 | 9 | `0x20109c04 &= ~0x200000` (mux bit 21 off); `0x201020b4 |= 1`; `0x201020ac = (v & 0x1fffffff) | 0x40000000` |
+| > 12 | `mode & 0xf` | `0x201020b4 &= ~1` |
+
+| `mode` | f0 | f1 | f2 | f3 |
+|---|---:|---:|---:|---:|
+| default | 24 | 25 | 26 | 27 |
+| 11 | 20 | 21 | 22 | 23 |
+| 12 | 20 | 21 | 8 | 11 |
+
+Names of the capture points are unknown. [Open]
+
+### 3.5 Common dump-mode setup
+
+Small vendor functions in `librftest.a` [RE]:
+
+| Function | Register effect |
+|---|---|
+| `set_dump_mode(x)` | `0x201008cc &= ~0x00780000`; `0x201070b8 = (v & ~7) | (x == 0 ? 1 : 0)` |
+| `rftest_open_clk` | `0x20109c04 |= 0xfffff000`; `0x20109c14 = 0xffffffff`; `0x20109c0c = 0xffffffff`; `0x2010f018`, `0x2010f01c`, `0x2010f020` (block `MODEM_LPCON`) `= 0xffffffff` |
+| `rftest_init` (excerpt) | `0x205871e0 = 0x3d`; modem peripheral clock on; `rftest_open_clk`; `0x20109c04 |= 0x1000`; `0x205048c4 = 0`; then `phy_init`, `mac_init` |
+
+So `0x201008cc` and `0x201070b8` are dump-specific (`set_dump_mode`). [RE] `0x20100800 |= 0x4` is done by
+`adctrig` and both references; its purpose is [Open].
+
+### 3.6 Path 1: snapshot into RF-SRAM
+
+Sequence [Ref]:
+
+1. Gate `= 0xff000000`; barrier.
+2. `0x20109008 = (v & ~0x01fe0000) | (div << 21) | (3 << 17)`.
+3. `0x20109004 = (reset_ctrl & ~0x803fffff) | capacity | 0x20000 | 0x40000`; then the same without `0x40000`.
+4. `0x20109004 |= 0x80000000` (start); `|= 0x80000`; `&= ~0x80000` (trigger).
+5. Poll the write pointer `0x20109008 & 0x1ffff` until `≥ count + 256`; timeout 3 000 000 cycles.
+6. `0x20109004 &= ~0x80000000`; gate `= 0`.
+
+- `reset_ctrl` is the value of `0x20109004` read during init after the clock steps and before writing ring
+  parameters; its bits `[30:22]` are kept on every write. [Ref]
+- The first 256 samples are settling and are discarded. [Ref]
+- Divider per rate [Ref]:
+
+| Rate (MSa/s) | 80 | 40 | 20 | 10 | 8 | 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| `0x20109008[24:21]` | 0 | 1 | 3 | 5 | 7 | 9 |
+
+- The reference's snapshot ring parameter is 26 624 words; the capacity limit is set by the usable size of group
+  B (section 2.2). [Ref]
+- → capability: RX `PF_SNAPSHOT`, rates 80/40/20/10/8/4 MSa/s, up to ~27 628 samples.
+
+### 3.7 Path 2: gap-free bank rotation in RF-SRAM
+
+The writer runs once and cycles through a ring of 16 384 words; the gate decides which group it writes. [Ref+M]
+
+1. Fill both groups with marker words `0xa5c33c5a` (16 384 words each).
+2. `ctrl = (reset_ctrl & ~0x803fffff) | 16384 | 0x20000`.
+3. Mask interrupts.
+4. `0x20109008 = (v & ~0x01fe0000) | (div << 21) | (3 << 17)`.
+5. `0x20109004 = ctrl | 0x40000`; `0x20109004 = ctrl`.
+6. Gate `= 0x00ff0000` (group A to RF).
+7. `0x20109004 = ctrl | 0x80000000`.
+8. Per unit of 12 288 words: read pointer `0x20109008 & 0x3fff`; written words `= (ptr − expected) & 0x3fff`.
+   Before switching, mark the other group at the future start and end positions. At `≥ 12 288`, write the gate to
+   the other group (`0x00ff0000` ↔ `0xff000000`); barrier; wait 16 sample periods. The CPU reads the group just
+   released while the writer fills the other one.
+9. Find the real boundaries by marker search. Check: first sample of the new unit == continuation of the old one
+   (no gap, no overlap in ring index); unit length `12 288 … 12 288 + 800 + 128`.
+10. End: `0x20109004 = ctrl` (writer off), gate `= 0`.
+
+- The switch is **not sample-exact**; up to ~800 samples of delay are accepted. [Ref]
+- Verified by the reference through hardware sample indices and group boundaries, **not** by phase measurement on
+  an RF signal. [Ref+M]
+- Busy-poll with interrupts masked; interrupt and task watchdogs must be off. [Ref]
+- Gives the full dump word width (10 bit) instead of 8 bit. [Hyp]
+- → capability: RX profile `PF_CONTINUOUS` via bank ring (gap-free), rates as 3.6; throughput limited by the CPU copy out of RF-SRAM.
+
+### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
+
+The receiver exposes 10-bit I and 10-bit Q on an internal diagnostic bus. The upper 8 bits of each are looped
+back through the GPIO matrix onto 16 pins and captured by PARLIO (16 bit wide) with GDMA into RAM. Capture needs
+no CPU. Only 8 bits per component because PARLIO is 16 bits wide. [Ref]
+
+**Modem Widgets `0x20109400`** (`modem/modem_widgets_reg.h`) [IDF]:
+
+| Address | Name | Field | Stream RX writes [Ref] |
+|---|---|---|---|
+| `0x20109400` | `MODEM_WIDGETS_CLK_CONF_REG` | bit 0 `CLK_EN` | set bit 0 |
+| `0x20109404` | `MODEM_WIDGETS_MODEM_DIAG_FIX_SEL_REG` | bit 10 `DIAG_BUS_FIX_LOW_EN`, `[9:5]` `FIX_SEL_LOW`, `[4:0]` `FIX_SEL_HIGH` | `BIT(10) | (22 << 5)` |
+| `0x20109408` | `MODEM_WIDGETS_MODEM_DIAG_EXCHANGE_REG` | `[3:0]` `EXCHANGE0_SEL` … `[15:12]` `EXCHANGE3_SEL` | `0x32f2` (EX3 = 3, EX2 = 2, EX1 = 0xf, EX0 = 2) |
+
+Meaning of source 22 and of the exchange values: [Open].
+
+**GPIO matrix signals** (`soc/gpio_sig_map.h`) [IDF]: `HP_PROBE_TOP_OUT0_IDX … OUT7_IDX` = 118 … 125;
+`LCD_DATA_OUT_PAD_OUT0_IDX … OUT3_IDX` = 154 … 157; `HP_PROBE_TOP_OUT8_IDX … OUT15_IDX` = 204 … 211.
+
+**Pin routing** (pins in `GPIO_MODE_INPUT_OUTPUT`, no external connection allowed) [Ref]:
+
+| Pin index `j` | GPIO | Output signal |
+|---:|---|---|
+| 0–5 | 20, 21, 22, 23, 24, 25 | `HP_PROBE_TOP_OUT(j + 2)` (probe 2–7) |
+| 6–7 | 33, 34 | `HP_PROBE_TOP_OUT8 + (j − 6)` (probe 8, 9) |
+| 8–11 | 36, 37, 38, 39 | `HP_PROBE_TOP_OUT8 + (j − 4)` (probe 12–15) |
+| 12–15 | 40, 42, 43, 44 | `LCD_DATA_OUT_PAD_OUT0 + (j − 12)` (LCD 0–3) |
+
+PARLIO data bit `k` reads pin index `k XOR 8`. [Ref]
+
+**Other registers touched** [Ref]: `0x20107c04` (BB + 0x04): clear mask `0x400000ff` (bits 0–7 and 30), purpose
+[Open].
+
+**Start sequence** (second CPU halted, inside a critical section) [Ref]:
+
+1. Gate `= 0xff000000`; barrier.
+2. `0x201008cc &= ~0x00780000`.
+3. `0x201070b8 = (v & ~7) | 1`.
+4. `0x20100800 |= 0x4`.
+5. `0x20109c04 = 0xffffffff`.
+6. `0x2010900c &= ~0x80000000`.
+7. `0x2058603c |= 1`.
+8. `0x20109c04 |= 0x80200000` (bits 31, 21).
+9. `0x20109c08 |= 0x80000000`.
+10. `0x20109c14 |= 0xe400`.
+11. `0x20109c0c = (v & ~0xff00f000) | 0x44004000`.
+12. `0x20109c10 |= 0x80000000`; then `&= ~0x80000000`.
+13. `0x20109008 = (v & ~0x01fe0000) | (3 << 17)` (divider 0).
+14. `0x20109018 = (v & ~0xffffff) | 24 | (25 << 6) | (26 << 12) | (27 << 18) | 0x1000000`.
+15. `ctrl = (0x20109004 & ~0x803fffff) | 16383 | 0x20000`; `0x20109004 = ctrl | 0x40000`; `0x20109004 = ctrl`.
+16. `0x20586004 |= 1`.
+17. `0x20586050 |= 0x10000000`.
+18. `0x20109400 |= 1`.
+19. `0x20109408 = 0x32f2`.
+20. `0x20109404 = 0x400 | (22 << 5)`.
+21. `0x20107c04 &= ~0x400000ff`.
+22. `0x20586028 = 0xffffffff`.
+23. `0x20109004 = ctrl | 0x80000000`.
+24. Wait 64 NOP loop iterations.
+25. Gate `= 0`; barrier.
+
+Then: query the PARLIO source clock, compute the divider (integer and fractional, exact) for the requested rate,
+set and latch it. With manual gain and DC correction enabled, run the software DC calibration (6.6). Enable the
+PARLIO unit, start the soft delimiter, start reception with partial-receive callback. The whole sequence repeats on
+every reconfiguration. [Ref]
+
+**PARLIO configuration** [Ref]: 16-bit data width; default source clock; initial expected frequency 16 MHz; no
+external clock; no valid pin; data pins as above; soft delimiter, positive edge; LSB first; partial-receive
+callback; DMA burst 64; queue depth 1. Buffer size is free (reference: 8 nodes × 4032 bytes).
+
+- Region invariant: the newest region reported by the callback may still be receiving DMA writes; a region is
+  complete only once the next one is reported. [Ref]
+- Rates: 4, 8, 16, 20, 40 MSa/s (Ethernet); 4, 8, 16, 20 MSa/s (USB). The path runs in the 80 MSa/s clock
+  configuration (mux 1, divider 0); lower rates take every n-th sample, **no digital decimation**, aliasing is
+  possible at 4 and 8 MSa/s. Marked experimental by the reference. [Ref]
+- Whether internal SRAM is cached on the S31 (need for `esp_cache_msync` on hand-over): [Open].
+- → capability: RX profile `PF_CONTINUOUS` via PARLIO DMA, format `CI8`, rates 4/8/16/20 MSa/s over USB (40 MSa/s only above USB HS
+  bandwidth).
+
+**Stop** [Ref]: stop the soft delimiter; disable the PARLIO unit. Nothing else is undone: data-dump writer, clocks,
+PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all states it needs itself. [Hyp]
+
+---
+
+## 4. Sample formats and sign
+
+| Path | Word | Layout | Tag |
+|---|---|---|---|
+| RX stream (PARLIO) | 16 bit per sample | byte 0 = I[9:2], byte 1 = Q[9:2], signed 8 bit each, usable directly as `I + jQ` | layout [Hyp], signed/usable [Ref] |
+| RX snapshot / bank ring (RF-SRAM) | 32 bit | not described by the sources | [Open] |
+| TX playback (RF-SRAM) | 32 bit | I (10 bit signed) in `[9:0]`, Q (10 bit signed) in `[19:10]`, `[31:20]` = 0 | [Ref+M] |
+
+- Derivation of the stream layout: PARLIO bits 0–7 read probe 12–15 and LCD 0–3 (`modem_diag[19:12]`), bits 8–15
+  read probe 2–9 (`modem_diag[9:2]`). With `hp_probe_out[i] = modem_diag[i]` and `lcd_data_out[i] =
+  modem_diag[16 + i]` [IDF], and assuming I on `modem_diag[9:0]`, Q on `modem_diag[19:10]`, this gives byte 0 =
+  I[9:2], byte 1 = Q[9:2], consistent with the reference documentation ("Samples are (I, Q) pairs"). [Hyp]
+- Spectral orientation (whether RF above the LO appears at positive baseband frequency) is not documented for RX or
+  TX on the S31. [Open] (On the C5 the raw RX word is mirrored and TX is not; this cannot be carried over.)
+- Gain index and TX power are not calibrated in dB/dBm (section 6). [Ref]
+
+---
+
+## 5. TX paths
+
+### 5.1 TX initialisation [Ref]
+
+Bring-up: init NVS; `esp_wifi_power_domain_on()`; `esp_phy_rftest_config(1)`; `esp_phy_rftest_init()`;
+`esp_phy_test_start_stop(0)`.
+
+1. Gate `= 0x00ff0000`.
+2. `0x201008cc &= ~0x00780000`.
+3. `0x201070b8 = (v & ~7) | 1`.
+4. `0x20100800 |= 0x4`.
+5. `0x20109c04 = 0xffffffff`.
+6. `0x2058603c |= 1`.
+7. `0x20109c08 |= 0x80000000`.
+8. `0x20109c14 |= 0xe400`.
+9. `0x20109c0c = (v & ~0xff00f000) | 0x44004000`.
+10. `0x20109c10 |= 0x80000000`; then `&= ~0x80000000`.
+11. `reset = (0x20109004 & ~0x803fffff) | 16384 | 0x20000`; `0x20109004 = reset | 0x40000`; `0x20109004 = reset`.
+12. Gate `= 0`.
+13. `esp_phy_wifi_tx_tone(1, channel, backoff)`.
+14. `0x2010041c &= ~0x40000`; `0x20100420 &= ~0x40000` (NCO source off, see below).
+15. `phy_dac_rate_set(0)`; `phy_set_txclk_en(1)`; `0x20109c04 &= ~0x200000`; save `tx_clock = 0x20109c04`,
+    `tx_power = 0x20100408`.
+16. For block `b` 0…5, mode `m` 0…1: `tx[b][m] = phy_pbus_rd(b, m + 1)`.
+17. `esp_phy_wifi_tx_tone(0, channel, backoff)`.
+18. `phy_loopback_mode_en(0)`; `phy_bb_bss_cbw40_dig(0)`; `phy_bb_cbw_chan_cfg(0)`; `phy_wifi_fbw_sel(0)`.
+19. `phy_pbus_workmode()`; `phy_pbus_xpd_tx_off()`; `phy_pbus_xpd_rx_on(1)`; `phy_set_rxclk_en(1)`;
+    `phy_set_txclk_en(0)`; `force_rx_gain(1, 10, 0)`; `0x20109c04 &= ~0x200000`.
+20. For all `b`, `m`: `rx = phy_pbus_rd(b, m + 1)`. Skip if `(b, m) == (5, 1)` or `rx == tx[b][m]`; otherwise
+    record command `(b << 16) | ((m + 1) << 12) | tx[b][m]` (restores the TX PBUS profile from the differences).
+21. `phy_set_txclk_en(1)`; `phy_set_rxclk_en(1)`.
+22. `0x20109008 = (v & ~0x01fe0000) | (1 << 21) | (3 << 17)`.
+23. `0x20109018 = (v & ~0xffffff) | 24 | (25 << 6) | (26 << 12) | (27 << 18) | 0x1000000`.
+24. Mute: `0x2010900c = 0`; gate `= 0`; `0x20100890 = (v & ~0xf00) | 0x800`; barrier.
+25. Replay recorded commands: `phy_pbus_force_test((c >> 16) & 15, (c >> 12) & 3, c & 511)`.
+26. `phy_set_txclk_en(1)`; `phy_set_rxclk_en(0)`.
+27. `0x20109c04 = tx_clock`; `0x20100408 = (v & ~0x00fe0000) | (tx_power & 0x00fe0000)`.
+28. `0x20109008 = (v & ~0x01e00000) | (1 << 21)`.
+29. `0x201070dc &= ~0x10000`.
+30. Mute (as 24).
+31. Set up timers and ETM (5.4).
+
+Invariants:
+
+- After the vendor TX preparation, the NCO source bit 18 in `0x2010041c` and `0x20100420` must be cleared, or the
+  chip sends a tone instead of RF-SRAM IQ. [Ref+M]
+- The TX power field `0x20100408[23:17]` (mask `0x00fe0000`) is restored to the saved value after the
+  preparation. `backoff` is a parameter of the vendor tone in 0.25 dB steps (4 = 1 dB), **not a calibrated output
+  power**. [Ref]
+- The PBUS profile can be switched between TX and RX by software (steps 16–25). [Ref]
+
+### 5.2 Rate matrix
+
+Selects the rate at which RF-SRAM samples are output; not a direct measurement of the physical DAC clock. [Ref+M]
+
+| Native rate | `0x20109c04` bit 21 (`CLK_DATA_DUMP_MUX`) | `0x20109008[24:21]` |
+|---:|---:|---:|
+| 16 MSa/s | 0 | 1 |
+| 32 MSa/s | 0 | 0 |
+| 40 MSa/s | 1 | 1 |
+| 80 MSa/s | 1 | 0 |
+
+→ capability: TX native rates 16/32/40/80 MSa/s, format: 10-bit I/Q word.
+
+### 5.3 Loop playback [Ref+M]
+
+Precondition: stopped, buffer loaded. Load and rate change only while stopped; data is not converted on a rate
+change. [Ref]
+
+Load: gate `= 0` (CPU); write words from `0x2f060000`; barrier.
+
+Start:
+
+1. `mux = (rate >= 40 MSa/s)`; `divider = (rate == 16 || rate == 40)`.
+2. `0x20109c04 = (tx_clock & ~0x200000) | (mux << 21)`.
+3. `0x20109008 = (v & ~0x01e00000) | (divider << 21)`.
+4. Gate `= 0xff000000`.
+5. `0x20100890 = (v & ~0xf00) | 0xe00` (TX force on).
+6. `0x2010900c = count | 0x80000 | 0x80000000`; barrier.
+
+Stop ("mute"): `0x2010900c = 0`; gate `= 0`; `0x20100890 = (v & ~0xf00) | 0x800`; barrier. Only then may the CPU
+touch RF-SRAM. [Ref+M]
+
+- Clearing the start bit alone does **not** give RF silence; the TX PBUS profile and the tone must be switched off
+  as well. [Ref]
+- Loop length: a multiple of 256 samples is the conservative rule. [Ref]
+- Capacity: 16 380 samples in the reference (hard-coded). Likely origin: ring programmed to 16 384 words at init
+  minus four guard words. [Hyp] The ring parameter is programmable (snapshot side uses 26 624); group B holds at
+  least 27 628 words. Whether playback works with a larger ring and the width of the playback counter: [Open].
+- → capability: TX profile `PF_LOOP`, `max_samples` ≤ 16 380 (larger [Open]).
+
+### 5.4 Periodic playback (Timer → ETM → REGDMA) [Ref]
+
+REGDMA writes registers only; it does not move IQ data.
+
+Registers:
+
+| Address / object | IDF name | Use | Tag |
+|---|---|---|---|
+| `0x20580024` | `TIMG_T1CONFIG_REG(0)` | bit 31 `T1_EN`, bit 10 `T1_ALARM_EN`, bit 29 `T1_AUTORELOAD`, bit 30 `T1_INCREASE`, `[28:13]` `T1_DIVIDER` | [IDF] |
+| `0x20580044` | `TIMG_T1LOAD_REG(0)` | write triggers reload | [IDF] |
+| `0x2070015c` | `LP_SYSTEM_REG_BACKUP_DMA_CFG2_REG` (`lpsysreg.backup_dma_cfg2`) | entry address of the next REGDMA chain | address [IDF], role [Ref] |
+| `0x20341000` | `PAU_REGDMA_CONF_REG` | = 0 | [IDF] |
+| `0x20341004` | `PAU_REGDMA_CLK_CONF_REG` | `clk_en` = 1 | [IDF] |
+| `0x20341008` | `PAU_REGDMA_ETM_CTRL_REG` | = 0 | [IDF] |
+| `0x20341018` | `PAU_INT_ENA_REG` | = 0 | [IDF] |
+| `0x20341020` | `PAU_INT_CLR_REG` | = 3 | [IDF] |
+| ETM task 297 | `REGDMA_TASK_START0` | starts the REGDMA chain; trigger peripheral `ETM_TRIG_PERIPH_MODEM` | [IDF] |
+| GPTimer | IDF driver | 20 MHz, two timers, ETM event `ALARM_MATCH`, ETM task `EN_ALARM` | [Ref] (use), [IDF] (driver) |
+
+Timers: two GPTimers, 20 MHz, counting up; per reference comment they are hardware timers T0 and T1 of group 0.
+ETM: each timer's `ALARM_MATCH` → `REGDMA_TASK_START0`; plus timer 0 event → timer 0 `EN_ALARM` (re-arm).
+Alarm values: timer 0 = `period_us × 20`, auto-reload; timer 1 = `(ceil(count × 10⁶ / rate) + 20) × 20`, one-shot.
+Both counters 0 before start. Writing `T1LOAD` triggers the reload (reference writes 1; the load value was set to
+0 before).
+
+REGDMA node: five 32-bit words: `[0]` = `2 << 16` (last node additionally `| 0x80000000`), `[1]` = next node (last:
+0), `[2]` = target address, `[3]` = value, `[4]` = mask.
+
+Chain ON (timer 0 alarm):
+
+| # | Target | Value | Mask |
+|---|---|---|---|
+| 1 | `0x2010900c` | 0 | all |
+| 2 | `0x20586114` | `0xff000000` | all |
+| 3 | `0x20100890` | `0xe00` | `0xf00` |
+| 4 | `0x2010900c` | `count | 0x80000000` (no loop bit) | all |
+| 5 | `0x20580024` | 0 | `0x80000000` |
+| 6 | `0x20580044` | 1 | all |
+| 7 | `0x20580024` | `0x80000400` | `0x80000400` |
+| 8 | `0x2070015c` | address of chain OFF | all (last node) |
+
+Chain OFF (timer 1 alarm):
+
+| # | Target | Value | Mask |
+|---|---|---|---|
+| 1 | `0x2010900c` | 0 | all |
+| 2 | `0x20586114` | 0 | all |
+| 3 | `0x20100890` | `0x800` | `0xf00` |
+| 4 | `0x20580024` | 0 | `0x80000000` |
+| 5 | `0x2070015c` | address of chain ON | all (last node) |
+
+Each chain sets the entry point of the next event, so ON and OFF alternate.
+
+PAU setup before start: bus clock on; `PAU_REGDMA_CONF = 0`; `PAU_REGDMA_ETM_CTRL = 0`; `PAU_REGDMA_CLK_CONF.clk_en
+= 1`; `PAU_INT_ENA = 0`; `PAU_INT_CLR = 3`; wait, work and backup timeouts 1023 each; read interval 1; link count
+`SOC_PM_PAU_LINK_NUM − 1`; link address = chain ON. Then enable the ETM channels, start timer 0.
+
+Stop: stop timer 0; disable ETM channel ON; wait 3 ms plus 1 tick (lets the last chain OFF run); disable ETM
+channel OFF; mute.
+
+Constraint: `period ≥ duration + 25 µs`.
+
+→ capability: periodic TX bursts (period ≥ duration + 25 µs). Not in protocol 1.0; a later minor version adds a profile flag for it (`PROTOCOL.md` 10.5).
+
+### 5.5 Continuous TX by gate rotation (hypothesis)
+
+Everything in this section is [Hyp]/[Open]; no reference implements it.
+
+- Loop playback with ring `R = 2·U`; each group holds a half-ring. Every `U` samples the CPU switches the gate to
+  the other group while the engine keeps running; the released group (CPU-owned) is refilled with the next `U`
+  samples before its turn.
+- The switch is presumably not sample-exact (as in RX bank rotation, 3.7). Samples around the boundary are stored
+  identically in **both** groups (overlap `±s`), so an early or late switch does not matter.
+- Pacing: busy-poll the playback pointer if it is readable; otherwise timer/ETM/REGDMA writing the gate. The timers
+  run at 20 MHz, the playback rate comes from another clock chain; drift is unchecked.
+- Example: 16 MSa/s, `U = 8192` → 0.512 ms per chunk, CPU write rate 64 MB/s (4-byte words). 16 MSa/s at 320 MHz
+  leaves 20 CPU cycles per sample on one core.
+- Evidence for feasibility: RX bank rotation shows that group ownership can change while the ring runs and the CPU
+  can use the released group. [Ref+M]
+- Fallback if tests 10.2/2–3 fail: stop/restart per chunk (5.4 with changing data), with a gap per chunk.
+- → capability (only if confirmed): TX profile `PF_CONTINUOUS`, rates 16 (or 32/40/80) MSa/s.
+
+Host data rate per format at 16 MSa/s: RF-SRAM word 4 B/sample = 64 MB/s; 10-bit packed 2.5 B = 40 MB/s; 8-bit
+(extended to 10) 2 B = 32 MB/s. A PSRAM jitter buffer of 16 MB holds ~0.25 s at 4 B/sample.
+
+### 5.6 TX/RX interaction and duplex
+
+| Shared resource | RX (stream) | TX | Conflict | Tag |
+|---|---|---|---|---|
+| PBUS profile | TX branch off, RX branch on | TX force on (`0x20100890[11:8] = 0xe`) | opposite | [Ref] |
+| `0x2010900c` bit 31 | **cleared** at RX start (ends playback) | set to transmit | yes | [Ref] |
+| Gate `0x20586114` | briefly taken | taken while transmitting | yes | [Ref] |
+| `0x20109c04` bit 21 | set to 1 | 0 at 16/32 MSa/s | yes at 16/32 MSa/s | [Ref] |
+| `0x20109008` fields | mode 3, divider 0 | mode 3, divider per rate | partly | [Hyp] |
+| Frequency / LO | one channel | one channel | same LO | [Hyp] |
+
+- RX stop restores nothing; the state stays on RX. The TX init runs through both RX and TX profiles itself, so
+  software switching is possible. [Ref]
+- The stream-RX clock equals the 80 MSa/s TX configuration; simultaneous operation is conceivable at best with TX at
+  80 MSa/s. [Hyp]
+- The IDF test interface knows only one state "TX or RX" (`esp_phy_test_start_stop`, "used to stop transmitting or
+  receiving state") [IDF]; with the shared registers and LO this supports time-multiplexed use only. Not a proof
+  (802.11 half duplex is a protocol property). [Hyp]
+- Half duplex: possible; switching time not measured; DC calibration alone costs ~100 ms when active. [Ref], time
+  [Open]. Full duplex on one chip: unlikely, decided by test 10.2/7.
+- → capability: duplex `half` (switching time [Open]).
+
+---
+
+## 6. Tuning, gain, bandwidth, DC and calibration
+
+### 6.1 PHY functions
+
+Most functions are in the chip ROM; addresses (jump-table entries) from `esp32s31.rom.phy.ld` [IDF]. The IDF gives
+no prototypes; arguments come from the reference calls [Ref], refined by [RE] where noted.
+
+| Function | ROM address | Calls (arguments) | Register effect [RE] |
+|---|---|---|---|
+| `phy_pbus_workmode` | `0x2f801348` | `()` | `0x20100884` bit 0 clear; `0x2010088c` bit 26 set; if `0x20109c18` bit 1: 1 µs, `0x2010702c[31:24] = 0x32`, set bit 23, 2 µs, clear bit 23 |
+| `phy_pbus_debugmode` | `0x2f801344` | `()` | `0x2010088c` bit 26 clear; `0x20100884` bit 0 set |
+| `phy_pbus_xpd_tx_off` | `0x2f801618` | `()` | `force_test` `(4,1,0)`, `(5,1,0)`, `(1,1,0)`, `(1,2,0)`, `(0,1,0)` |
+| `phy_pbus_xpd_rx_on` | `0x2f801614` | `(1)` | `force_test` `(4,1,0)`, `(4,2,1)`, `(5,1,0)`, `(0,1,0x40)`, `(0,2,byte)`, `(1,1,0x189)`, `(1,2,x)`; `byte` = byte 2 of the structure at pointer `0x2f07fc40` |
+| `phy_pbus_xpd_rx_off` | `0x2f801610` | declared, not called in init | |
+| `phy_pbus_rd` | `0x2f801340` | `(block 0..5, mode 1..2)` → value | reads a 9-bit field from PBUS memory (address `phy_pbus_rd_addr`, shift `phy_pbus_rd_shift`) |
+| `phy_pbus_force_test` | `0x2f80133c` | `(block, mode, value 9 bit)` | `0x20100884 = (v & 0xfffe0001) | (mode << 15) | (val << 6) | (blk << 2) | 0x2`; then read `0x20100890` bit 31: if 0, clear `0x20100884` bit 1 again |
+| `phy_set_rxclk_en` | `0x2f801400` | `(0|1)` | `0x20100890[15:14] = en ? 3 : 0` |
+| `phy_set_txclk_en` | `0x2f8013fc` | `(0|1)` | `0x20100890[17:16] = en ? 3 : 0` |
+| `phy_dac_rate_set` | `0x2f801310` | TX init `(0)` | `0x20100448[1:0]` = both `v & 1` |
+| `phy_force_rx_gain` | `0x2f801458` | `(force 0|1, index)` | `0x2010702c[31:24] = idx`; bit 23 = `force` |
+| `phy_rfrx_sat_rst` | `0x2f801648` | `(1)` AGC, `(0)` manual | `0x20107068 = 0x404`; `0x2010705c`: `en` → `|= 0xd1080000`, then `[18:0] = 0x800`; else `&= 0x2ef7ffff`, then `[18:0] = 0x400` |
+| `phy_i2c_readReg` / `phy_i2c_writeReg` | `0x2f8012ec` / `0x2f8012f4` | `(block, host, reg[, value])` | section 6.2 |
+| `phy_loopback_mode_en` | `0x2f8015f8` | `(0)` | |
+| `phy_bb_bss_cbw40_dig` | `0x2f8013bc` | `(0)` | |
+| `phy_bb_cbw_chan_cfg` | `0x2f801460` | `(0)` | |
+| `phy_wifi_fbw_sel` | `0x2f801428` | `(0)` | |
+| `phy_set_freq` | `0x2f801670` | `(MHz, 0)`; second argument is a kHz offset [RE] | section 6.3 |
+| `phy_set_channel_rfpll_freq` | `0x2f801668` | `(MHz, xtal, mode)` per [Ref]; `(chan, xtal, offset)` per [RE] ([Open]); wrapped by `esp-sdr` | section 6.3 |
+| `phy_write_gain_mem` | `0x2f8013b8` | `(a, b, c, index)`; wrapped by `esp-sdr` | `0x20100848 = a`; `0x2010084c = b`; `0x20100850 = c`; `0x20100844 = (v & 0xfff00000) | (i << 11) + 0x80000` |
+
+Not in the ROM linker script (binary libraries, reachable only through ESP-IDF):
+
+| Function | Library | Use |
+|---|---|---|
+| `force_rx_gain(force, idx, 0)` | `libphy` per [Ref]; found in `librftest.a` per [RE] ([Open] which one the link resolves) | TX init `(1, 10, 0)`. Effect: `0x2010702c[31:24] = idx`; clear bit 23; 5 µs; bit 23 = `force` [RE] |
+| `phy_chip_set_chan(MHz, 0)` | `libphy` | set channel (6.3) |
+| `phy_set_rx_gain_table(MHz, 0)` | `libphy` | rebuild RX gain and DC tables (6.5) |
+| `phy_set_rx_gain_cal_dc_new(a, b, c, d)` | `libphy` | DC measurement (6.5); wrapped by `esp-sdr` |
+
+Other vendor functions [RE]: `rx_init_gain(g)`: `0x2010713c[24:18] = g`; `0x20107094[8:2] = g`. `txon_set`:
+`0x20100890 |= 0x3000`; then `[9:8] = 0b10`; then `|= 0xc00` (result `[13:12] = 3`, `[11:8] = 0xe`).
+
+Public IDF API (`esp_phy_cert_test.h`, `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y`) [IDF]:
+
+| Function | Effect |
+|---|---|
+| `esp_phy_rftest_config(1)` | enter RF test mode |
+| `esp_phy_rftest_init()` | RF init |
+| `esp_phy_test_start_stop(v)` | "Test start/stop … used to stop transmitting or receiving state"; 3 before TX/RX, 0 to end |
+| `esp_phy_wifi_tx_tone(start, chan, backoff)` | CW tone; `backoff` in 0.25 dB steps; channel 1–14 |
+| `esp_wifi_power_domain_on()` | Wi-Fi power domain |
+
+Private ABI `phy_param` (byte array of the binary PHY, pointer at `0x2f07fc40`) [Ref], [RE]:
+
+| Offset | Content | Tag |
+|---|---|---|
+| `+0x20` | frequency offset in kHz (16 bit), written by `phy_set_freq` | [RE] |
+| `+0x4f` | crystal selector | [RE] |
+| 164 (`+0xa4`), 32-bit flags | clear `0x200` in RX setup; clear `0x280` before a recalibration | [Ref] |
+| `+0x11c` (16 bit), `+0x11e`, `+0x11f` | channel number, `cbw != 0`, `cbw` (written by `phy_chip_set_chan`) | [RE] |
+| `+0x26`, `+0x28`, `+0x29` | flags for `phy_chan14_mic_cfg_new` and `phy_11p_set` | [RE] |
+| `+0x14e`, `+0x16e`, `+0x1b4` | DC calibration result tables | [RE] |
+| `+0x1ac`, `+0x1ae` (16 bit) | overload counter during IQ estimation; second field used by `phy_rxdc_est_min` | [RE] |
+
+These offsets are bound to the PHY library version and must be checked per version. [Open]
+
+### 6.2 Analog I²C
+
+Master registers (`I2C_ANA_MST_*`) [IDF]: `I2Cn_CTRL` at `0x2010f800 + 4n` (bit 25 `BUSY`, read-only),
+`ANA_CONF1` at `0x2010f81c`, `ANA_CONF2` at `0x2010f820`. Per the IDF header the slave position is mask `<< 2` in
+`ANA_CONF1` and mask `<< 4` in `ANA_CONF2`.
+
+Protocol [RE] (ROM `phy_chip_i2c_readReg`, `phy_chip_i2c_writeReg`, `phy_chip_i2c_readReg_org`,
+`phy_i2c_writeReg_Mask`, `phy_i2c_readReg_Mask`; `libphy` `phy_get_i2c_hostid_new`, `phy_get_i2c_read_mask_new`):
+
+- **The second argument (`host`) of the PHY functions is ignored**; host and mask follow from the block number.
+  (The references always pass 1.)
+- Write `(block, reg, data)`: take the lock (callbacks); `host = phy_get_i2c_hostid_new(block)`; wait for `BUSY`
+  clear at `0x2010f800 + 4·host`; write `0x50000000 | (data << 16) | (reg << 8) | block` there; wait for `BUSY`
+  again; release.
+- Read `(block, reg)`: lock; `host`, `mask` from the callbacks; `0x2010f81c = ~mask`; write `0x40000000 | (reg <<
+  8) | block` to `0x2010f800 + 4·host`; wait for `BUSY`; result `(value >> 16) & 0xff`; release.
+- `readReg_Mask(block, host, reg, msb, lsb)` = `(reg >> lsb) & ((1 << (msb − lsb + 1)) − 1)`;
+  `writeReg_Mask(…, data)` reads, replaces `[msb:lsb]`, writes `& 0xff`.
+- Host per block: `0x61`, `0x62`, `0x63`, `0x67`, `0x6a`, `0x6b` → host 1; `0x64`, `0x65`, `0x66`, `0x68`, `0x69`
+  and all blocks outside `0x61…0x6b` → host 0. Side effect: every call sets `0x2010f820[17:4] = 0x3fa0`.
+
+Read mask per block (`phy_get_i2c_read_mask_new`); all other blocks 0:
+
+| Block | Mask | Block | Mask |
+|---|---:|---|---:|
+| `0x0a` | `0x2000` | `0x63` | `0x0010` |
+| `0x0b` | `0x4000` | `0x66` | `0x0080` |
+| `0x0c` | `0x1000` | `0x67` | `0x0004` |
+| `0x10` | `0x0200` | `0x69` | `0x0800` |
+| `0x11` | `0x0400` | `0x6a` | `0x0040` |
+| `0x61` | `0x0100` | `0x6b` | `0x0008` |
+| `0x62` | `0x0020` | `0x6d` | `0x8000` |
+
+The IDF bit names (`REGI2C_*_BIT_MASK`) do **not** match these block numbers; they belong to the digital-side
+naming. [RE]
+
+Analog registers used:
+
+| Block | Reg | Bits | Function | Tag |
+|---|---|---|---|---|
+| `0x67` | 4 and 5 | `[5:0]` | RX filter capacitor DAC (analog bandwidth); write both alike, keep other bits | [Ref] |
+| `0x67` | 3 | bit 2 | cleared during DC calibration (`mode != 0`), set afterwards | [RE] |
+| `0x62` | 0 | bits 6, 5 | PLL calibration restart | [RE] |
+| `0x62` | 1 | `[7:0]` | RF PLL capacitor, low bits | [Ref], [RE] |
+| `0x62` | 2 | bit 6 | PLL capacitor bit 8 (value `(cap >> 2) & 64`); bit 7 and `[5:0]` are set by `phy_set_rfpll_freq` | [Ref], [RE] |
+| `0x62` | 5, 7 bit 2 | | current capacitor code read: `reg5 | (reg7 bit 2 << 8)` | [RE] |
+| `0x62` | 7 | bit 1 | PLL calibration done | [RE] |
+| `0x62` | 11 | bit 6 | manual capacitor (1) / automatic (0) | [Ref], [RE] |
+| `0x62` | 12 | `[3:2]` | PLL comparator: 0 = in window, 1 = needs more capacitance, 2 = less, 3 = invalid | [Ref], [RE] |
+| `0x63` | 0 bit 3, 3, 4, 5, 6 `[2:0]` | | RF PLL SDM value (6.3) | [RE] |
+
+### 6.3 Frequency setting
+
+**`phy_set_freq(freq_MHz, offset_kHz)`** [RE] stores the offset (16 bit) at `phy_param + 0x20` and calls
+`phy_set_rf_freq_offset(xtal, freq, offset)` with `xtal = phy_param[0x4f]`, which calls `phy_set_rfpll_freq`:
+
+1. I²C `0x62`: reg 11 bit 6 := 0 (automatic capacitor); reg 2 bit 7 := 1; reg 2 `[5:0]` := `0x3f`.
+2. Compute SDM (`phy_rfpll_set_freq(freq, xtal, offset, out)`, signed 64-bit integer arithmetic):
+   - `F = (freq << 18) + ((offset << 18) / 1000)`
+   - `freq <= 4000`: `R = ((F << 3) / 3) / xtal_MHz`; else `R = ((F << 5) / 27) / xtal_MHz`
+   - `R = R + 0xff000000` (32 bit, i.e. `R − 2^24`)
+   - `b4 = (R >> 27) & 1`, `b3 = (R >> 19) & 0xff`, `b2 = (R >> 11) & 0xff`, `b1 = (R >> 3) & 0xff`, `b0 = R & 7`;
+     `b4` is not written.
+3. Write SDM (`phy_write_rfpll_sdm`), block `0x63`: reg 0 bit 3 := 0; reg 3 := `b3`; reg 4 := `b2`; reg 5 := `b1`;
+   reg 6 `[2:0]` := `b0`; reg 0 bit 3 := 1.
+4. Restart calibration (`phy_restart_cal`), block `0x62` reg 0: bit 6 := 0; bit 5 := 0; bit 5 := 1; bit 6 := 1.
+5. Wait (`phy_wait_rfpll_cal_end`): up to 100 × (20 µs, read `0x62` reg 7 bit 1) until 1; warning on timeout.
+6. Capacitor search (`phy_rfpll_cap_init_cal`): read current code `c0`; reg 11 bit 6 := 1; up to 10 steps write
+   `c0 − i` (`phy_write_pll_cap`: reg 1 := `code & 0xff`, reg 2 bit 6 := `(code >> 8) & 1`), wait 5 µs, read reg
+   12 `[3:2]`; status 0 → accumulate. After valid hits, a non-zero status switches to ascending codes `c0 + 1 + i`.
+   Final code = mean of hits (or `c0` if none); write, wait 5 µs. Returns `(c0 << 16) | final`. The exact loop
+   control (when the direction switches, how the counter continues) is not fully traced; range, status check and
+   averaging are certain.
+
+→ capability: fine tuning by kHz offset (16-bit field) via `phy_set_freq`'s second argument. [RE], unused by the
+references (they pass 0).
+
+**`phy_set_channel_rfpll_freq(chan, xtal, offset)`** [RE]: `freq = phy_chan_to_freq(chan)`. If `freq − 2400` is in
+`0…84`, switch via `phy_set_chan_freq_sw_start` (hardware channel change); otherwise via
+`phy_set_rf_freq_offset`. Then `phy_nrx_freq_set(freq)`.
+
+- `phy_chan_to_freq(x)`: `x ≤ 13` → `2407 + 5·x`; `x == 14` → 2484; `x > 14` → unchanged (MHz).
+- `phy_nrx_freq_set(freq)`: `0x20107848[23:0] = (0x50 << (v >> 24)) / freq` with `v` the old register value;
+  `[31:24]` kept.
+
+**`phy_chip_set_chan(chan_or_MHz, cbw)`** (libphy) [RE]:
+
+1. `phy_i2c_enter_critical`.
+2. `freq = phy_chan_to_freq(chan)`; if `chan > 2411` it is read as MHz and converted to a channel number with
+   `phy_mhz2ieee`.
+3. `phy_param[0x11c]` (16 bit) := channel; `[0x11f]` := `cbw`; `[0x11e]` := `cbw != 0`.
+4. `phy_disable_agc`; `phy_force_txrx_off_new(1)`; `phy_bbpll_cal(1)`; `phy_tsens_temp_read`.
+5. `phy_set_channel_rfpll_freq_new(freq, phy_param[0x4f], stored offset phy_param + 0x20)`.
+6. `phy_chip_set_chan_misc_new(chan)`; `phy_i2c_master_mem_txcap`; `phy_bb_cbw_chan_cfg(phy_param[0x11f])`.
+7. If `phy_param[0x26]`: `phy_chan14_mic_cfg_new(chan == 14)`. If `phy_param[0x28]`: `phy_11p_set(…,
+   phy_param[0x29])`.
+8. Callback from `g_phyFuns`, entry at offset `0x14`.
+9. `phy_bbpll_cal(0)`; `phy_force_txrx_off_new(0)`; `phy_dc_mem_clr`; `phy_enable_agc`; `phy_i2c_exit_critical`.
+
+Sub-functions of steps 4–8 are not resolved.
+
+**Reference tuning sequence** [Ref]: on frequency change or stale calibration, recalibrate (6.5); then
+`phy_chip_set_chan(f, 0)` with `f` the Wi-Fi channel centre (2412…2472 in 5 MHz steps, or 2484) if the frequency is
+one, otherwise 2412; then `phy_set_freq(MHz, 0)`; then PLL recovery (6.4).
+
+**Frequency range** [Ref]: 100 to 6000 MHz tunable; the PLL locks reliably only in a limited range around 2.4 GHz
+(recovery needed below 2400 MHz). The SDM computation has a separate branch above 4000 MHz [RE]. Usable range per
+band, and whether a 5 GHz band is usable on the S31: [Open].
+
+### 6.4 PLL recovery (below 2400 MHz only) [Ref+M]
+
+Only if frequency `< 2400 MHz` and status (`0x62` reg 12 `[3:2]`) `≠ 0`: save `0x62:1`, `0x62:2`, `0x62:11`; set
+`0x62:11 |= 0x40`. Binary search over capacitor codes 0…511 (status 1 → search up, 2 → down, 3 → abort), then find
+the window end and choose the **centre** of the window. Each test: write code, wait 50 µs, read status. Finally a
+triple check. On failure restore the saved registers. Same principle as Espressif's `phy_rfpll_cap_init_cal`
+(6.3).
+
+### 6.5 RX configuration, gain and analog bandwidth [Ref]
+
+RX bring-up: `esp_wifi_power_domain_on()`; `esp_phy_rftest_config(1)`; init Wi-Fi (default config), storage RAM,
+mode STA, start, power save off, **promiscuous on, channel 1**.
+
+Per parameter change (a running capture is stopped and restarted):
+
+1. `phy_set_txclk_en(1)`; reset the gain mirror; `phy_set_txclk_en(0)`.
+2. If defaults are saved: `0x20107094 = gain_init_default`; `0x2010713c = gain_threshold_default`.
+3. Tune (6.3) including recalibration and PLL recovery.
+4. `phy_loopback_mode_en(0)`; `phy_bb_bss_cbw40_dig(0)`; `phy_bb_cbw_chan_cfg(0)`; `phy_wifi_fbw_sel(0)`.
+5. Prepare RX: `phy_pbus_workmode()`; `phy_pbus_xpd_tx_off()`; `phy_pbus_xpd_rx_on(1)`; `phy_set_rxclk_en(1)`.
+6. `phy_pbus_debugmode()`.
+7. `phy_param[164..167] &= ~0x200`.
+8. `phy_set_rx_gain_table(MHz, 0)`.
+9. `gain_max = (0x2010702c >> 8) & 127`; save `gain_init_default = 0x20107094`, `gain_threshold_default =
+   0x2010713c`.
+10. `phy_set_txclk_en(1)`; gain mirror (AGC: release; manual: mirror index); `phy_set_txclk_en(0)`.
+11. Prepare RX (as 5).
+12. `phy_rfrx_sat_rst(AGC ? 1 : 0)`.
+13. Manual gain: `0x20107094 = (v & ~0x1fc) | (gain << 2)`; `0x2010713c = (v & ~0x01fc0000) | (gain << 18)`.
+14. `phy_force_rx_gain(AGC ? 0 : 1, AGC ? 0 : gain)`.
+15. Analog filter: `cap = dcap(bandwidth)`; for `j = 4, 5`: `phy_i2c_writeReg(0x67, 1, j, (read & ~63) | cap)`.
+
+AGC registers:
+
+| Address | Field | Function | Tag |
+|---|---|---|---|
+| `0x2010702c` | `[31:24]` | gain index (slot) | [RE] |
+| | bit 23 | force gain | [RE] |
+| | `[14:8]` | highest calibrated gain index (read) | [Ref] |
+| `0x20107094` | `[8:2]` | AGC start gain (`rx_init_gain`) | [RE] |
+| `0x2010713c` | `[24:18]` | AGC threshold (`rx_init_gain`) | [RE] |
+| `0x201070b8` | `[2:0]` | 1 = dump mode on, 0 = off (`set_dump_mode`) | [RE] |
+| `0x201070dc` | bit 16 | cleared in TX preparation | [Ref] |
+| `0x2010705c`, `0x20107068` | | saturation detection (`phy_rfrx_sat_rst`) | [RE] |
+
+Gain memory (manual gain): the PHY stores 160 gain entries of 3 words each via `phy_write_gain_mem(a, b, c,
+index)`. The reference wraps the call and records all entries. For a forced gain, entry `index` is mirrored into
+slot `index + 80`. The gain index must be `< 79`. [Ref] Gain is a table index, **not calibrated in dB**. AGC is
+done in hardware. [Ref]
+
+Analog bandwidth: capacitor code → approx. bandwidth, linear interpolation; valid range 13–54 MHz; bandwidth 0
+selects automatically from the rate (min. 13 MHz). Approximate reference values, no precision stated. [Ref]
+
+| Code | 0 | 8 | 16 | 28 | 32 | 48 | 60 |
+|---|---|---|---|---|---|---|---|
+| MHz | 54 | 36 | 30 | 21 | 18 | 15 | 13 |
+
+### 6.6 DC calibration
+
+**PHY side (on retune)** [Ref]: the calibration runs inside `phy_set_rx_gain_table`. Before: `0x2010702c &=
+~0x800000` (release forced gain), `phy_param[164] &= ~0x280`. `esp-sdr` replaces the measurement frequency by
+wrapping `phy_set_channel_rfpll_freq` and applies PLL recovery (6.4) afterwards.
+
+**`phy_set_rx_gain_table(mhz, 0)`** [RE]: calls `phy_set_rx_gain_cal_dc_new` twice (tables at `+0x1b4`, and
+`+0x14e`/`+0x16e`), then `phy_gen_rx_gain_table`, `phy_wr_rx_gain_mem_new` (writes via `phy_write_gain_mem`) and
+`phy_iq_corr_enable`.
+
+**`phy_set_rx_gain_cal_dc_new(mode, _, table_a, table_b)`** [RE]:
+
+1. Steps: 8 if `mode == 0`, else 11.
+2. `0x20100800 |= 0x4`; `0x20100424 |= 0x60`.
+3. Tune to the reference frequency **2484 MHz**: `phy_set_channel_rfpll_freq_new(2484, phy_param[0x4f], 0)`.
+4. `phy_pbus_debugmode`; `phy_pbus_xpd_rx_on(0)`; `phy_set_rxclk_en(1)`; `phy_set_txclk_en(1)`.
+5. `mode != 0` only: `phy_pbus_force_test(1, 1, phy_pbus_rd(1, 1) | 2)`; I²C `0x67` reg 3 bit 2 := 0.
+6. Per stage `i`:
+   - `phy_pbus_force_test(2, 1, 0x100)` and `(3, 1, 0x100)` (start DC codes I and Q at mid-scale, 9 bit).
+   - `mode == 0` and `i != 0`: `force_test(2, 2, table_b[0])`, `(3, 2, table_b[1])`; else `(2, 2, 0x100)`,
+     `(3, 2, 0x100)`.
+   - `phy_pbus_set_rxgain(list[i] << 12)`.
+   - `mode != 0`: `force_test(0, 2, (phy_param_rom[2] & 0xf8) | phy_bt_rx_mx_dgain(i))`.
+   - `phy_pbus_rx_dco_cal_1step_new(mode, 1, 0x800, &codes, …, i)` finds the stage's DC codes.
+   - Result in `table_a[i]`, 16 bit each for I and Q. `mode == 0` and `i == 0`: also `phy_rxdc_fine_cal(table_b)`.
+7. Clean-up: `mode != 0`: I²C `0x67` reg 3 bit 2 := 1; `phy_set_rxclk_en(0)`; `phy_set_txclk_en(0)`;
+   `phy_pbus_xpd_rx_off`; `phy_pbus_workmode`; `0x20100424 &= ~0x60`.
+
+Gain stage lists (`phy_rx_cal.o`, each `<< 12` to `phy_pbus_set_rxgain`): `mode == 0`: `0x40, 0x41, 0x43, 0x6e,
+0x78, 0x79, 0x7b, 0x7f`; `mode != 0`: `0x40, 0x41, 0x42, 0x43, 0x6e, 0x78, 0x79, 0x7b, 0x27f, 0x17f, 0x7f`.
+DC codes are 9 bit (`0…511`). PBUS block 2 = I DC code, block 3 = Q DC code.
+
+**Single step `phy_pbus_rx_dco_cal_1step_new(mode, sel, N, codes[2], ok, step, start_codes)`** (path `sel = 1`)
+[RE]:
+
+1. Save and clear `0x20100434[23:22]` (restored at the end).
+2. Threshold `th = mode == 0 ? 3 : 25`; at most 12 passes.
+3. Per pass: `force_test(2, 1, codes[0])`, `(3, 1, codes[1])`; measurement A: `force_test(1, 2, 0)`, 10 µs,
+   `phy_rxdc_est_min` → A; measurement B: `force_test(1, 2, 0x20)`, 10 µs, `phy_rxdc_est_min` → B; `eI = B.I −
+   A.I`, `eQ = B.Q − A.Q`, `p = max(A.power, B.power)`. Correction per axis: `|e| >= th` → `c = e >> sh` (`sh =
+   mode == 0 ? 2 : 5`), else 0; `p > 44` → both 0; `mode == 0` and `step > 1` → clamp to `±5`. Done (`ok := 1`) if
+   `|eI| <= th`, `|eQ| <= th` and `p <= 45`. Otherwise subtract the corrections for axes with `|e| > th`, clamp to
+   `0…511`.
+4. Clamp both codes; if `ok == 0`, restore `start_codes`.
+5. Write the final codes with `force_test(2, 1, …)`, `(3, 1, …)`; restore `0x20100434[23:22]`.
+
+Switching PBUS block 1 mode 2 from 0 to `0x20` separates the receiver's DC signal from the rest; which analog
+function it switches is unknown. [RE], meaning [Open]
+
+**IQ estimator** (FEDATA) [RE]:
+
+| Address | Field | Function |
+|---|---|---|
+| `0x2010044c` | `[27:26]` | set to `01` (estimator source) |
+| `0x20100450` | `[20:19]` | set to `10` |
+| | `[16:2]` | measurement length `N` |
+| | bit 0 / bit 1 | enable / start |
+| `0x2010047c` | bit 16 | measurement done (read) |
+| `0x20100464`, `0x20100468` | 32 bit | sum I, sum Q |
+| `0x2010046c` | 32 bit | power sum |
+| `0x201008d0` | `[21:20]` | while ≠ 0 during measurement, `phy_param[0x1ac]` counts up (overload) |
+| `0x20100424` | `[6:5]` | set during DC calibration |
+| `0x20100448` | `[1:0]` | DAC rate |
+
+- `phy_iq_est_enable(N)`: `phy_param[0x1ac] := 0`; `0x2010044c[27:26] := 1`; `0x20100450[20:19] := 2`, `[16:2] :=
+  N`; set bit 0; 1 µs; set bit 1; wait for `0x2010047c` bit 16. `phy_iq_est_disable()`: clear bit 1; 1 µs; clear
+  bit 0.
+- `phy_dc_iq_est(_, N, out[3], flag)`: `s = flag ? 4 : 6`; `out[0] = (sum_I >> s) / (N + 1)`; `out[1] = (sum_Q >>
+  s) / (N + 1)`; `P = power_sum / (N + 1)`; `x = (P << 3) − (out[0]² + out[1]²)` (square term shifted right by 4
+  when `flag != 0`), negative → 0; `out[2] = (phy_linear_to_db(x) + 8) >> 4`.
+- `phy_rxdc_est_min(_, N, out[3], flag)`: up to 8 × `phy_dc_iq_est(1, N, tmp, flag)`; selection uses the constants
+  100, 47, 35 and `phy_param` `+0x1ac`, `+0x1ae` (logic not fully traced); without a valid measurement `out[2] =
+  0x38`.
+- Helpers: `phy_abs_temp(x)` = `|x|`; `phy_get_data_sat(x, hi, lo)` = `min(max(x, lo), hi)`.
+
+**Software DC correction (manual gain only, gain `< 79`)** [Ref]:
+
+1. Mean of I and Q over ≥ 16 384 samples, after 50 ms settling (timeout another 50 ms).
+2. `I² + Q² < 0.25` → done.
+3. Two probe steps (±16 codes per axis) give the 2×2 response matrix; determinant `< 0.002` or any entry `> 4` →
+   abort, restore the original codes.
+4. Up to 5 Newton steps, each with up to 3 sub-attempts (step halved); change per axis ≤ ±32 codes, absolute
+   deviation from the start ≤ ±96, codes clamped to `0…511`.
+5. Always apply the best measured code.
+
+Applying codes (`dc_apply`): rewrite gain memory entries `index`, `index + 80`, 79 and 159 with I code: `a[31]` =
+LSB, `b[7:0]` = `I >> 1`; Q code: `a[21:13]`. Then `phy_pbus_force_test(2, 2, I)` and `(3, 2, Q)`; `0x2010702c =
+(v & 0x00ffffff) | (79 << 24)`, then `| (gain << 24)`; wait 10 ms. With AGC the PHY's own calibration is relied
+on. No recalibration during capture. [Ref]
+
+### 6.7 Remaining frontend registers
+
+| Address | Block | Use | Tag |
+|---|---|---|---|
+| `0x20100408` | FEDATA + 0x08 | TX power field `[23:17]` (mask `0x00fe0000`): save after vendor preparation, write back | [Ref] |
+| `0x2010041c`, `0x20100420` | FEDATA | bit 18 = NCO source; clear, else tone instead of RF-SRAM IQ | [Ref+M] |
+| `0x20100800` | FECTRL + 0 | set bit 2 (mask `0x4`) | [Ref], [RE]; purpose [Open] |
+| `0x20100884`, `0x2010088c` | FECTRL | PBUS force/test and work/debug mode (6.1) | [RE] |
+| `0x20100890` | FECTRL + 0x90 | `[17:16]` TX clock enable; `[15:14]` RX clock enable; `[13:12]` = 3 and `[11:8]` = `0xe` with TX on (`txon_set`); `[11:8]` = `0x8` TX off; bit 31 status read by `phy_pbus_force_test` | [RE] (fields), [Ref+M] (`0xe`/`0x8`) |
+| `0x201008cc` | FECTRL + 0xcc | clear `0x00780000` (bits 22:19), part of `set_dump_mode(0)` | [RE] |
+| `0x20100844…0x20100850` | FECTRL | gain memory write port (`phy_write_gain_mem`) | [RE] |
+| `0x20107848` | NRX | `[23:0]` frequency-dependent value (`phy_nrx_freq_set`) | [RE] |
+| `0x20107c04` | BB + 0x04 | clear `0x400000ff` in stream RX | [Ref]; purpose [Open] |
+| `0x201020b4`, `0x201020ac`, `0x20104e3c` | modem | written by `adctrig` per capture mode | [RE] |
+
+---
+
+## 7. USB High-Speed
+
+| Fact | Tag |
+|---|---|
+| USB-OTG High-Speed, 480 Mbit/s; vendor class possible | [Ref] |
+| Theoretical bulk throughput: 13 packets × 512 B per microframe ≈ 53 MB/s | [Hyp] (USB 2.0 arithmetic) |
+| Measured by the reference (RX direction): 40 MB/s | [Ref+M] |
+| Stream RX takes over the USB PHY; the USB-Serial/JTAG port disappears | [Ref] |
+| The USB event task must run at a higher priority than the Wi-Fi task, or the ring starves | [Ref] |
+| Calibration and control work (up to ~100 ms) must not run in a USB callback | [Ref] |
+| Over USB the reference concatenates packets; transfer boundaries need not match packet boundaries | [Ref] |
+| Controller type (DWC2) and its DMA mode on the S31 | [Hyp], check against the IDF |
+
+Budget consequences: 40 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
+4-byte words (64 MB/s) do not fit. [Hyp]
+
+→ capability: transport USB HS bulk (vendor class), ~40 MB/s.
+
+---
+
+## 8. Required configuration
+
+| Setting | Purpose | Needed by |
+|---|---|---|
+| `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y` | PHY test API (`esp_phy_*`) | RX, TX |
+| `CONFIG_HEAP_TLSF_USE_ROM_IMPL=n` | ROM heap lock pointer lies in RF-SRAM (2.2) | TX (and every use of RF-SRAM) |
+| `CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y` | periodic PLL tracking off (disturbs capture and DC calibration) | RX |
+| `CONFIG_ESP_PHY_DEBUG=y` | PHY debug | stream RX |
+| `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y` | 320 MHz CPU | RX, TX |
+| `CONFIG_FREERTOS_HZ=1000` | 1 ms tick | RX, TX |
+| interrupt and task watchdogs off (at least on the busy-polling core) | busy-poll with masked interrupts | bank rotation, gate-rotation TX |
+| Linker `-Wl,--wrap=phy_write_gain_mem`, `--wrap=phy_set_channel_rfpll_freq`, `--wrap=phy_set_rx_gain_cal_dc_new`, `--wrap=soc_get_available_memory_regions` | mirror gain memory, replace DC measurement frequency, detect measurement, reserve memory region | RX (`esp-sdr`) |
+| RF-SRAM `0x2f040000 … 0x2f07f170` excluded from heap and linker; static data below `0x2f040000` | section 2.2 | RX, TX |
+| GPIO 20–25, 33–34, 36–40, 42–44 left unconnected | diagnostic-bus loopback | stream RX |
+| ESP-IDF with S31 support (`--preview` on `master` in the references; `v6.1` headers) | | all |
+
+All [Ref] except the option names themselves, which exist in the IDF.
+
+---
+
+## 9. Capability summary
+
+| Capability | S31 value | Tag |
+|---|---|---|
+| RX `PF_CONTINUOUS` (PARLIO DMA) | diagnostic bus → PARLIO → GDMA, continuous, no CPU in capture | [Ref] |
+| RX stream rates | 4, 8, 16, 20 MSa/s over USB; 40 MSa/s only on Ethernet; lower rates decimate by skipping (aliasing) | [Ref] |
+| RX stream format | ci8 (I[9:2], Q[9:2], signed) | [Ref], layout [Hyp] |
+| RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s | [Ref] |
+| RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, ring 16 384 words, unit 12 288 | [Ref+M] |
+| RX raw word in RF-SRAM | width/layout not documented (10 bit assumed) | [Open] |
+| TX `PF_LOOP` | RF-SRAM playback, ≤ 16 380 samples (larger [Open]) | [Ref+M] |
+| TX periodic bursts (not in protocol 1.0) | timer/ETM/REGDMA bursts, period ≥ duration + 25 µs | [Ref+M] |
+| TX `PF_CONTINUOUS` | gate rotation | [Hyp], tests 10.2 |
+| TX rates | 16, 32, 40, 80 MSa/s | [Ref+M] |
+| TX format | 32-bit word, I[9:0], Q[19:10], 10-bit signed | [Ref+M] |
+| Frequency range | 100–6000 MHz tunable claimed; reliable lock around 2.4 GHz, recovery below 2400 MHz; SDM branch above 4000 MHz | [Ref], [RE]; per band [Open] |
+| Fine tuning | kHz offset, 16-bit field (`phy_set_freq` arg 2) | [RE] |
+| RX gain | manual index 0…78 (not dB) or hardware AGC | [Ref] |
+| RX analog bandwidth | 13–54 MHz (capacitor code 60…0), auto from rate | [Ref] |
+| DC correction | PHY calibration (AGC) or software 2×2 Newton loop (manual gain) | [Ref], [RE] |
+| TX power | vendor backoff in 0.25 dB steps, not calibrated in dBm | [Ref] |
+| Spectral orientation | RX and TX unknown | [Open] |
+| Duplex | half; switching time unknown; full duplex unlikely | [Hyp] |
+| Transport | USB HS bulk, ~40 MB/s measured | [Ref+M] |
+
+---
+
+## 10. Open questions and hardware tests
+
+### 10.1 Open questions
+
+| Question | How to settle |
+|---|---|
+| Playback register `0x2010900c` and rate/mux in playback have no primary source | hardware tests; `esp32-iq-tx` is the only source |
+| `0x20109004` field layout: count 17 bit [RE] vs 22 bit [Ref]; bit 17 set vs cleared; bit 18 pulse vs done flag; bits 21:20 | register dump before/after every step; compare with `adctrig` (3.4) |
+| Write-pointer width: `& 0x1ffff` (snapshot) vs `& 0x3fff` (bank ring) | poll and record on hardware |
+| Ring length: 16 384 (TX init, bank ring) vs 16 383 (stream RX init) vs 26 624 (snapshot) | test which values the engine accepts |
+| Upper usable limit of group B: `0x2f07afb0` vs `0x2f07f170` | memory test against ROM use |
+| Purpose of `0x20100800` bit 2 and `0x20107c04` mask | omit each step, measure RX/TX effect |
+| Meaning of diagnostic source 22 and exchange `0x32f2`; names of `adctrig` capture points | vary values, record the bus |
+| Playback counter width; playback with ring > 16 384 | counts above 16 380 |
+| Playback pointer readable (`0x20109008[16:0]` in loop mode) | poll in loop mode |
+| Snapshot/bank-ring sample word layout | capture a known tone |
+| Spectral orientation RX and TX | tone at LO + offset |
+| Frequency range per band; 5 GHz | sweep with a reference generator |
+| RF-SRAM rate-divider encoding: reference table (0, 1, 3, 5, 7, 9) vs Espressif `rate > 1 ? rate >> 1 : 0` | measure sample rate per field value |
+| Library holding `force_rx_gain` (`libphy` vs `librftest`) | check link map |
+| ROM/PHY prototypes; `phy_param` offsets per PHY version | disassembly per PHY version; check version at boot |
+| Unresolved PHY functions: `phy_gen_rx_gain_table`, `phy_wr_rx_gain_mem_new`, `phy_bbpll_cal`, `phy_chip_set_chan_misc_new`, `phy_set_channel_rfpll_freq_new`, `phy_set_chan_freq_sw_start` / `phy_freq_chan_en_sw` | further RE |
+| Behaviour on IDF `v6.1` instead of the pinned `master` commits | build and test both paths on `v6.1` |
+| Internal SRAM cached (cache sync on DMA hand-over) | IDF/TRM, test |
+| TX ↔ RX switching time | measure |
+| Simultaneous TX + RX | test 7 below |
+
+Functions resolvable for reimplementation without ROM calls: everything in 6.1 marked with a register effect, I²C
+(6.2), frequency setting including SDM and capacitor search (6.3), DC calibration including single step and IQ
+estimator (6.6). Only the flow is known for `phy_chip_set_chan` and `phy_set_rx_gain_table`. [RE]
+
+### 10.2 Hardware tests
+
+Counterpart: a second device (second S31 in stream RX, or an SDR such as an E310).
+
+1. Poll `0x20109008[16:0]` in loop playback: is the playback pointer readable, does it advance at the sample rate,
+   where does it wrap?
+2. Group B plays while the CPU writes and reads group A: CPU access to the released group? Output unchanged?
+3. Switch the gate A↔B during playback, same tone in both: abort or jump?
+4. As 3 with different tones or ramps: switching accuracy `s`.
+5. Ring larger than 16 384 (e.g. 20 000): can the limit be exceeded?
+6. Several minutes of continuous operation: stability, watchdogs, counters, underruns.
+7. Duplex decision: TX loop (continuous tone) and stream RX at the same time on the **same** S31. Conflict shows as
+   RX abort, garbage, or missing tone.
+
+If test 2 or 3 fails, gate-rotation TX (5.5) is dropped and only stop/restart per chunk remains.
+
+Verification of [Ref] register lines: dump registers before and after every step; omit each init step singly and
+keep only what is needed; record a register log and promote the line to [HW]. Tools: E310 or second S31 as
+receiver with position and epoch counters for gap detection; phase continuity across chunk boundaries with a ramp
+or tone (jumps in the received phase).
+
+Operating notes: the reference measurements were taken in an RF-shielded enclosure; transmitting is subject to local
+radio regulations. The reference's RX control interface is unauthenticated.

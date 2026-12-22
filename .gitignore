@@ -1,0 +1,11 @@
+tools/
+build/
+__pycache__/
+sdkconfig.old
+managed_components/
+dependencies.lock
+*.iq
+sdkconfig
+
+# per-run measurement output of the HackRF test
+tools/c5-probe/scripts/hrf20_*.json

@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+ * Internal interface between the files of the C5 chip layer. */
+#ifndef ESPIQ_C5_H
+#define ESPIQ_C5_H
+
+#include "espiq/hal.h"
+
+espiq_err_t c5_init(void);
+espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
+espiq_err_t c5_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
+const espiq_caps_t *c5_caps(uint8_t transport);
+
+#endif

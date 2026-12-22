@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# Host unit tests of the host-buildable firmware components (PLAN.md 9).
+#   cmake -S tests/host -B build/host -G Ninja && ninja -C build/host && ctest --test-dir build/host
+cmake_minimum_required(VERSION 3.20)
+project(espiq_host_tests C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(FW ${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/components)
+
+add_compile_options(-Wall -Wextra -Werror -O2 -g)
+if(ESPIQ_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(espiq_proto STATIC ${FW}/espiq_proto/src/frame.c ${FW}/espiq_proto/src/items.c)
+target_include_directories(espiq_proto PUBLIC ${FW}/espiq_proto/include)
+
+add_library(espiq_core STATIC ${FW}/espiq_core/src/core.c ${FW}/espiq_core/src/caps.c)
+target_include_directories(espiq_core PUBLIC ${FW}/espiq_core/include ${FW}/espiq_hal/include)
+target_link_libraries(espiq_core PUBLIC espiq_proto)
+
+enable_testing()
+
+add_executable(test_proto test_proto.c)
+target_link_libraries(test_proto espiq_proto)
+target_compile_definitions(test_proto PRIVATE VECTORS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../vectors/frames.txt")
+add_test(NAME proto COMMAND test_proto)
+
+add_executable(test_core test_core.c fake_chip.c)
+target_link_libraries(test_core espiq_core)
+add_test(NAME core COMMAND test_core)

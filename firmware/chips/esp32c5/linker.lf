@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# C5 §2.4: librftest.a holds 44.7 KB of .bss (Wi-Fi MAC test buffers) that ESPIQ never uses. In internal RAM they
+# leave the heap with 1 KiB and push the main stack into slow LP SRAM; in PSRAM they cost nothing.
+[mapping:espiq_rftest_bss]
+archive: librftest.a
+entries:
+    * (extram_bss)

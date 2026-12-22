@@ -1,0 +1,433 @@
+# ESPIQ implementation plan
+
+Status: 2026-12-22. This plan defines how ESPIQ is built: an SDR transceiver firmware in C for many ESP32 chips,
+plus a generic host side, so that the devices work with existing SDR software.
+
+| Document | Content |
+|---|---|
+| `PROTOCOL.md` | the host protocol: the only contract between firmware and host, chip-independent |
+| `HARDWARE-ACCESS-<CHIP>.md` | one per chip: registers, memory, PHY calls, measured behaviour, open questions |
+| `PLAN.md` (this) | architecture, project structure, build, runtime model, rules, tests, phases |
+
+Chip numbers are not repeated here; the plan points to the chip documents (`C5 §n` = `HARDWARE-ACCESS-C5.md`
+section n). Licence: GPL-3.0-or-later with a linking exception for Espressif's binary libraries (`LICENSE`,
+`LICENSE-EXCEPTION.md`).
+
+---
+
+## 1. Goals and principles
+
+**Goals**
+
+1. RX and TX on every frequency each chip supports, usable from existing SDR software (through SoapySDR: SDR++,
+   GQRX, GNU Radio, CubicSDR, …) with one generic host driver.
+2. One firmware code base for all supported ESP32s: generic components plus a thin chip layer per chip.
+3. Each chip offers the best sustainable profiles it can (rate, bandwidth, alias rejection, format) and reports them
+   honestly in its capability record (`PROTOCOL.md` 6).
+
+**Priorities, in this order**
+
+1. **Signal quality**: no lost or duplicated samples, no unreported gaps, correct spectrum orientation, defined full
+   scale. Every profile states its measured alias rejection; **profile 0 of every stream must be clean** (alias
+   rejection ≥ 30 dB measured, `PROTOCOL.md` 6.4). Profiles that rely on sample-skipping rate dividers are listed with
+   their (low) `alias_cdb` and never as profile 0.
+2. **Performance**: hot paths measured in cycles per sample, budgets written down, interrupts and drivers kept out of
+   hot loops where measurements show it matters.
+3. **Readable code**: a person must be able to follow every hot loop; a trick is allowed only with a comment that
+   explains it and a host test that proves it.
+
+**Non-goals for now**: full duplex (not tested on any chip; all studied chips are believed half duplex), calibrated
+dBm/dB, Wi-Fi as transport, operation without ESP-IDF (the PHY lives in binary libraries).
+
+---
+
+## 2. Chips
+
+### 2.1 Order of work
+
+The chip documents are the specification; this table only decides the order.
+
+| Chip | Basis | RX continuous | TX | Tier |
+|---|---|---|---|---|
+| **ESP32-C5** | [HW], `HARDWARE-ACCESS-C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback, paced and streamed TX (C5 §10) | A |
+| ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (C5 §11 note); to verify | A (TX conditional) |
+| ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
+| ESP32-C6, C61 | [Ref], documents to be written | ring [Ref] | [Open] | B |
+| ESP32, S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
+
+Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
+
+### 2.2 Differences the structure has to absorb
+
+Reasons for the chip layer (details in the chip documents and the reference projects):
+
+- **Capture engine and memory**: register block bases differ, bank addresses, sizes, owner/gate registers and
+  ROM-reserved areas differ, and so do the rules (e.g. C5: never write above `0x4085f4f8`, C5 §2).
+- **Rate sets and dividers**: three different native rate sets exist across the family; dividers below the clean
+  rate only skip samples on every chip measured so far (C5 §5).
+- **PHY**: function names, argument lists and private state offsets differ per chip and per IDF revision; tuning
+  paths differ (direct MHz, channel + kHz offset, PLL capacitor recovery, VCO search).
+- **Gain and AGC**: register, index range and whether a firmware AGC is needed.
+- **Transport hardware**: USB-Serial/JTAG (fixed function), USB-OTG FS/HS, UART, Ethernet.
+- **Compute**: single RV32 core without SIMD (C5 §8: the CIC2 alone uses most of the CPU at 20 MSa/s), dual cores
+  with SIMD (S3, S31), slow single cores.
+- **Sample orientation**: dump word layout is common, but mirroring and lane order differ per capture path; the
+  firmware corrects it so the wire is standard (`PROTOCOL.md` 7.5).
+
+### 2.3 ESP-IDF version per chip
+
+Private PHY symbols change between IDF revisions, and not every IDF release ships every chip's PHY library (the S31
+needs the revisions listed in S31 §0). Each chip pins its IDF revision in `chips/<chip>/chip_pre.cmake`;
+`chip_post.cmake` checks it and the build refuses any other. Presets set `IDF_PATH` per chip, so different chips may
+build against different IDF checkouts. The C5 uses IDF v6.1. All private declarations of a chip live in its
+`phy_private.h`, with the pinned revision in a comment.
+
+---
+
+## 3. Architecture
+
+```
+ SDR software (SDR++, GQRX, GNU Radio …)
+        │ SoapySDR API
+ SoapyESPIQ module ── libespiq (C) ── espiq_proto (the firmware's protocol component, built for the host)
+        │ USB / UART / UDP
+ ─────────────────────────────────────────────── device
+ espiq_transport   usj (driver + polled), usb vendor (TinyUSB), uart, udp (lwIP)
+ espiq_proto       frames, CRCs, items, encode/decode                         ┐
+ espiq_core        commands, settings, caps encoder, stream control, TX ring │ generic, chip-independent
+ espiq_dsp         CIC2 kernel, halfbands, shifts, converters, TX interp     │ (host-buildable where marked)
+ espiq_platform    cycle counter, IRQ masking, hot-code macros, RTC watchdog ┘
+ espiq_hal         interface headers only: what a chip must provide
+ ───────────────────────────────────────────────
+ chip layer        family primitives (shared register families) + chip code
+ ESP-IDF, PHY binary libraries, ROM
+```
+
+### 3.1 The chip interface (`espiq_hal`)
+
+Every chip provides one `espiq_chip_t`, a const table; nothing else of the chip is visible to generic code. Errors
+use `espiq_err_t` (not `esp_err_t`), so `espiq_core` builds on the host against a fake chip.
+
+```c
+typedef struct espiq_chip {
+    const char *name;
+    const espiq_caps_t *(*caps)(espiq_transport_id_t t);          /* static const record per transport */
+    espiq_err_t (*init)(void);                                     /* radio bring-up, reservations checked, RX prepared */
+    espiq_err_t (*tune)(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
+    espiq_err_t (*set_gain)(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
+    espiq_err_t (*set_bandwidth)(uint8_t sid, uint32_t hz, uint32_t *actual_hz);
+    espiq_err_t (*set_corrections)(uint8_t sid, uint8_t dc_mode, uint8_t iq_mode);
+    espiq_err_t (*set_antenna)(uint8_t sid, uint8_t index);       /* NULL if one antenna */
+    espiq_err_t (*calibrate)(uint8_t sid, uint8_t what);           /* NULL if not supported */
+    espiq_err_t (*acquire_radio)(uint8_t sid);                     /* half-duplex switch RX <-> TX */
+    const espiq_rx_engine_t *rx;                                   /* NULL if no RX */
+    const espiq_tx_engine_t *tx;                                   /* NULL if no TX */
+    espiq_err_t (*temperature)(int16_t *centi_deg);                /* NULL if no sensor */
+    const espiq_reg_window_t *reg_windows;                         /* address ranges allowed for REG_READ/WRITE */
+} espiq_chip_t;
+```
+
+The engines own the chip's timing loop and call **inline** generic hooks:
+
+- `espiq_rx_engine_t`: `snapshot(profile, n, sink)` and `stream_run(profile, sink, ctl)`. `stream_run` contains the
+  chip's capture loop (bank rotation, DMA ring, …). For each block of raw words it calls the profile's pipeline
+  (`espiq_rx_push(p, words, n)`, `static inline` from `espiq_dsp`); between blocks it calls `espiq_ctl_poll(ctl)`
+  (transport service, command handling, stop request). A live retune requested by the control path is executed by the
+  engine at a block boundary: it stops capture, retunes, restarts, and advances the sample index by the elapsed time
+  (the gap is reported, `PROTOCOL.md` 9.3).
+- `espiq_tx_engine_t`: `ring_memory(&base, &samples)` (the chip supplies the TX ring storage, e.g. a capture bank),
+  `loop_play(profile, buffer, n, repeat, period)`, `stream_run(profile, source, ctl)`: the chip's output loop (paced
+  register writes on C5, bank flip on S3, gate rotation on S31) pulling samples from the generic credit ring
+  (`espiq_tx_pop`).
+
+Generic code never touches a register; chip code never parses a frame.
+
+### 3.2 Families
+
+Chips that share a register family get a family component with `static inline` primitives that take the block base
+and per-chip constants from the chip's `chip_regs.h`. Differences in behaviour are implemented in the chip, not
+hidden behind `#if` in the family.
+
+| Family component | Chips | Shared |
+|---|---|---|
+| `fam_modem` | C5, C6, C61, S31 | dump engine block (same register offsets at different bases), ring start/stop, write index, playback register; owner/gate handling stays per chip |
+| `fam_dump33` | ESP32, S2, S3, C3 | dump engine `0x60033dxx`, lane select, divider bits |
+| (none) | C2, H2 | own engines |
+
+---
+
+## 4. Repository layout
+
+```
+espiq/
+├── docs/                         PROTOCOL.md, PLAN.md, HARDWARE-ACCESS-<CHIP>.md
+├── firmware/
+│   ├── CMakeLists.txt            the ESP-IDF project (section 5)
+│   ├── CMakePresets.json         one configure/build preset per chip
+│   ├── main/                     app_main: platform init → chip init → control loop (≈ 100 lines)
+│   ├── components/               generic
+│   │   ├── espiq_proto/          frames, CRC-8/CRC-32, items, codecs                         (host-buildable)
+│   │   ├── espiq_core/           dispatcher, settings, caps encoder, stream control, TX credit ring, stats  (host-buildable with a fake chip)
+│   │   ├── espiq_dsp/            CIC2 kernel, halfbands, fs/4 shift, NCO, converters, TX interpolation      (host-buildable)
+│   │   ├── espiq_transport/      usj_driver, usj_polled, usb_vendor (TinyUSB), uart, udp
+│   │   ├── espiq_platform/       cycles, IRQ masking, ESPIQ_HOT placement, RTC watchdog, region checks
+│   │   ├── espiq_hal/            chip interface headers only
+│   │   └── bloc/                 BLOC, pinned unmodified copy (MIT) + bloc_config.h
+│   └── chips/
+│       ├── fam_modem/            family primitives
+│       ├── fam_dump33/
+│       ├── esp32c5/
+│       │   ├── chip_pre.cmake    pinned IDF revision, EXTRA_COMPONENT_DIRS, transports (before project())
+│       │   ├── chip_post.cmake   IDF version check, link wraps, linker guards (after project())
+│       │   ├── chip_regs.h       registers with source tags and chip-doc sections
+│       │   ├── phy_private.h     private PHY/ROM declarations for the pinned IDF
+│       │   ├── memory.c          SOC_RESERVE_MEMORY_REGION for the banks
+│       │   ├── memory_guard.ld   linker ASSERTs: static data below the banks
+│       │   ├── linker.lf         placement (vendor .bss to PSRAM, hot code to IRAM)
+│       │   ├── radio.c           bring-up, tune (incl. kHz offset), gain, bandwidth, corrections, temperature
+│       │   ├── rx.c              snapshot and bank-rotation engine
+│       │   ├── tx.c              chain on/off, loop playback, paced stream engine
+│       │   ├── caps.c            capability records and profile tables (static const, per transport)
+│       │   └── sdkconfig.defaults
+│       ├── esp32s3/ esp32s31/ esp32c6/ esp32c61/ …   same file set
+│       └── sdkconfig.common      options shared by all chips
+├── host/
+│   ├── libespiq/                 C library: discovery, sessions, streams, index extension, TX pacing
+│   ├── soapy/                    SoapySDR module (C++), thin layer over libespiq
+│   └── cli/                      espiq: info / caps / rx / tx / bench
+├── tests/
+│   ├── host/                     CMake project: unit tests of espiq_proto, espiq_dsp, espiq_core (fake chip)
+│   ├── vectors/                  golden frames and sequences (PROTOCOL.md 12)
+│   └── hw/                       hardware acceptance scripts (HackRF as reference), method README, results per chip
+└── tools/                        local only, not in the repository (.gitignore)
+    └── c5-probe/                 proof-of-concept firmware and measurement scripts used for the analysis
+```
+
+Rules:
+
+- Generic components must not include chip headers or use `CONFIG_IDF_TARGET_*`. Chip differences reach them only
+  through `espiq_chip_t`, the caps records and the profile tables.
+- Host-buildable components compile with a plain host compiler; the few device hooks they need (placement macros)
+  come from `espiq_port.h` with a host and a device variant.
+- Every chip directory has the same file set; a new chip starts as a copy of its closest family member.
+- A chip builds only the transports its hardware has (`chip_pre.cmake` selects the `espiq_transport` sources).
+
+---
+
+## 5. Build: plain CMake and Ninja
+
+ESP-IDF's build system (v1) is driven by CMake directly; `idf.py` is not used. IDF resolves relative `SDKCONFIG`
+paths against the project directory, so the presets pass absolute paths:
+
+```
+. $IDF_PATH/export.sh                                     # toolchain and Python env of the chip's pinned IDF
+cmake -S firmware -B "$PWD/build/esp32c5" -G Ninja -DIDF_TARGET=esp32c5 \
+      -DSDKCONFIG="$PWD/build/esp32c5/sdkconfig" \
+      -DSDKCONFIG_DEFAULTS="$PWD/firmware/chips/sdkconfig.common;$PWD/firmware/chips/esp32c5/sdkconfig.defaults"
+ninja -C build/esp32c5                                    # firmware
+ninja -C build/esp32c5 flash                              # ESPPORT / ESPBAUD from the environment
+```
+
+`CMakePresets.json` holds this per chip with `${sourceDir}`-based absolute paths (`cmake --preset esp32c5`,
+`cmake --build --preset esp32c5`). `firmware/CMakeLists.txt` includes `chips/${IDF_TARGET}/chip_pre.cmake` before
+`include($ENV{IDF_PATH}/tools/cmake/project.cmake)` and `chip_post.cmake` after `project()`. Components use
+`idf_component_register`, which also works with build system v2 (a technical preview in IDF v6.1, not used yet).
+
+Compiler flags for **ESPIQ components only** (not for IDF's): `-Wall -Wextra -Werror`, IDF's default C standard,
+`-O2` through `CONFIG_COMPILER_OPTIMIZATION_PERF`; hot DSP files may use `-O3` per file when a measurement shows a
+gain.
+
+Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host && ctest --test-dir build/host`;
+`host/` builds the same way.
+
+---
+
+## 6. Firmware runtime
+
+### 6.1 Boot
+
+1. `espiq_platform_init`: verify the chip's memory reservations; set up the RTC watchdog (unarmed).
+2. `chip->init()`: PHY bring-up (without the Wi-Fi stack where the chip allows it, C5 §2), prepare RX at the default
+   frequency.
+3. Allocate ESPIQ's memory: BLOC pools, rings, DSP state (6.3). Pre-size the IDF stacks that are used (USB driver,
+   TinyUSB, lwIP) so they allocate at start-up only.
+4. Start the transport; send `EVT BOOT` (or `EVT FAULT` if step 1 or 2 failed); enter the control loop.
+
+### 6.2 Execution model
+
+- **Idle**: a FreeRTOS task runs the control loop on the transport driver (blocking reads, normal interrupts).
+- **Streaming on a single core**: the stream engine takes over the CPU with interrupts masked for the whole stream.
+  The transport switches to its polled mode (on USB-Serial/JTAG: FIFOs accessed directly; never while the driver ISR
+  is active, C5 §9). Between raw blocks the engine calls `espiq_ctl_poll`, which moves at most one FIFO packet in each
+  direction, parses complete `CMD` frames and answers them (live settings, `STREAM_STOP`, `GET`, `PING`). C5 §8
+  shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
+- **Streaming on dual cores (S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
+  keeps FreeRTOS, the USB/Ethernet stack and the control loop. Buffers cross between the cores through lock-free
+  single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
+- **Watchdogs**: interrupt and task watchdogs are off (masked loops would trip them). The RTC watchdog guards every
+  transmitting path and is fed by the TX engine.
+
+### 6.3 Memory
+
+- **No heap in ESPIQ code after boot, and no allocation of any kind while a stream runs.** IDF components may only
+  allocate during start-up (6.1 step 3). On the C5 a `malloc` while the dump engine ran crashed (C5 §2).
+- **BLOC pools for frames**: RX and TX `DATA` frames are BLOC buffers with 8 bytes of headroom for the frame header
+  and 4 bytes of tailroom for `pcrc`. The RX pipeline writes samples straight into the payload. On DMA transports
+  (TinyUSB, Ethernet) the buffer is handed to the driver without copying; on USB-Serial/JTAG the polled transport
+  copies it into the 64-byte FIFO. An empty pool is a counted drop, never a wait.
+- **BLOC locking**: `BLOC_PROTECT` masks interrupts on the owning core. A pool is owned by one core; cross-core
+  traffic goes through the SPSC rings, so no pool is touched by two cores at once.
+- **Placement**: hot code in IRAM (`ESPIQ_HOT`), hot data and DSP state in internal SRAM; PSRAM only for cold or large
+  buffers (TX loop data, jitter buffers), because CPU stores to PSRAM are slow (C5 §8). Capture banks are reserved
+  per chip (`memory.c`, `memory_guard.ld`); large vendor `.bss` that is never a DMA target moves to PSRAM with
+  `linker.lf` (C5 §2).
+- **Transmit buffering in polled mode**: the RX frames waiting for the USB FIFO need ≥ 50 ms of stream data in
+  internal RAM (C5: ≥ 16 KiB at 312 kB/s; hosts pause for longer than 24 ms). The pool is allocated first, as the
+  largest block, at boot. PSRAM is not an option there: PSRAM traffic during a stream tripled the kernel's cost per
+  word on the C5 (C5 §8.6).
+
+### 6.4 RX pipeline
+
+```
+raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ CIC2 R=32 packed kernel ─▶ stage 2:
+  CIC2 R2 | CIC2 R2 + halfband chain ─▶ orientation fix + format conversion (round, saturate)
+  ─▶ BLOC frame payload ─▶ transport
+```
+
+- The CIC2 kernel (C5 §8) is generic for every chip with the common dump word and bit-exact with a plain CIC2.
+- Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
+  bandwidth, measured `alias_cdb`, formats, measured load. A profile enters the table only after its hardware tests
+  (section 9) passed; `PF_EXPERIMENTAL` marks profiles without worst-case reserve.
+- **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
+  Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
+  lower clean input rate frees CPU time for better filters (C5 §5, §7).
+- Channel selection uses the PLL (on the C5 in kHz steps, C5 §6); a mixer is used only for `LO_OFFSET`.
+
+### 6.5 TX pipeline
+
+```
+transport ─▶ DATA frame parse ─▶ credit ring (index-addressed, zeros for gaps) ─▶ [interpolation] ─▶ chip TX engine
+```
+
+- The credit ring and its rules are generic (`PROTOCOL.md` 10); the C5 probe's framed TX stream proved the model
+  (C5 §10).
+- The chip engine plays at its own output rate; generic interpolation (`espiq_dsp`) bridges the profile rate and the
+  engine rate where needed.
+- Underrun plays zeros; the transmitter is switched off on stop, dead-man, fault or watchdog.
+
+### 6.6 Settings and capabilities
+
+- `espiq_core` keeps one settings record per stream, validates `SET` atomically against the caps and applies it
+  through `espiq_chip_t`; live/restart classification comes from the chip's `CAP_LIVE_KEYS`.
+- The caps record is static const data per chip and transport (`caps.c`), encoded to items by `espiq_core`.
+- **Bands**: dual-band chips (C5: 2.4 and 5 GHz) list one frequency range per band; gain ranges, TX level limits,
+  tune times and profile validity are given per band where they differ, and every profile is measured in each band it
+  claims (`PROTOCOL.md` 6.3, 6.4). A band change is a restart (recalibration), not a live retune.
+
+---
+
+## 7. Rules for code
+
+**Performance**
+
+- Every hot loop states its budget next to it (cycles per sample at the profile's rate) and has a counter that the
+  stream reports (`SINFO.missed`, per-phase cycle counters in debug builds).
+- No division, floating point, indirect calls, `volatile` locals or PSRAM access inside per-sample loops; fixed-size
+  blocks (unrolled by 8 or 32); ring wraps split outside the inner loop.
+- Check the disassembly of every new hot loop once and record cycles/word in the chip document.
+- An optimisation goes in with a before/after cycle count measured on hardware.
+
+**Signal quality**
+
+- DSP kernels have a bit-exact host model and a test; fixed-point scaling and headroom are documented per stage.
+- A new profile passes the fold test, the boundary test and a 10-minute gap test (section 9) before it is listed.
+- Corrections (orientation, DC, gain normalisation) happen once, in one place, documented in the chip document.
+
+**Readability**
+
+- C11 (IDF default dialect), 4-space indent, ≤ 120 columns, `snake_case`; prefixes `espiq_` (generic),
+  `fam_<name>_` (family), `c5_`, `s3_`, … (chip).
+- Registers only through named constants in `chip_regs.h`, each with its source tag and chip-doc section; no magic
+  numbers in `.c` files.
+- Comments say why; every trick (packed integrators, owner ping-pong, polled FIFO) has a short explanation and a
+  pointer to its measurement.
+- One concern per file; public headers document ownership, units and the context (task, ISR, masked loop) of every
+  function.
+
+---
+
+## 8. Host side
+
+- **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
+  accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
+- **SoapyESPIQ** (C++): maps SoapySDR calls to libespiq; sample rates = the stream's profiles; gains in dB from cdB
+  with the caps' gain `kind`; gaps reported through SoapySDR flags. This makes SDR++, GQRX and GNU Radio work.
+- **espiq CLI**: info, caps, rx to file, tx from file, bench.
+- **USB vendor devices on Windows** use WinUSB without a manual driver install: the firmware provides Microsoft OS 2.0
+  descriptors (WinUSB compatible ID). CDC devices need no driver on any OS.
+- **SDRk** (the owner's Rust SDR library): a driver binding libespiq or implementing `PROTOCOL.md` against the
+  golden vectors. Its priority relative to SoapySDR is the owner's decision [Open].
+- Licence: libespiq links `espiq_proto` (GPL-3.0-or-later + exception). A different host licence would need a
+  separately licensed protocol component or an independent implementation [Open, owner's decision].
+
+---
+
+## 9. Testing and verification
+
+| Level | What | Where |
+|---|---|---|
+| Unit | `espiq_proto` (frames, CRC check values, resync, items), `espiq_dsp` (bit-exact against models), `espiq_core` with a fake chip (settings atomicity, stream states, TX credit rules, retries) | `tests/host`, CTest |
+| Vectors | golden byte sequences for frames, items and the sequences of `PROTOCOL.md` 11, used by firmware tests and libespiq | `tests/vectors` |
+| Build | every chip configures and builds from clean; memory guards pass | presets |
+| Hardware, per chip | HackRF as reference source and receiver; scripts generalised from `tools/c5-probe/scripts/hrf20.py`; method in `tests/hw/README` | `tests/hw` |
+
+Hardware acceptance tests (each profile, each band):
+
+| Test | Pass |
+|---|---|
+| T1 discovery | `INFO`/`CAPS` valid and match the chip document |
+| T2 orientation and level | CW at LO + offset appears at + offset on the wire; level stable within 1 dB |
+| T3 tuning | the line follows `FREQ` within the stated step and drift |
+| T4 boundaries | no raw sample lost or doubled at engine hand-offs (carrier far off-centre, raw windows) |
+| T5 folding | carriers at k × native rate ± offset and at 1.3–2 × band edge are attenuated by at least the profile's `alias_cdb` |
+| T6 endurance | 10 minutes per output format: no lost frame, no missed deadline, load reported |
+| T7 gain | level follows `GAIN` monotonically; AGC behaves as reported |
+| T8 TX | line at the expected frequency, level follows `DIG_GAIN`, spectrum within limits; carrier gone after stop, dead-man and forced watchdog reset |
+| T9 protocol | atomic `SET`, live vs restart, retries with the same `seq`, resync after garbage, session takeover |
+
+Transmitting tests run at minimum level, at short range or into a load, with a HackRF as receiver.
+
+---
+
+## 10. Phases
+
+| Phase | Content | Done when |
+|---|---|---|
+| 0 | skeleton: layout, presets, `espiq_platform`, `espiq_proto` with tests and vectors, `espiq_core` with fake chip, BLOC integrated (size and timing on the C5), USB-Serial/JTAG transport (driver mode), C5 `init`, minimal CLI (`info`, `caps`) on libespiq | `espiq info` and `espiq caps` answer from a C5; host tests green |
+| 1 | C5 RX: snapshot and continuous profiles (C5 §8), polled transport mode, settings incl. kHz tuning | T1–T7, T9 pass on 2.4 and 5 GHz |
+| 2 | host: libespiq complete, SoapyESPIQ, full CLI | SDR++ and GQRX receive from the C5 for 10 minutes without gaps |
+| 3 | C5 TX: loop playback, paced/streamed TX with credit | T8 passes on 2.4 and 5 GHz; GNU Radio transmits through SoapySDR |
+| 4 | S3: hardware document, `fam_dump33`, RX ring + FIR on core 1, USB vendor FS transport, TX playback and bank flip | S3 passes T1–T9 |
+| 5 | S31: hardware tests from S31 §10, USB HS vendor transport, PARLIO RX stream, TX loop, gate rotation; then Ethernet/UDP transport | S31 passes T1–T9 at its fastest clean profile |
+| 6 | C6, C61 on `fam_modem`: RX ring; TX research | T1–T7 per chip |
+| 7 | tier C chips: UART transport, snapshot profiles | T1–T3 per chip |
+
+Each new chip starts with its `HARDWARE-ACCESS-<CHIP>.md` (facts with tags, open questions), then its chip directory,
+then profiles one by one as their tests pass.
+
+---
+
+## 11. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| CPU budget on single cores (C5 §8.6: CIC2 + short halfbands leave only 2–4 % worst-case reserve) | missed deadlines with the default filter | polled USB during streams; per-phase counters; ring headroom; CIC2-only fallback profile |
+| Private PHY ABI changes with IDF; missing PHY libraries in some IDF releases | wrong calibration, crashes, no build | IDF pinned per chip; private declarations in one file per chip; version check at configure |
+| Undocumented hardware differs between chips | wrong assumptions | chip document first, tags per fact, hardware tests before profiles |
+| Memory traps (ROM-reserved areas, allocation during capture) | silent corruption, later crashes | reservations and linker guards per chip; no allocation during streams; fill limits in the chip layer |
+| Interrupt-masked loops | missed USB events, watchdog trips | polled transport with bounded service per block; RTC watchdog only; TX dead-man |
+| The S31 PARLIO stream skips samples at rates below its clock (S31 §3) | aliasing at its high rates | fold test; such profiles carry their measured `alias_cdb` and are not profile 0 |
+| Crystal drift (C5 §6) | narrow-band signals wander | `FREQ_CORR`, host-side tracking |
+| BLOC not yet run on ESP32 | integration effort | measured in phase 0 before the frame path depends on it |
+| Host licence, SDRk priority | release planning | owner's decisions (section 8) |
+| Radio regulations | legal | TX only at minimum level, short range or into a load, during tests |

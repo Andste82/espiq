@@ -1,0 +1,251 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md) */
+#define _DEFAULT_SOURCE
+#include "espiq/espiq.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <termios.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "espiq/frame.h"
+#include "espiq/items.h"
+
+#define HOST_MAX_PAYLOAD 4096u
+#define CMD_TIMEOUT_MS   500     /* PROTOCOL.md 4.2 */
+#define CMD_TRIES        4
+
+struct espiq_dev {
+    int fd;
+    char port[256];
+    uint16_t seq;
+    espiq_rx_t rx;
+    uint8_t rxbuf[ESPIQ_HDR_LEN + HOST_MAX_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+    /* the reply being waited for */
+    uint16_t want_seq;
+    bool got;
+    uint16_t got_op, got_status;
+    uint8_t got_payload[ESPIQ_MIN_PAYLOAD];
+    size_t got_len;
+    espiq_event_fn on_event;
+    void *event_ctx;
+};
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Raw 8N1 without flow control. HUPCL off, so closing does not drop DTR (which can reset a board). */
+static int open_serial(const char *path)
+{
+    int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct termios t;
+    if (tcgetattr(fd, &t) != 0) { close(fd); return -1; }
+    cfmakeraw(&t);
+    t.c_cflag &= ~(tcflag_t)(HUPCL | CRTSCTS);
+    t.c_cflag |= CLOCAL | CREAD;
+    cfsetispeed(&t, B115200);   /* no effect on USB CDC; UART devices run at 2 000 000 baud (2.2) */
+    cfsetospeed(&t, B115200);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 0;
+    if (tcsetattr(fd, TCSANOW, &t) != 0) { close(fd); return -1; }
+    tcflush(fd, TCIOFLUSH);
+    return fd;
+}
+
+static void on_frame(void *ctx, const espiq_frame_t *f)
+{
+    espiq_dev_t *d = ctx;
+    if (f->kind == ESPIQ_KIND_EVT) {
+        if (d->on_event) d->on_event(d->event_ctx, f->payload, f->len);
+        return;
+    }
+    if (f->kind != ESPIQ_KIND_RSP || f->len < 4 || (uint16_t)f->aux != d->want_seq) return;
+    d->got = true;
+    d->got_op = espiq_get_u16(f->payload);
+    d->got_status = espiq_get_u16(f->payload + 2);
+    d->got_len = f->len - 4u;
+    memcpy(d->got_payload, f->payload + 4, d->got_len);
+}
+
+/* Reads until a matching RSP arrived or the time is up. */
+static int wait_rsp(espiq_dev_t *d, int timeout_ms)
+{
+    long long end = now_ms() + timeout_ms;
+    uint8_t chunk[4096];
+    while (!d->got) {
+        long long left = end - now_ms();
+        if (left <= 0) return ESPIQ_E_TIMEOUT;
+        fd_set rs;
+        FD_ZERO(&rs);
+        FD_SET(d->fd, &rs);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = (left > 10 ? 10 : left) * 1000};
+        int r = select(d->fd + 1, &rs, NULL, NULL, &tv);
+        if (r < 0 && errno != EINTR) return ESPIQ_E_IO;
+        if (r <= 0) { espiq_rx_idle(&d->rx, on_frame, d); continue; }
+        ssize_t n = read(d->fd, chunk, sizeof chunk);
+        if (n < 0 && errno != EAGAIN && errno != EINTR) return ESPIQ_E_IO;
+        if (n > 0) espiq_rx_feed(&d->rx, chunk, (size_t)n, on_frame, d);
+    }
+    return ESPIQ_E_OK;
+}
+
+int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, uint8_t *rsp, size_t cap,
+                  size_t *rsp_len, uint16_t *status)
+{
+    uint8_t pl[ESPIQ_MIN_PAYLOAD], fr[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN];
+    if (n + 2 > sizeof pl) return ESPIQ_E_SPACE;
+    espiq_put_u16(pl, opcode);
+    if (n) memcpy(pl + 2, args, n);
+    d->seq++;
+    size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, (uint16_t)(n + 2), true);
+    d->want_seq = d->seq;
+    int tries = opcode == ESPIQ_OP_REBOOT ? 1 : CMD_TRIES;   /* REBOOT is never repeated (4.2) */
+    for (int i = 0; i < tries; i++) {
+        d->got = false;
+        if (write(d->fd, fr, m) != (ssize_t)m) return ESPIQ_E_IO;   /* same seq and bytes on every try */
+        int r = wait_rsp(d, CMD_TIMEOUT_MS);
+        if (r == ESPIQ_E_TIMEOUT) continue;
+        if (r) return r;
+        if (d->got_op != opcode) return ESPIQ_E_PROTO;
+        if (d->got_len > cap) return ESPIQ_E_SPACE;
+        if (rsp && d->got_len) memcpy(rsp, d->got_payload, d->got_len);
+        if (rsp_len) *rsp_len = d->got_len;
+        if (status) *status = d->got_status;
+        return ESPIQ_E_OK;
+    }
+    return ESPIQ_E_TIMEOUT;
+}
+
+/* PING with a random token; the echo identifies the device (6.1 step 1). */
+static int identify(espiq_dev_t *d)
+{
+    uint8_t tok[8], echo[64];
+    for (int i = 0; i < 8; i++) tok[i] = (uint8_t)(rand() >> 7);
+    size_t n = 0;
+    uint16_t st = 0;
+    int r = espiq_command(d, ESPIQ_OP_PING, tok, sizeof tok, echo, sizeof echo, &n, &st);
+    if (r) return r;
+    return st == ESPIQ_ST_OK && n == sizeof tok && memcmp(echo, tok, n) == 0 ? ESPIQ_E_OK : ESPIQ_E_PROTO;
+}
+
+static int try_port(espiq_dev_t *d, const char *path)
+{
+    d->fd = open_serial(path);
+    if (d->fd < 0) return ESPIQ_E_IO;
+    snprintf(d->port, sizeof d->port, "%s", path);
+    espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, HOST_MAX_PAYLOAD);
+    int r = identify(d);
+    if (r) { close(d->fd); d->fd = -1; }
+    return r;
+}
+
+/* USB serial ports whose device has an Espressif vendor id (2.2: the host probes only known ids). */
+static int known_usb_port(const char *tty)
+{
+    char p[512], vid[16] = {0};
+    snprintf(p, sizeof p, "/sys/class/tty/%s/device/../idVendor", tty);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    if (!fgets(vid, sizeof vid, f)) vid[0] = 0;
+    fclose(f);
+    return strncmp(vid, "303a", 4) == 0;
+}
+
+int espiq_open(espiq_dev_t **out, const char *port)
+{
+    espiq_dev_t *d = calloc(1, sizeof *d);
+    if (!d) return ESPIQ_E_IO;
+    d->fd = -1;
+    srand((unsigned)(now_ms() ^ getpid()));
+    d->seq = (uint16_t)rand();
+    int r = ESPIQ_E_NOTFOUND;
+    if (port) {
+        r = try_port(d, port);
+    } else {
+        DIR *dir = opendir("/sys/class/tty");
+        struct dirent *e;
+        while (dir && (e = readdir(dir))) {
+            if (strncmp(e->d_name, "ttyACM", 6) && strncmp(e->d_name, "ttyUSB", 6)) continue;
+            if (!known_usb_port(e->d_name)) continue;
+            char path[300];
+            snprintf(path, sizeof path, "/dev/%s", e->d_name);
+            if ((r = try_port(d, path)) == ESPIQ_E_OK) break;
+        }
+        if (dir) closedir(dir);
+        if (r) r = ESPIQ_E_NOTFOUND;
+    }
+    if (r) { free(d); return r; }
+    *out = d;
+    return ESPIQ_E_OK;
+}
+
+void espiq_close(espiq_dev_t *d)
+{
+    if (!d) return;
+    if (d->fd >= 0) close(d->fd);
+    free(d);
+}
+
+const char *espiq_port(const espiq_dev_t *d) { return d->port; }
+
+void espiq_set_event_handler(espiq_dev_t *d, espiq_event_fn fn, void *ctx)
+{
+    d->on_event = fn;
+    d->event_ctx = ctx;
+}
+
+int espiq_get_info(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
+{
+    uint8_t a[2];
+    espiq_put_u16(a, HOST_MAX_PAYLOAD);
+    uint16_t st;
+    int r = espiq_command(d, ESPIQ_OP_GET_INFO, a, 2, items, cap, len, &st);
+    if (r) return r;
+    if (st != ESPIQ_ST_OK) return ESPIQ_E_PROTO;
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, items, *len);
+    while (espiq_ir_next(&ir, &it))
+        if (it.key == ESPIQ_INFO_PROTO && it.len >= 1 && it.value[0] != ESPIQ_PROTO_MAJOR) return ESPIQ_E_VERSION;
+    return ir.bad ? ESPIQ_E_PROTO : ESPIQ_E_OK;
+}
+
+int espiq_get_caps(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
+{
+    *len = 0;
+    uint16_t page = 0;
+    for (int guard = 0; guard < 256; guard++) {
+        uint8_t a[2], buf[ESPIQ_MIN_PAYLOAD];
+        espiq_put_u16(a, page);
+        size_t n = 0;
+        uint16_t st;
+        int r = espiq_command(d, ESPIQ_OP_GET_CAPS, a, 2, buf, sizeof buf, &n, &st);
+        if (r) return r;
+        if (st != ESPIQ_ST_OK || n < 2) return ESPIQ_E_PROTO;
+        if (*len + n - 2 > cap) return ESPIQ_E_SPACE;
+        memcpy(items + *len, buf + 2, n - 2);
+        *len += n - 2;
+        uint16_t next = espiq_get_u16(buf);
+        if (!next) return ESPIQ_E_OK;
+        if (next != page + 1) return ESPIQ_E_PROTO;
+        page = next;
+    }
+    return ESPIQ_E_PROTO;
+}
+
+const char *espiq_status_name(uint16_t s)
+{
+    static const char *names[] = {"OK", "UNKNOWN_OPCODE", "BAD_FRAME", "UNKNOWN_KEY", "OUT_OF_RANGE", "NOT_SUPPORTED",
+                                  "RESTART_NEEDED", "BUSY_RADIO", "STATE", "HW_FAIL", "NO_RESOURCE", "BUSY_SESSION"};
+    return s < sizeof names / sizeof names[0] ? names[s] : "?";
+}
