@@ -28,7 +28,7 @@ void espiq_platform_info(espiq_device_info_t *info)
     info->build_id = build;
 
     uint8_t mac[6] = {0};
-    esp_efuse_mac_get_default(mac);
+    esp_read_mac(mac, ESP_MAC_BASE);   /* esp_efuse_mac_get_default() writes 8 bytes on 802.15.4 chips */
     snprintf(serial, sizeof serial, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     info->serial = serial;
 
