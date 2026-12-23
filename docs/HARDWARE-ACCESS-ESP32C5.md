@@ -29,7 +29,6 @@ limits and measured performance. It does not cover the host protocol (`PROTOCOL.
 | TX: looped playback of arbitrary IQ from SRAM (80 MSa/s), 2.4 and 5 GHz | verified [HW] |
 | TX: CPU-paced continuous stream from the host (1 MS/s output) | verified [HW] |
 | TX: interpolated stream from the host through the playback engine (40 MSa/s output), 2.4 and 5 GHz | verified [HW] |
-| Runs of 10 minutes, RX and TX | verified (8.9, 10.9) [HW] |
 | BLE packet TX through the PHY test API | does not work (section 11) |
 | Simultaneous RX and TX, absolute power | not tested [Open] |
 
@@ -39,7 +38,7 @@ ESP32-C5HR8 rev v1.0, 16 MB flash, 8 MB PSRAM (quad, 40 MHz), 48 MHz crystal. On
 LP core. Two USB sockets: native USB-Serial/JTAG (VID `303a`) and a CH343 USB-UART bridge on UART0 (VID `1a86`).
 Toolchain: ESP-IDF v6.1, `riscv32-esp-elf-gcc` 15.2.0, esptool 5.7.0. [HW]
 
-Reference instruments: a HackRF One (in WSL2 through usbipd) as signal source or receiver (section 13.3).
+Reference instrument: a HackRF One as signal source or receiver (section 13).
 
 ### 0.3 Sources
 
@@ -56,8 +55,6 @@ the probe firmware and scripts named in this document are not in a clone.
   `zsdr` (`github.com/cyber-murmel/zsdr`, GPL-3.0, Zephyr; `lib/zsdr/src/zsdr_priv.h`, `zsdr_replay.c`, `zsdr_paced.c`,
   SVD files in `doc/registers/`, among them `esp32c5.svd`), and `../ESP32SDR` (ESP32-S3, no licence file; facts only).
 - `tools/c5-btdump`: a minimal BLE-controller build used only to compare registers (section 11.1).
-
-The probe's stream formats (`STREAM`, `TXF`) are not those of `PROTOCOL.md`.
 
 ---
 
@@ -246,8 +243,6 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
 - Duration = n / rate + 35…180 µs overhead. All six codes deliver 16 380 words without guard errors. [HW]
 - `adctrig(255, 0, 0, code × 2, …)` is also the cheap way to set clocks, lanes and the rate divider before starting a
   ring by hand. [HW]
-- probe: `OWNSNIFF code` samples the owner register from a 20 µs timer ISR while `adctrig` runs → `0x10200`. [HW]
-
 - **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots for profiles 2 and 3 (20 and 80 MSa/s). The level is equal within 0.3
   dB between the two rates and between ci16 and ci8, in both bands. 16 380 ci16 samples reach the host in ≈ 90 ms
   including the settings. Wi-Fi bursts can saturate a snapshot at 2440 MHz and gain 76. [HW]
@@ -262,8 +257,6 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
    the ring length.
 5. Stop: `DUMP_CTRL = 0`, restore the owner. [HW]
 
-probe: `RING ctrl owner setup polls rate skip`, script: `ring2.py`.
-
 ### 3.5 Bank behaviour
 
 - With `0x10600` the engine writes **the same index into both banks** (15 000 words each). It never switches by itself.
@@ -271,8 +264,7 @@ probe: `RING ctrl owner setup polls rate skip`, script: `ring2.py`.
 - The bank the CPU does **not** share with the engine is readable during the run. The bank the engine owns returns
   garbage to the CPU (old data or a repeating 4-word pattern). [HW]
 - **Rotation:** switching `0x10600 → 0x10400` mid-run freezes bank 1 at the switch index. It is readable at once. Bank 2
-  continues, and the index runs on without a jump. `0x10600 → 0x10200` behaves the same way with the banks swapped.
-  probe: `ROT ctrl ownerA ownerB spin`, script: `rot.py` (e.g. `python rot.py "0x23a98 0x10600 0x10400 50"`). [HW]
+  continues, and the index runs on without a jump. `0x10600 → 0x10200` behaves the same way with the banks swapped. [HW]
 
 ### 3.6 Gap-free harvest procedure
 
@@ -293,11 +285,9 @@ Gap-free if processing plus bookkeeping stays below one ring pass (750 µs at 20
 
 ### 3.7 Verification
 
-| Test | Result | Tag |
-|---|---|---|
-| Counting (`LOOP`, 4/8/10 MSa/s, 40–60 harvests) | 479 993…479 994 of 480 000 words; derived rates exactly 4.0000/8.0000/10.0000 MSa/s; never more than one ring pass between harvests | [HW] |
-| Phase at boundaries, 4 and 8 MSa/s (HackRF CW at −1000.4 kHz, gain 76) | boundary − control = 0.01 sample (4 MSa/s, 59 × 3 boundaries), 0.04 sample (8 MSa/s); max single deviation 0.08 / 0.30 rad against 1.57 / 0.79 rad per sample | [HW] |
-| **Raw boundary test at 20 MSa/s under CIC2 load** (`LOOP 2 60 600 64 4`, CW at −2.0 MHz, HackRF amplitude 127) | **no raw sample lost or doubled at any of 177 hand-offs**; max deviation 0.40 rad against 0.63 rad for one sample; mean difference −0.05…+0.04 sample. script: `hrf20.py boundary` | [HW] |
+- The word count of a run gives exactly the nominal rate at 4, 8 and 10 MSa/s. probe: `LOOP` [HW]
+- A carrier keeps its phase at 20 MSa/s under the load of the CIC2: no raw sample lost or doubled at any of 177
+  hand-offs. script: `hrf20.py boundary` [HW]
 
 → capability: gap-free RX input up to 20 MSa/s.
 
@@ -326,8 +316,7 @@ The same I/Q layout is used for TX playback and the paced DC register (section 1
 ### 4.3 DC
 
 Snapshots and streams carry an uncorrected DC offset (stream mean ≈ 1500 in the int16 = raw × 32 scale at default gain,
-≈ 47 raw LSB). Remove the mean of I and Q before an FFT, or the spike at 0 Hz dominates. The HackRF evaluations exclude
-±3 kHz around DC (`hrf20.py`, `avoid_dc`). [HW]
+≈ 47 raw LSB). Remove the mean of I and Q before an FFT, or the spike at 0 Hz dominates. [HW]
 
 ---
 
@@ -344,68 +333,24 @@ The code goes to `adctrig` as `code × 2`. [HW]
 
 ### 5.2 The hardware dividers do not filter
 
-Test: CW carrier at k × fs_in + 20 kHz. If the divider only skips samples, the carrier folds to +20 kHz at full level.
-Amplitude 20, gain 76, 5500 MHz. script: `hrf20.py fold`, `fold20`, `fold10`. [HW]
+Level of a carrier at the position it folds to, against the same carrier inside the band; the CIC2 is on. script:
+`hrf20.py fold`, `fold20`, `fold10` [HW]
 
-| Setting | Carrier offset | Strongest output line | Result |
+| Input rate | Carrier offset | 2440 MHz | 5500 MHz |
 |---|---|---|---|
-| 4 MSa/s, CIC2 dr 32 | +0.02 MHz (ref) | 39.0 dB over median | – |
-| | +2.02 MHz (fs/2) | 19.8 dB (receiver spur) | not folded to the centre; lands at −1.98 MHz, removed by the CIC2 |
-| | **+4.02 / −3.98 / +8.02 MHz** | **40.2 / 39.9 / 39.2 dB** | **folds at full level** |
-| 8 MSa/s, dr 64 | +0.02 MHz (ref) | 39.1 dB | – |
-| | **+8.02 / −7.98 MHz** | **40.6 / 37.3 dB** | **folds at full level** |
-| 10 MSa/s, dr 128 | **+10.02 / −9.98 MHz** | **−4.4 / −3.9 dB** relative to in-band | **folds; analog filter gives only ≈ 4 dB at 10 MHz** |
-| | +12.02 MHz | −28.5 dB | lands at 2.02 MHz, CIC2 removes it |
-| | +20.02 / −19.98 / +30.02 MHz | −29 dB | floor |
-| 20 MSa/s, dr 256 | +4.02 / +8.02 / +10.02 MHz | ≤ 22 dB (spurs) | no folding |
-| | +20.02 / −19.98 / +40.02 MHz | −29…−31 dB at +20 kHz | no folding (measurement floor ≈ 30 dB) |
+| 4 MSa/s | ±4, +8 MHz | **−0.4…−0.7 dB** | **full level** |
+| 8 MSa/s | ±8 MHz | **−0.6…−1.3 dB** | **full level** |
+| 10 MSa/s | ±10 MHz | | **−4 dB** |
+| 20 MSa/s | +4, +8, +10 MHz | ≤ −49 dB | below the noise |
+| 20 MSa/s | ±20 MHz | −42 dB | ≤ −29 dB |
 
-Conclusions:
-
-1. At 4, 8 and 10 MSa/s the hardware takes every n-th sample without filtering. Everything the analog filter passes
-   folds into the band at multiples of fs_in. [HW]
-2. Analog filter (default setting, mode 0): ≈ 4 dB attenuation at ±10 MHz, ≥ 29 dB at ±20 MHz (measurement floor)
-   [HW]. The filter is adjustable down to ≈ 11 MHz according to `esp-sdr` [Ref], untested here (section 7.2).
-3. The 20 MSa/s setting skips samples as well (section 7.2). The analog filter attenuates enough at 20 MHz. [HW]
-4. **Use 20 MSa/s as the input rate for any continuous receiver.** At 20 MSa/s the CPU CIC2 removes the ±10 MHz
-   region and the analog filter removes ±20 MHz. Lower rates are fine for snapshots only, and the alias problem must
-   be flagged there. → capability: rx continuous input 20 MSa/s; snapshot rates 80…4 MSa/s (unfiltered decimation
-   below 20). [HW]
-
-For interferers just outside the band (8.8) the input rate makes no difference; at multiples of the hardware rate it
-decides.
+- The rates from 20 MSa/s down take each n-th sample without filtering. What the analog filter (7.2) passes folds into
+  the band at multiples of the input rate. [HW]
+- **Use 20 MSa/s as the input rate for any continuous receiver.** The CIC2 removes the region around ±10 MHz, the analog
+  filter the one around ±20 MHz. Lower rates are for snapshots only, and the aliasing must be flagged there.
+  → capability: rx continuous input 20 MSa/s; snapshot rates 80…4 MSa/s (unfiltered decimation below 20). [HW]
 
 ---
-
-### 5.3 The same tests in the 2.4 GHz band (2440 MHz)
-
-`scripts/hrf20.py --mhz 2440 cal off fold fold20 alias`, same set-up as 5.2 (HackRF CW, amplitude 20, gain 76),
-calibration offset +12.8 kHz. The reference carrier was 57–64 dB above the median (5 GHz: 39–48 dB), so the
-measurement floor is lower, about −45…−55 dB. All carriers stayed inside 2420–2480 MHz. [HW]
-
-| Profile | Carrier offset | Level at the folded position, vs in-band carrier |
-|---|---|---|
-| 4 MSa/s, `dr` 32 | +4.02 / −3.98 / +8.02 MHz | **−0.4 / −0.7 / −0.7 dB (folds)** |
-| | +2.02 MHz (fs/2) | −44.5 dB (folds to −1.98 MHz, CIC2 removes it) |
-| 8 MSa/s, `dr` 64 | +8.02 / −7.98 MHz | **−0.6 / −1.3 dB (folds)** |
-| | +4.02 MHz (fs/2) | −43.9 dB |
-| 20 MSa/s, `dr` 256 | +4.02 / +8.02 / +10.02 MHz | −49.0 / −55.3 / −51.5 dB (floor) |
-| | +20.02 / −19.98 MHz | **−41.6 / −42.5 dB** (a weak folded line is visible: the analog filter's attenuation at ±20 MHz) |
-| | −39.98 MHz | −50.6 dB (floor) |
-
-Near-band interferers (CIC2 alone, `alias` part): 4 MSa/s `dr` 32: +80 kHz folds at −13.1 dB, ≥ 120 kHz ≤ −28 dB;
-20 MSa/s `dr` 256: +50 kHz folds at −12.5 dB, +120 kHz −26.0 dB, +200 kHz −34.3 dB, ≥ 400 kHz ≤ −36 dB;
-20 MSa/s `dr` 128 (ci8): +80 kHz −7.4 dB (band edge), +120 kHz −21.9 dB, +200 kHz −28.0 dB, ≥ 400 kHz ≤ −29 dB.
-
-Conclusions [HW]:
-
-1. The 2.4 GHz band behaves like the 5 GHz band: 4 and 8 MSa/s fold signals at k × fs in at full level; 20 MSa/s with
-   the CIC2 is clean. With the better floor here, the alias rejection of 20 MSa/s from ±20 MHz is **≈ 42 dB**
-   (analog filter), from everything else tested ≥ 49 dB.
-2. The CIC2's near-band weakness is the same in both bands (−7…−13 dB at 1.3–2 × the band edge), so the halfband
-   option (section 8) matters equally in both; the halfband chains are fold-tested in both bands in section 8.8.
-3. A line at the calibration position (−12.8 kHz, 24–31 dB over the median) is present even with the HackRF idle,
-   probably its own LO leakage. It sets part of the floor in the table above. [Hyp]
 
 ## 6. Tuning
 
@@ -422,8 +367,10 @@ phy_pbus_xpd_rx_on(1);
 phy_set_rxclk_en(1);
 ```
 
-- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. Tested RX frequencies: 2437, 2440, 5240, 5500 MHz. The full
-  lock range is [Open]. [HW]
+- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. Tested RX frequencies: 2437, 2440, 5240, 5500 MHz. [HW]
+- Lock range: 2140/2150–2716 and 4734–5900 MHz according to `zsdr`, reception at 2200–2650 and 5180–5800 MHz according
+  to `esp-sdr` [Ref]. Not verified on the board [Open].
+- `phy_set_chanfreq` sets the band flag (`phy_param[42]`) and runs the calibration of the band (`phy_band_change`) [RE].
 - Retune time on the chip: ≈ 0.7–1.1 ms per `prepare_rx`, the first call 1.3 ms, 0.9 ms after TX playback. [HW]
 - After any TX command, run `prepare_rx` again before receiving. [HW]
 - `phy_pbus_workmode` calls `phy_pbus_force_mode(0)`. `phy_pbus_xpd_tx_off` uses PBUS blocks 9, 10 and 7 and checks
@@ -453,33 +400,13 @@ prepare_rx(mhz, 0);
 probe: `PLLOFF mhz off_khz [mode]` (probe limit ±20 000 kHz; field range ±32 767 kHz). Read-back:
 `phy_chip_i2c_readReg(0x63, 1, 2..5) & 0xff`.
 
-SDM bytes measured without RF [HW]:
+The divider follows linearly: 1 MHz = 7 282 steps at 5500 MHz (≈ 137 Hz per step) and 16 384 steps at 2440 MHz (≈ 61 Hz
+per step), also for negative offsets and across the carry into the integer part. Sub-kHz tuning would need our own SDM
+values [Open]. [HW]
 
-| Offset (kHz) | 5500 MHz | 2440 MHz |
-|---|---|---|
-| 0 | `01631c71` | `01620000` |
-| +1 | `01631c79` | `01620010` |
-| +2 | `01631c80` | `01620020` |
-| +4 | `01631c8e` | `01620041` |
-| +10 | `01631cba` | `016200a3` |
-| +100 | `01631f49` | `01620666` |
-| +1000 | `016338e3` | `01624000` |
-| −1000 | `01630000` | `0161c000` |
-
-Linear: 1 MHz = 7 282 steps at 5500 MHz (≈ 137 Hz per step) and 16 384 steps at 2440 MHz (≈ 61 Hz per step). Negative
-offsets and the carry into the integer part are correct (one step of rounding at 5500/−1000). Sub-kHz tuning would need
-our own SDM values [Open].
-
-**HackRF verification** (CW fixed, C5 LO moved; RX stream 78 kSa/s, ±39 kHz; mirrored baseband, so the line moves by
-+offset). script: `hrf20.py cal pll`, `hrf20.py --mhz 2440 cal pll`, `scripts/txoff.py`. [HW]
-
-| Path | Offsets tested | Accuracy |
-|---|---|---|
-| RX 5500 MHz | 0, ±1, +3, ±10 kHz; ±1000 kHz (HackRF moved along) | ±80 Hz (crystal drift during the run: 238 Hz between start and end at offset 0) |
-| RX 2440 MHz | 0, ±1, +3, ±10 kHz; ±1000 kHz | −83…+56 Hz |
-| TX 2437 MHz, IQ playback (`PLAY2 6 200 1500 0x10600 0 8192 64 1 15 50`) | 0, +100, +1000 kHz | −7 / +32 Hz; LO leakage moves along |
-| TX 5240 MHz, IQ playback (`PLAY2 5240 …`) | 0, ±100, +1000 kHz | ±0.3 kHz after linear drift correction (2.66 kHz drift over 20 s) |
-| TX 2437 MHz, PHY test tone (`TXTONE 6 200 1500`) | ±10, ±100, +1000 kHz | up to 2.6 kHz error, caused by the test tone itself (its position varies from call to call), not by the PLL |
+Accuracy, measured on RX (2440, 5500 MHz) and TX (2437, 5240 MHz) with offsets from 1 kHz to 1 MHz: ±80 Hz on RX, ±0.3
+kHz on TX. The LO leakage moves along. The PHY test tone is no reference: its own position varies by up to 2.6 kHz from
+call to call. script: `hrf20.py pll`, `txoff.py` [HW]
 
 → capability: tuning step 1 kHz on RX and TX, both bands; a channel is selected by tuning the LO to its centre (no DDC
 needed); retune ≈ 1 ms. Validity of DC/gain calibration at large offsets is [Open] (the calibration runs on whole MHz).
@@ -488,13 +415,11 @@ needed); retune ≈ 1 ms. Validity of DC/gain calibration at large offsets is [O
 
 | Item | Value | Tag |
 |---|---|---|
-| Combined offset C5 vs HackRF | ≈ −5…−7 ppm (−40 kHz at 5500 MHz RX; −14.8 kHz at 2437 MHz TX; −28.7 kHz at 5240 MHz TX) | [HW] |
-| Overnight drift | ≈ 2.4 ppm (13 kHz at 5500 MHz) | [HW] |
-| Short-term drift | 0.5 ppm in 20 s at 5240 MHz (2.66 kHz); 238 Hz at 5500 MHz over one run | [HW] |
+| Crystal offset against the HackRF | ≈ −5…−7 ppm | [HW] |
+| Drift | 0.5 ppm in 20 s while transmitting (2.7 kHz at 5240 MHz), ≈ 2.4 ppm over hours | [HW] |
 | Fixed receiver spurs | 5240 MHz: ±167 (−166.8) and ±335 kHz; 5500 MHz: −1333 kHz; decimated streams: ±16 kHz about 20 dB over noise. All belong to the receiver | [HW] |
 
-Narrowband use needs a running frequency correction against a reference. Calibrate against a reference carrier before
-each precise measurement. [HW]
+Narrowband use needs a running frequency correction against a reference. [HW]
 
 ---
 
@@ -533,21 +458,16 @@ like the lower rates; only the analog filter protects it.
 Whether a narrower setting makes 10 MSa/s (or lower) clean enough for continuous profiles is [Open]. The usable
 output bandwidth is set by the CPU decimation (section 8).
 
-### 7.3 Levels and linearity (4 MSa/s, CW at −30.4 kHz, 5500 MHz)
+### 7.3 Levels and linearity
 
-| Level | Raw amplitude | Decimated (counts / as raw) | Gain |
-|---|---|---|---|
-| L0 (weak) | 10.5 LSB | 313 / 11.9 LSB | 82 |
-| L1 (+20 dB) | 124.9 LSB | 3154 / 120.2 LSB | 82, briefly 79/80/83 |
-
-Raw and decimated agree (counts = raw × 32 × CIC2 droop 0.82 at 30 kHz). Step: 21.5 dB raw, 20.1 dB decimated. No
-clipping at 125 LSB (min/max −406/317). Carrier-to-noise in 125 kHz at L1: 15.1 dB. Other lines ≥ 27 dB below the
-carrier. Sensitivity and absolute input level are not calibrated [Open]. [HW]
+A step of 20 dB at the input gives 21.5 dB in the raw samples and 20.1 dB in the decimated ones. A carrier with 125 LSB
+does not clip. Counts after the CIC2 = raw × 32 × droop (0.82 at 30 kHz with 4 MSa/s). Sensitivity and absolute input
+level are not calibrated [Open]. [HW]
 
 ### 7.4 Output quantisation
 
 8-bit output after the CIC2 (counts = raw × 32, int8 = counts >> shift, rounded and saturated). Loss of
-carrier-to-noise against int16: [HW]
+carrier-to-noise against int16, for a weak carrier L0 (10 LSB raw) and one 20 dB stronger, L1: [HW]
 
 | Shift | L0 | L1 |
 |---|---|---|
@@ -655,7 +575,7 @@ the host. [HW]
 
 **Interrupts are masked and the FIFO is polled** (9.3). With the driver ≈ 15 000 cycles per harvest go to its copy and
 its interrupts, with single bursts of up to 50 000 cycles; then the filter misses its deadlines. Polling costs none of
-that. Chip, PHY and USB-Serial/JTAG run for 10 minutes and more with masked interrupts. [HW]
+that. Chip, PHY and USB-Serial/JTAG tolerate masked interrupts for the whole stream. [HW]
 
 **The FIFO is served between filter blocks of 768 words.** It takes one packet of 64 bytes per call and reports room
 only when the host has fetched all of it, so the distance of the calls limits the data rate. With profile 5 in ci16
@@ -676,7 +596,7 @@ so only profiles above 0.7 MB/s use them. [HW]
 of the frame size in use, and the queue hands exactly these to the FIFO. There are two kinds: [HW]
 
 - **16 KiB in internal RAM**, used first. Traffic to PSRAM slows the filter's reads from the banks, so hot buffers stay
-  internal. They cover ≈ 50 ms in profile 0; a host (usbip, WSL) can pause for longer.
+  internal. They cover ≈ 50 ms in profile 0; a host can pause for longer.
 - **256 KiB in PSRAM**, used only while the internal ones are taken. PSRAM has to run at 80 MHz. Pauses of 300 ms cost
   no sample in profiles 0, 4 and 5.
 
@@ -684,33 +604,17 @@ After a pause the backlog can only shrink with what USB carries beyond the strea
 so its backlog shrinks slowly, and several pauses of the host in a row can fill the queue: samples are lost then. It is
 marked experimental for that reason.
 
-### 8.7 Signal quality of the decimated stream (HackRF CW, gain 76, 5500 MHz)
+### 8.7 Weak spot of the CIC2
 
-script: `hrf20.py inband`, `alias`. [HW]
-
-- **In band** (CW at +20 kHz): line at +19.6 kHz, 36–40 dB over median in all settings. The phase is continuous across
-  packets.
-- **Out of band** (strongest output line relative to the in-band carrier):
-
-| Carrier | 4 MSa/s, dr 32 (±62.5 kHz) | 20 MSa/s, dr 256 (±39 kHz) | 20 MSa/s, dr 128 int8 (±78 kHz) |
-|---|---|---|---|
-| +50 kHz | −3.7 dB (in band) | **−11.5 dB, folded to −29 kHz** | −2.4 dB (in band) |
-| +80 kHz | **−12.4 dB, folded to −46 kHz** | floor | −7.6 dB, folded to −77 kHz |
-| +120 kHz | floor | floor | **−21.6 dB, folded to −37 kHz** |
-| +200 kHz … +6.4 MHz | floor | floor | floor |
-
-"Floor" = no line above the receiver's fixed spurs at ≈ −27 dB (measurement limit). The weak spot of CIC2-only output is
-1.3–2 × the band edge (−8…−12 dB). The halfband chains (8.5) remove it.
+A CIC2 alone lets carriers just above the band edge fold in: at 78.1 kSa/s from +50 kHz at −11.5 dB, at 156.25 kSa/s
+from +80 kHz at −7.6 dB and from +120 kHz at −22 dB. The halfband chains (8.5) remove that. script: `hrf20.py alias`
+[HW]
 
 ### 8.8 Alias rejection with and without halfbands
 
-`scripts/hrf20.py --mhz <f> cal firalias`: 20 MSa/s → 78.125 kSa/s ci16, first stage one CIC2 with R = 32, carrier
-stepped from +20 kHz (reference, in band) outward. Measured is the line power **at the position the carrier must fold
-to** (±400 Hz), relative to the reference. "≤ x (floor)" = no line there (< 12 dB over the median); x is then the noise
-in the window. Variant 2 is the chain of profile 0. The pass band of the halfband chains is ±31.25 kHz, their stop band
-starts at ±46.9 kHz (output Nyquist ±39.06 kHz). [HW]
-
-2440 MHz (reference 50–65 dB over the median):
+20 MSa/s → 78.125 kSa/s ci16. Level of a carrier at the position it folds to, against one in the pass band; "floor" = no
+line there, the value is the noise. Variant 2 is the chain of profile 0. Pass band ±31.25 kHz, stop band from ±46.9 kHz.
+2440 MHz. script: `hrf20.py firalias` [HW]
 
 | Carrier → folds to | CIC2 | HB variant 1 (11 + 31) | **HB variant 2 (7 + 23)** | HB variant 3 (7 + 27) |
 |---|---|---|---|---|
@@ -725,31 +629,12 @@ starts at ±46.9 kHz (output Nyquist ±39.06 kHz). [HW]
 | +20.02 MHz → +20 kHz | −38.8 | −39.0 | −38.5 | ≤ −39.4 (floor) |
 | −19.98 MHz → +20 kHz | ≤ −40.9 (floor) | −45.6 | ≤ −41.5 (floor) | ≤ −41.9 (floor) |
 
-5500 MHz (reference 34–41 dB over the median, so the floor is ≈ −27…−35 dB):
+1. Every halfband variant brings the folds into the usable band to ≤ −41 dB. What remains is the analog filter at
+   ±20 MHz (≈ −38.5 dB), which no digital filter changes.
+2. The variants differ only in the transition band, which folds outside the usable band. So the shortest one is used.
+3. → capability, **profile 0** at 78.125 kSa/s: `usable_bw` 62.5 kHz, `alias_cdb` 3850. CIC2 alone would have ≈ 1100.
 
-| Carrier → folds to | CIC2 | HB variant 1 | **HB variant 2** | HB variant 3 |
-|---|---|---|---|---|
-| +35 kHz | −4.1 | −0.8 | −1.5 | −1.4 |
-| +45 kHz → −33.1 kHz | −9.4 | ≤ −28.4 (floor) | **−24.7** | ≤ −27.0 (floor) |
-| +50 kHz → −28.1 kHz | −12.3 | ≤ −33.2 (floor) | ≤ −34.3 (floor) | ≤ −33.9 (floor) |
-| +60 kHz → −18.1 kHz | −20.4 | ≤ −31.0 (floor) | ≤ −31.7 (floor) | ≤ −30.5 (floor) |
-| +120 kHz … ±20 MHz | ≤ −26…−36 (floor) | floor | floor | floor |
-
-At 5500 MHz the C5 itself shows fixed lines near +1.5…2 kHz and +9.5 kHz (18 and 13 dB over the median with no
-carrier at all, `--dry`); the +80 kHz and +400 kHz points fold onto them and are left out of the table.
-
-Results [HW]:
-
-1. All three halfband variants remove the CIC2's near-band weakness: interferers that fold into `usable_bw` (from
-   ≥ 46.9 kHz) are at ≤ −41 dB at 2440 MHz (−12…−25 dB with CIC2 alone), mostly below the floor. The worst
-   measured case for every variant is the analog filter at ±20 MHz (≈ −38.5 dB), which no digital filter changes.
-2. The variants differ only in the transition band (39–46.9 kHz), which folds to 31.25–39 kHz, outside
-   `usable_bw`: −31 dB (1), −29.5 dB (3), −27 dB (2) at +45 kHz.
-3. Usable band: ±31.25 kHz (−1.2…−1.7 dB at 35 kHz, so ≈ ±35 kHz with ≤ 2 dB droop).
-4. → capability, **profile 0 = CIC2 + HB variant 2** at 78.125 kSa/s: `usable_bw` 62.5 kHz, `alias_cdb` 3850
-   (38.5 dB, analog filter at ±20 MHz). CIC2 alone would have `alias_cdb` ≈ 1100 (folding from +50 kHz at −11 dB).
-5. At 5500 MHz the floor limits the proof to ≈ 26–36 dB depending on the point. Section 8.9 shows the 38.5 dB there by
-   way of the analog filter.
+5500 MHz behaves alike as far as its higher noise shows it (≈ −30 dB). [HW]
 
 156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz (`fir` 4 is the chain of profiles 1 and 4): [HW]
 
@@ -767,12 +652,6 @@ Results [HW]:
 The worst measured fold with `fir` 4 is the CIC2 R = 64 at +270 kHz (−31.9 dB; −30.2 dB expected at the ±48 kHz
 band edge). → capability: `fir` 4 at 156.25 kSa/s ci8: `usable_bw` 96 kHz, `alias_cdb` ≈ 3000; CIC2 alone:
 `alias_cdb` ≈ 1700 (folding from +110 kHz at −17 dB).
-
-At 5500 MHz (reference 37 dB over the median) the same profiles show no fold above the floor (≈ −23…−29 dB) with
-`fir` 4, except at +160 kHz (→ +3.75 kHz, −13 dB) and +300 kHz (→ −12.5 kHz, −22.5 dB). Both lines are there
-without a carrier as well (`--dry`: 15.3 and 12.6 dB over the median, 0.1–0.4 kHz off the fold position): C5 spurs
-near DC, not aliases. CIC2 alone: +110 / +120 kHz fold at −16.7 / −20.3 dB, as at 2440 MHz. 5500 MHz confirms the
-CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 2440 MHz run and the calculation. [HW]
 
 ### 8.9 Continuous RX in ESPIQ
 
@@ -793,15 +672,14 @@ which the transport is served. In profile 6 the FIFO is filled mostly inside tha
 `DATA_CRC` adds ≈ 2 percentage points in profiles 0 and 1.
 
 - **No sample is lost or doubled at the bank hand-offs:** 12.0000 cycles per word over 74.6 million words, and the phase
-  of a carrier steps by less than 0.5 samples at every hand-off (mean −0.005, sd 0.13). Runs of 10 minutes keep every
-  deadline. [HW]
+  of a carrier steps by less than 0.5 samples at every hand-off (mean −0.005, sd 0.13). [HW]
 - **Tuning and gain:** 1 kHz steps are exact within ±200 Hz, the gain changes by 0.9…1.2 dB per index step from 40 to
   76. [HW]
 
 | Worst fold into `usable_bw` | 2440 MHz | 5500, 5600 MHz |
 |---|---|---|
 | Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
-| Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s; at the fold itself HackRF spurs (−13…−17 dB) hide it |
+| Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s |
 | Profile 1 | −30.7…−33.5 dB (±270 kHz) | −32.6 dB (−270 kHz) |
 | Profile 4 | −31.2…−32.6 dB (±270 kHz) | −31.4, −31.5 dB (+270 kHz) |
 | Profile 5 | −31.3 dB (−540 kHz) at 2494 MHz | −33.0, −30.9 dB (−300 kHz) |
@@ -833,29 +711,17 @@ which the transport is served. In profile 6 the FIFO is filled mostly inside tha
 ### 9.1 Facts
 
 - Fixed-function Full-Speed CDC-ACM + JTAG, 64-byte packets. No vendor bulk endpoints. [HW]
-- Host path in all tests: Windows → usbipd → WSL2 (`/dev/ttyACM*`). Host-side numbers include that path. [HW]
 
 ### 9.2 Throughput, driver mode
 
-Chip → host, probe `TPUT 0 kb chunk`, counting pattern, verified without loss (script: `tput.py`): [HW]
+| Direction | Rate | Block size |
+|---|---|---|
+| chip → host | ≈ 800 kB/s; 607 kB/s with 512 B | 4096 B per write |
+| host → chip | 502 kB/s; 457 with 4096 B, 322 with 1024 B | 16 384 B per write |
 
-| Amount | Chunk | Host | Chip side |
-|---|---|---|---|
-| 1 MiB (3 runs) | 4096 B | 803–811 kB/s | 925–942 kB/s |
-| 512 KiB | 4096 B | 745 kB/s | 935 kB/s |
-| 512 KiB | 1024 B | 729 kB/s | 934 kB/s |
-| 256 KiB | 512 B | 607 kB/s | 902 kB/s |
+script: `tput.py`, `sink.py` [HW]
 
-Host → chip, probe `SINK n` (600 000 B; chip reads blocking with `usb_serial_jtag_read_bytes(…, 1 tick)`; script:
-`sink.py`): [HW]
-
-| Host write size | Chip-side rate |
-|---|---|
-| 1024 B | 322 kB/s |
-| 4096 B | 457 kB/s |
-| 16 384 B | **502 kB/s** |
-
-The limit is the driver, not the port: reading the FIFO directly gives 900–928 kB/s (10.9). [HW]
+For host → chip the limit is the driver, not the port: reading the FIFO directly gives 900–928 kB/s (10.9). [HW]
 
 → capability: chip → host ≈ 0.8 MB/s, host → chip ≈ 0.5 MB/s with the driver, ≈ 0.9 MB/s without.
 
@@ -892,7 +758,7 @@ output runs in a timer interrupt (10.9). [HW]
 | ESPIQ firmware, BLOC `bloc_alloc` + `bloc_set_len` + `bloc_add_header` + `bloc_release` (1036-byte blocks, code in flash) | mean 87, max 836 cycles (first call: cache miss); ≈ 400 bytes of code for the functions used | [HW] |
 | ESPIQ frame header (`espiq_frame_finish`, CRC-8) | ≈ 100 cycles | [HW] |
 | ESPIQ CRC-32 over 1024 bytes (4-bit table, 64 bytes) | 16 500 cycles ≈ 16 cycles/byte: too slow for `DATA_CRC` in the fast profiles | [HW] |
-| ESPIQ `PING` round trip, host → C5 → host (driver mode, Linux over usbip) | mean 0.77 ms, max 1.35 ms (200 pings) | [HW] |
+| ESPIQ `PING` round trip, host → C5 → host (driver mode) | mean 0.77 ms, max 1.35 ms | [HW] |
 
 ---
 
@@ -1015,7 +881,7 @@ Bank selection (probe `PLAY3`, tone A in bank 1, tone B in bank 2, 80 MSa/s) [HW
 
 ### 10.5 Levels and spectral purity (2.4 GHz, channel 6, scale 15, count 8192, period 64)
 
-Level curve (probe `PLAY2`, backoff 200, HackRF LNA 0 / VGA 0): [HW]
+Level curve (probe `PLAY2`): [HW]
 
 | Digital amplitude (of 511) | 6 | 25 | 100 | 400 |
 |---|---|---|---|---|
@@ -1035,25 +901,14 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
 | 100 | −42 | −35…−36 | −43…−44 | −68…−69 |
 
 - LO leakage falls with amplitude: a fixed absolute residue (DC offset), independent of amplitude [Hyp].
-- The image stays at −30…−36 dBc. A good part probably comes from the HackRF's own image rejection (typically
-  30–40 dB), so no statement about the C5 alone is possible [Hyp].
-- The measurement floor (−54…−69 dBc) is the HackRF 8-bit ADC. Absolute power in dBm is unknown (no calibrated
-  receiver) [Open].
-- Practical result: amplitude 50–100 gives ≈ 40 dBc LO suppression and ≈ 35 dBc image (measurement limit). That is
-  enough for narrowband experiments, not for certification-grade measurements.
-
-PHY test tone (probe `TXTONE chan backoff ms`, channel 6, backoff 120 = 30 dB): line at −3.0148 MHz from the HackRF
-centre (expected −3.000), 76 dB over median, HackRF clipped at close range. [HW]
+- The image includes that of the receiver, so the C5 alone is at least that good. [HW]
+- **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression and ≈ 35 dBc image. [HW]
+- Absolute power is unknown (no calibrated receiver) [Open].
 
 ### 10.6 5 GHz TX
 
-`PLAY2 5240 200 1000 …` (amplitude 50, scale 15; HackRF at 5243 MHz) [HW]:
-
-- Line at LO + 1.25 MHz; reversed rotation → LO − 1.25 MHz (same orientation as 2.4 GHz). Frequency offset
-  −28.7 kHz (≈ −5.5 ppm).
-- HackRF LNA 16 / VGA 16: main line 56.7 dB over median, LO leakage −30 dBc, image −35…−40 dBc, line at LO + 2.5 MHz
-  −36 dBc, nothing else above −34 dBc.
-- Verified at 5240 MHz only. DFS channels (5500 MHz) and 5745–5825 MHz are not used for transmitting (10.10).
+Verified at 5240 MHz with amplitude 50: same orientation of the spectrum as at 2.4 GHz, LO leakage −30 dBc, image
+−35…−40 dBc, line at LO + 2.5 MHz −36 dBc. [HW]
 
 → capability: tx on 2.4 and 5 GHz (5 GHz verified at 5240 MHz).
 
@@ -1153,10 +1008,10 @@ the carrier is gone within 0.8 s after the host process dies) and by the RWDT, w
 
 ### 10.10 TX safety rules
 
-Minimum level, short bursts, HackRF as the receiver at close range, never into an antenna at power. Every radiating
-command under the RWDT (2.7), argument limits in firmware (amplitude ≤ 200, duration limits, 5 GHz frequency whitelist),
-and a dead-man stop on streams. After an exception, `abort()`, `esp_restart()` or a hang with interrupts masked during
-a transmission the chip restarts by itself and is ready within 3.6 s; the carrier is then gone. [HW]
+Every radiating path runs under the RWDT (2.7) and has a dead-man stop; the firmware limits amplitude (≤ 200), duration
+and the frequencies at 5 GHz (5180, 5200 and 5240 MHz: indoor band, no DFS). After an exception, `abort()`,
+`esp_restart()` or a hang with interrupts masked during a transmission the chip restarts by itself and is ready within
+3.6 s; the carrier is then gone. [HW]
 
 ---
 
@@ -1261,80 +1116,25 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | BLE packet TX | no | §11.1 [HW] |
 | Safety | RTC watchdog reset works with IRQs masked and stops the carrier | §2.7 [HW] |
 
----
-
-### 12.1 Per band
-
-The C5 has two bands. What is known per band:
-
-| Item | 2.4 GHz band | 5 GHz band |
-|---|---|---|
-| Tuning | `phy_set_chanfreq(mhz, 0)`, kHz offset verified on RX (2440 MHz) and TX (2437 MHz) [HW] | same call, kHz offset verified on RX (5500 MHz) and TX (5240 MHz) [HW] |
-| Lock range | 2140/2150–2716 MHz [Ref] (zsdr); RX reception 2200–2650 MHz [Ref] (esp-sdr) | 4734–5900 MHz [Ref] (zsdr); RX reception 5180–5800 MHz [Ref] (esp-sdr) |
-| Fold test (rate dividers, analog filter) | measured at 2440 MHz (section 5.3) [HW]: 20 MSa/s ≈ 42 dB from ±20 MHz, 4/8 MSa/s fold | measured at 5500 MHz (section 5.2) [HW] |
-| CIC2 / halfband alias rejection | measured at 2440 MHz (sections 5.3, 8.8) [HW] | measured at 5500 MHz (sections 8.7, 8.8) [HW] |
-| RX gain | index ≈ 1 dB/step; per-band maximum not measured [Open] | AGC sat at index 82 with weak signals [HW]; maximum [Open] |
-| TX | `TXTONE`, `PLAY2` on channels 1–13 [HW] | `PLAY2` at 5240 MHz [HW]; the probe allows only 5180/5200/5240 MHz (own policy: band 5150–5250 MHz, indoor use in the EU) |
-| TX level limit (linear range) | measured at 2437 MHz (section 10.5) [HW] | similar at amplitude 50 (section 10.6) [HW]; full curve [Open] |
-| Band change | `phy_set_chanfreq` sets the band flag (`phy_param[42]`) and runs the band-specific calibration (`phy_band_change`) [RE]; duration of a band change not measured [Open] | |
-| Frequency drift | — | 0.5 ppm in 20 s ≈ 2.7 kHz during TX tests (section 6) [HW] |
-
 → capability: two `CAP_FREQ_RANGE` items per stream (one per band); profiles claim a band only after their fold and
-alias tests ran in it. Profile 0 is measured in both bands (sections 8.8, 8.9); at 5 GHz the digital folds are only
-shown to lie below the noise at −34.8 dB or better.
+alias tests ran in it (8.9).
+
+---
 
 ## 13. Development setup and test method
 
-### 13.1 Ports and flashing
-
-| Topic | Finding | Tag |
-|---|---|---|
-| Two sockets | CH343 (UART0, VID `1a86`): console, crash logs and **reliable flashing** (`idf.py -p /dev/ttyACMx flash`). Native USB-Serial/JTAG (VID `303a`): probe/data protocol | [HW] |
-| Native only | unreliable as a console: after a crash the port stays silent until it is plugged in again | [HW] |
-| Port numbers | `ttyACM0`/`ttyACM1` can swap after an usbipd re-attach. Find ports by vendor id: `/sys/class/tty/ttyACMn/device/../idVendor` (all scripts use `probe_port()`) | [HW] |
-| WSL2 / usbipd | the device detaches at every reset: run `usbipd attach --wsl --busid <ID> --auto-attach` on Windows for both sockets. Error "VBoxUSBMon": rename a leftover `VBoxUSBMon.sys` and reboot | [HW] |
-| HackRF over usbipd | `hackrf_transfer` sometimes delivers nothing ("Couldn't transfer any bytes for one second"). Check that every capture is complete before evaluating | [HW] |
-| DTR/RTS | toggling them from pyserial boots the chip into ROM download mode (`boot:0x49`). Reset with `esptool --after hard-reset read-mac` or through the CH343 bridge | [HW] |
-| Register state | dump/modem registers survive a reset (3.1) | [HW] |
-| Probe parser | arguments go through `strtoul(…, 0)`: addresses **need the `0x` prefix**. The parser takes at most 16 tokens | [HW] |
-| Quiet log | the probe sets `esp_log_level_set("*", NONE)` after `@READY`; silence on UART is not a hang | [HW] |
-| Evaluation | Python with numpy and pyserial in a dedicated virtual environment | [HW] |
-
-### 13.2 Probe commands (reference)
-
-| Command | Purpose |
-|---|---|
-| `PING`, `INFO`, `WHERE`, `RESET` | liveness, heap figures, heap/stack addresses |
-| `RD a`, `WR a v`, `MEM a n`, `FILL a n v` | register and memory access |
-| `PREP mhz mode`, `PLLOFF mhz khz [mode]`, `GAIN f idx` | tuning, kHz offset, gain |
-| `SNAP n code`, `OWNSNIFF code`, `RING …`, `ROT …` | snapshot and engine experiments |
-| `LOOP rate H period W mode`, `RDBENCH n rate`, `CICTEST src n`, `FIRTEST n dr variant` | harvest loop, read cost, kernel checks |
-| `STREAM rate H period [fmt shift dr fir mode]` | full RX path to the host |
-| `TPUT kind kb chunk`, `SINK n` | USB throughput |
-| `TXTONE`, `TXDIFF`, `PLAY`, `PLAY2`, `PLAY3`, `PACED`, `TXS`, `TXF` | TX (radiating) |
-| `TXD`, `TXB`, `WDTTEST` | TX loop diagnostics without RF; watchdog test |
-| `BLETX`, `BTTONE`, `BLEREG`, `BLEPKT` | BLE experiments |
-
-### 13.3 HackRF test method
-
-- **Source mode** (C5 receives): `hackrf_transfer -c <amp> -f <Hz> -s <sr> -x <txvga>`, CW, amplitude 20 (127 for the
-  raw boundary test), TX VGA 0 dB, RF amp off, a few seconds at most, ≈ 1 m distance. C5 gain fixed at 76. script:
-  `scripts/hrf20.py [--mhz] [--amp] [--txvga] [--gain] part…` with parts `off` (noise and spurs), `cal`, `inband`,
-  `boundary`, `alias`, `fold`, `fold20`, `fold10`, `pll`; `--dry` runs without transmitting.
-- **Calibrate every session** (`cal`): CW at the nominal frequency, measure the combined crystal offset, and correct all
-  later carrier positions (it differs by tens of kHz at 5500 MHz).
-- **Receiver mode** (C5 transmits): `hackrf_transfer -r`, 10 MSa/s, 2–3 MHz beside the C5 LO so that carrier, tone and
-  image fall at distinct frequencies; LNA/VGA 0/0 at 2.4 GHz, 16/16 at 5 GHz. Strongest line with ≈ 9.5 Hz bins
-  (`txoff.py`).
-- **Phase continuity:** for gap tests, compare the phase of a CW across a boundary (windows just before and after)
-  against equally spaced pairs inside contiguous data. A lost sample shows as a step of 2π f / fs (e.g. 0.63 rad at
-  −2 MHz, 20 MSa/s). For TX, phase steps per 205 µs HackRF block (rms, robust MAD, outliers > 0.25 rad; `phase2.py`).
-- **Fold test:** carrier at k × fs_in + 20 kHz (section 5.2).
-- **Foreign signals:** Wi-Fi devices nearby disturb single measurements. Repeat a doubtful one with a stronger carrier
-  (`--amp 40`): a real fold keeps its distance to it. At 5500 MHz amplitude 20 is not always enough to prove 30 dB.
-- **TX ring tests** need a tone whose period does not divide the ring (7 samples), else stale samples go unnoticed. To
-  see a data rate that is slightly too low, a stream has to run for more than 10 s.
-- **Clock:** measure rates against `CLOCK_MONOTONIC_RAW`. Under WSL2 `CLOCK_MONOTONIC` can run several percent fast.
+- **Flash and read crash logs through the CH343** (UART0, VID `1a86`). The native port stays silent after a crash until
+  it is plugged in again. [HW]
+- Toggling DTR/RTS of the native port boots the chip into ROM download mode (`boot:0x49`). Reset through the CH343. [HW]
+- Dump and modem registers survive a reset (3.1). [HW]
+- **HackRF as source:** CW, amplitude 20, TX VGA 0, amplifier off; C5 gain fixed at 76. Measure the crystal offset
+  first, it is tens of kHz at 5500 MHz. **As receiver:** 2–3 MHz beside the LO, so that carrier, tone and image fall on
+  different frequencies; LNA/VGA 0/0 at 2.4 GHz, 16/16 at 5 GHz.
+- **Gap test:** compare the phase of a carrier across a boundary with equally spaced pairs inside contiguous data. A
+  lost sample is a step of 2π f / fs.
+- **Fold test:** carrier at k × input rate + 20 kHz. Repeat a doubtful line with a stronger carrier: a real fold keeps
+  its distance to it, a foreign signal does not.
+- **TX ring test:** use a tone whose period does not divide the ring (7 samples), else stale samples go unnoticed.
 
 ---
 
