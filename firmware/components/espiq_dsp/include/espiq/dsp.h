@@ -2,7 +2,8 @@
  *
  * espiq_dsp: receive filters and format conversion (PLAN.md 6.4). Host-buildable, no heap, no globals.
  *
- *   raw words -> CIC2 R = 32 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2) -> ci16 / ci8
+ *   raw words -> pairs added -> CIC2 R = 12 or 16 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2)
+ *   -> ci16 / ci8
  *
  * Raw word (all chips with the common dump layout): I in bits 9..0, Q in bits 19..10, both 10-bit two's complement;
  * the bits above are ignored.
@@ -21,39 +22,47 @@
 extern "C" {
 #endif
 
-/* ---------- CIC2, R = 32 ---------- */
+/* ---------- first decimator ---------- */
 
 typedef struct {
-    uint32_t i0, i1, p0, p1;       /* integrators: I alone, I + 1024 * Q packed */
-    uint32_t ci0, ci1, cp0, cp1;   /* combs */
-    uint32_t phase;                /* words since the last output, 0..31 */
+    uint32_t i0, i1, q0, q1;       /* integrators */
+    uint32_t ci0, ci1, cq0, cq1;   /* combs */
+    uint32_t r;                    /* pairs per output: 12 or 16 */
+    uint32_t phase;                /* pairs since the last output */
+    uint32_t first;                /* raw word waiting for the second of its pair, if half */
+    bool half;
 } espiq_cic2_t;
 
-/* State as after an endless input of zero samples. */
-void espiq_cic2_init(espiq_cic2_t *s);
+/* State as after an endless input of zero samples. r: 12 or 16. */
+void espiq_cic2_init(espiq_cic2_t *s, uint32_t r);
 
-/* Filters n words (any n; state carries over) and writes interleaved I, Q with gain 1024 to out, which needs room for
- * (n + 31) / 32 pairs. Returns the number of pairs. Bit-exact with a plain second-order CIC. */
+/* Adds the words in pairs and filters the sums with a second-order CIC, R = r. Any n; state carries over. Writes
+ * interleaved I, Q with gain 2 r^2 to out, which needs room for n / (2 r) + 1 outputs. Returns their number. Bit-exact
+ * with the plain filter. */
 uint32_t espiq_cic2_run(espiq_cic2_t *s, const uint32_t *words, uint32_t n, int32_t *out);
 
-/* The same for packed words, exactly the same result: I + 512 in bits 0..9, Q + 512 in bits 16..25, the rest 0. Raw and
- * packed blocks may follow each other in any order. */
-uint32_t espiq_cic2_run_packed(espiq_cic2_t *s, const uint32_t *words, uint32_t n, int32_t *out);
+/* The same for n pairs the hardware has added, exactly the same result: I sum in bits 0..10, Q sum in bits 16..26, both
+ * 11-bit two's complement, the rest 0. Raw words and pairs may follow each other in any order, but only after an even
+ * number of raw words. */
+uint32_t espiq_cic2_run_pairs(espiq_cic2_t *s, const uint32_t *pairs, uint32_t n, int32_t *out);
 
 /* ---------- receive chain ---------- */
 
 /* Most raw words per espiq_rx_push(). Short enough to serve the transport between two blocks. */
 #define ESPIQ_RX_BLOCK 2048u
-#define ESPIQ_RX_BLOCK_PAIRS (ESPIQ_RX_BLOCK / 32u)
+#define ESPIQ_RX_BLOCK_OUT (ESPIQ_RX_BLOCK / 24u + 1u)      /* most samples out of the first decimator */
 
 #define ESPIQ_HB_WIDE_TAPS 7u      /* first of two halfbands: wide transition band, 47 dB stop band */
 #define ESPIQ_HB_SHARP_TAPS 23u    /* last halfband: sets the output pass band, 45 dB stop band */
 
 typedef struct {
-    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3 */
+    uint8_t r1;            /* first decimator: 16 or 12 pairs, i.e. 32 or 24 raw words */
+    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3; only 0 with r1 = 12 */
     uint8_t halfbands;     /* 0 none, 1 sharp, 2 wide then sharp */
     bool mirrored;         /* the hardware delivers RF above the LO at negative frequency: negate Q */
     uint8_t format;        /* enum espiq_format */
+    void (*idle)(void);    /* called about every 384 raw words and between the stages, may be NULL: a transport whose
+                              FIFO is small has to be served more often than once per block */
 } espiq_rx_chain_cfg_t;
 
 typedef struct {
@@ -62,9 +71,9 @@ typedef struct {
     struct { uint32_t i0, i1, q0, q1, ci0, ci1, cq0, cq1, phase; } cic_low;   /* wraps modulo 2^32 on purpose */
     uint32_t wide_start, sharp_start;   /* 0 or 1: first new input at which the halfband produces an output */
     /* Halfband input, interleaved I, Q: taps - 1 pairs of history, then the new block. */
-    int32_t wide[2 * (ESPIQ_HB_WIDE_TAPS - 1 + ESPIQ_RX_BLOCK_PAIRS)];
-    int32_t sharp[2 * (ESPIQ_HB_SHARP_TAPS - 1 + ESPIQ_RX_BLOCK_PAIRS)];
-    int32_t out[2 * ESPIQ_RX_BLOCK_PAIRS];   /* result of the last espiq_rx_push(), interleaved I, Q at raw * 32 */
+    int32_t wide[2 * (ESPIQ_HB_WIDE_TAPS - 1 + ESPIQ_RX_BLOCK_OUT)];
+    int32_t sharp[2 * (ESPIQ_HB_SHARP_TAPS - 1 + ESPIQ_RX_BLOCK_OUT)];
+    int32_t out[2 * ESPIQ_RX_BLOCK_OUT];   /* result of the last espiq_rx_push(), interleaved I, Q at raw * 32 */
 } espiq_rx_chain_t;
 
 /* Clears the filters. Returns false if cfg is not valid. */
@@ -73,11 +82,12 @@ bool espiq_rx_chain_init(espiq_rx_chain_t *c, const espiq_rx_chain_cfg_t *cfg);
 /* Raw words per output sample. */
 static inline uint32_t espiq_rx_decimation(const espiq_rx_chain_cfg_t *cfg)
 {
-    return 32u << (cfg->r2_log2 + cfg->halfbands);
+    return 2u * cfg->r1 << (cfg->r2_log2 + cfg->halfbands);
 }
 
-/* Filters n <= ESPIQ_RX_BLOCK words. The samples are in c->out until the next call; returns their number. */
-uint32_t espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool packed);
+/* Filters n <= ESPIQ_RX_BLOCK raw words. pairs: words holds n / 2 pairs instead, see espiq_cic2_run_pairs(). The
+ * samples are in c->out until the next call; returns their number. */
+uint32_t espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool pairs);
 
 /* Converts n samples of c->out, beginning with sample first, to the wire format at dst: orientation fix, round,
  * saturate. Separate from espiq_rx_push() so the caller can split a block at a frame boundary.

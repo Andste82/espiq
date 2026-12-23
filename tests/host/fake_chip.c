@@ -16,11 +16,11 @@ static const espiq_band_t bands[] = {
 static const espiq_profile_t profiles[] = {
     {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .alias_cdb = 3850, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = 3, .default_format = ESPIQ_FMT_CI16, .frame_default = 128, .frame_multiple = 1, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 904, .r2_log2 = 1, .halfbands = 2,
+     .native_num = 20000000, .native_den = 1, .load_permille = 904, .r1 = 16, .r2_log2 = 1, .halfbands = 2,
      .bands = 3, .name = "78k ci16"},
     {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .alias_cdb = 3000, .flags = ESPIQ_PF_CONTINUOUS,
      .formats = 2, .default_format = ESPIQ_FMT_CI8, .frame_default = 256, .frame_multiple = 2, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 920, .r2_log2 = 1, .halfbands = 1,
+     .native_num = 20000000, .native_den = 1, .load_permille = 920, .r1 = 16, .r2_log2 = 1, .halfbands = 1,
      .bands = 1, .name = "156k ci8 band 0 only"},
     {.id = 7, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = 3850, .flags = ESPIQ_PF_SNAPSHOT,
      .formats = 1, .default_format = 0, .frame_default = 256, .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1,

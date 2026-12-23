@@ -8,7 +8,7 @@
 #include "test.h"
 
 #define N_WORDS 60000u
-#define MAX_OUT (N_WORDS / 32 + 8)
+#define MAX_OUT (N_WORDS / 24 + 8)
 #define PI 3.14159265358979323846
 
 static uint32_t words[N_WORDS];
@@ -59,14 +59,23 @@ static const int64_t wide_taps[7] = {-694, 0, 4755, 8192, 4755, 0, -694};
 static const int64_t sharp_taps[23] = {-118, 0, 223, 0, -431, 0, 796, 0, -1580, 0, 5161, 8192,
                                        5161, 0, -1580, 0, 796, 0, -431, 0, 223, 0, -118};
 
+/* Neighbours added; the first decimator. */
+static uint32_t pair_model(int64_t *x, uint32_t n)
+{
+    static const int64_t ones[2] = {1, 1};
+    return fir_model(x, n, ones, 2, 2, 1, 0);
+}
+
 static uint32_t chain_model(const espiq_rx_chain_cfg_t *cfg)
 {
     uint32_t n = 0;
     for (int c = 0; c < 2; c++) {
         int64_t *x = model[c];
         for (uint32_t k = 0; k < N_WORDS; k++) x[k] = field(words[k], c ? 10 : 0);
-        /* both CIC2 stages as one filter, scaled from raw * R^2 to raw * 32 */
-        n = cic2_model(x, N_WORDS, 32u << cfg->r2_log2, 5 + 2 * cfg->r2_log2);
+        /* both CIC2 stages as one filter, scaled from raw * 2 R^2 to raw * 32 */
+        n = pair_model(x, N_WORDS);
+        n = cic2_model(x, n, (uint32_t)cfg->r1 << cfg->r2_log2, cfg->r1 == 16 ? 4 + 2 * cfg->r2_log2 : 0);
+        if (cfg->r1 == 12) for (uint32_t k = 0; k < n; k++) x[k] = (x[k] * 7282 + 32768) >> 16;
         if (cfg->halfbands == 2) n = fir_model(x, n, wide_taps, 7, 2, 0, 14);
         if (cfg->halfbands >= 1) n = fir_model(x, n, sharp_taps, 23, 2, 0, 14);
     }
@@ -75,12 +84,15 @@ static uint32_t chain_model(const espiq_rx_chain_cfg_t *cfg)
 
 /* ---------- helpers ---------- */
 
-static void to_packed(uint32_t *w, uint32_t n)
+/* As the BitScrambler of the C5 does it (chips/esp32c5/pack.bsasm). */
+static void to_pairs(uint32_t *w, uint32_t n)
 {
-    for (uint32_t k = 0; k < n; k++) w[k] = (uint32_t)(field(w[k], 0) + 512) | (uint32_t)(field(w[k], 10) + 512) << 16;
+    for (uint32_t k = 0; k < n / 2; k++)
+        w[k] = ((uint32_t)(field(w[2 * k], 0) + field(w[2 * k + 1], 0)) & 0x7ffu) |
+               ((uint32_t)(field(w[2 * k], 10) + field(w[2 * k + 1], 10)) & 0x7ffu) << 16;
 }
 
-/* Runs all words through the chain; step = 0: random block sizes 0..ESPIQ_RX_BLOCK. mode: 0 raw, 1 packed, 2 mixed */
+/* Runs all words through the chain; step = 0: random block sizes 0..ESPIQ_RX_BLOCK. mode: 0 raw, 1 pairs, 2 mixed */
 static uint32_t run_chain(const espiq_rx_chain_cfg_t *cfg, uint32_t step, int mode)
 {
     CHECK(espiq_rx_chain_init(&chain, cfg));
@@ -91,9 +103,9 @@ static uint32_t run_chain(const espiq_rx_chain_cfg_t *cfg, uint32_t step, int mo
         /* an exact-size copy, so the sanitizer build sees reads beyond the block */
         uint32_t *copy = malloc(c * sizeof *copy + 1);
         memcpy(copy, words + pos, c * sizeof *copy);
-        const bool packed = mode == 1 || (mode == 2 && (rnd() & 1));
-        if (packed) to_packed(copy, c);
-        uint32_t m = espiq_rx_push(&chain, copy, c, packed);
+        const bool pairs = !(pos & 1) && !(c & 1) && (mode == 1 || (mode == 2 && (rnd() & 1)));
+        if (pairs) to_pairs(copy, c);
+        uint32_t m = espiq_rx_push(&chain, copy, c, pairs);
         free(copy);
         if (n + m > MAX_OUT) { CHECK(!"too many outputs"); return 0; }
         memcpy(got + 2 * n, chain.out, 2 * m * sizeof *got);
@@ -127,15 +139,17 @@ static void fill_extreme(int kind)
 
 static void test_cic2(void)
 {
-    for (int kind = -1; kind < 4; kind++) {
+    for (int run = 0; run < 10; run++) {
+        const int kind = run / 2 - 1;
+        const uint32_t r = run & 1 ? 12 : 16;
         if (kind < 0) fill_random(); else fill_extreme(kind);
         uint32_t expected = 0;
         for (int c = 0; c < 2; c++) {
             for (uint32_t k = 0; k < N_WORDS; k++) model[c][k] = field(words[k], c ? 10 : 0);
-            expected = cic2_model(model[c], N_WORDS, 32, 0);
+            expected = cic2_model(model[c], pair_model(model[c], N_WORDS), r, 0);
         }
         espiq_cic2_t s;
-        espiq_cic2_init(&s);
+        espiq_cic2_init(&s, r);
         uint32_t n = 0;
         for (uint32_t pos = 0, c; pos < N_WORDS; pos += c) {
             c = rnd() % 150;
@@ -151,9 +165,9 @@ static void test_chain_bit_exact(void)
     static const uint32_t steps[] = {0, ESPIQ_RX_BLOCK, 1, 31, 33};
     for (int kind = -1; kind < 4; kind++) {
         if (kind < 0) fill_random(); else fill_extreme(kind);
-        for (uint8_t r2 = 0; r2 <= 3; r2++)
+        for (uint8_t r2 = 0; r2 <= 4; r2++)          /* 4: the shorter first decimator */
             for (uint8_t hb = 0; hb <= 2; hb++) {
-                espiq_rx_chain_cfg_t cfg = {.r2_log2 = r2, .halfbands = hb};
+                espiq_rx_chain_cfg_t cfg = {.r1 = r2 < 4 ? 16 : 12, .r2_log2 = r2 % 4, .halfbands = hb};
                 uint32_t expected = chain_model(&cfg);
                 for (uint32_t k = 0; k < sizeof steps / sizeof steps[0]; k++)
                     for (int mode = 0; mode < 3; mode++) compare(run_chain(&cfg, steps[k], mode), expected);
@@ -163,11 +177,14 @@ static void test_chain_bit_exact(void)
 
 static void test_config(void)
 {
-    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r2_log2 = 4}));
-    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.halfbands = 3}));
-    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.format = 2}));
-    CHECK_EQ(espiq_rx_decimation(&(espiq_rx_chain_cfg_t){.r2_log2 = 1, .halfbands = 2}), 256);
-    CHECK_EQ(espiq_rx_decimation(&(espiq_rx_chain_cfg_t){.r2_log2 = 1, .halfbands = 1}), 128);
+    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r1 = 16, .r2_log2 = 4}));
+    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r1 = 16, .halfbands = 3}));
+    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r1 = 16, .format = 2}));
+    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r1 = 8}));
+    CHECK(!espiq_rx_chain_init(&chain, &(espiq_rx_chain_cfg_t){.r1 = 12, .r2_log2 = 1}));
+    CHECK_EQ(espiq_rx_decimation(&(espiq_rx_chain_cfg_t){.r1 = 12, .halfbands = 1}), 48);
+    CHECK_EQ(espiq_rx_decimation(&(espiq_rx_chain_cfg_t){.r1 = 16, .r2_log2 = 1, .halfbands = 2}), 256);
+    CHECK_EQ(espiq_rx_decimation(&(espiq_rx_chain_cfg_t){.r1 = 16, .r2_log2 = 1, .halfbands = 1}), 128);
 }
 
 static void test_convert(void)
@@ -180,7 +197,7 @@ static void test_convert(void)
     for (int mirrored = 0; mirrored < 2; mirrored++) {
         int8_t o8[2 * N + 1];
         int16_t o16[2 * N + 1];
-        espiq_rx_chain_cfg_t cfg = {.mirrored = mirrored, .format = ESPIQ_FMT_CI8};
+        espiq_rx_chain_cfg_t cfg = {.r1 = 16, .mirrored = mirrored, .format = ESPIQ_FMT_CI8};
         CHECK(espiq_rx_chain_init(&chain, &cfg));
         for (int k = 0; k < N; k++) chain.out[2 * k] = chain.out[2 * k + 1] = in[k];
         o8[2 * N] = 77;
@@ -255,11 +272,13 @@ static void test_response(void)
         espiq_rx_chain_cfg_t cfg;
         double pass, stop, ripple_db, reject_db;   /* Hz; droop in the pass band; rejection from stop outward */
     } p[] = {
-        {{.r2_log2 = 1, .halfbands = 2, .mirrored = true}, 31.25e3, 46.9e3, 0.6, 38.0},     /* C5 profile 0 */
-        {{.r2_log2 = 1, .halfbands = 1, .mirrored = true}, 48e3, 108.3e3, 1.2, 30.0},       /* C5 profile 1 */
+        {{.r1 = 16, .r2_log2 = 1, .halfbands = 2, .mirrored = true}, 31.25e3, 46.9e3, 0.6, 38.0},     /* C5 profile 0 */
+        {{.r1 = 16, .r2_log2 = 1, .halfbands = 1, .mirrored = true}, 48e3, 108.3e3, 1.2, 30.0},       /* C5 profile 1 */
+        {{.r1 = 16, .halfbands = 1, .mirrored = true}, 93.75e3, 218.7e3, 1.2, 29.5},   /* C5 profile 5 */
+        {{.r1 = 12, .halfbands = 1, .mirrored = true}, 125e3, 291.6e3, 1.2, 29.5},     /* C5 profile 6 */
     };
     for (uint32_t i = 0; i < sizeof p / sizeof p[0]; i++) {
-        const double rate = 20e6 / espiq_rx_decimation(&p[i].cfg);
+        const double rate = 20e6 / espiq_rx_decimation(&p[i].cfg), base = rate * (1 << p[i].cfg.halfbands);
         double worst_pass = 0, worst_stop = -200, worst_f = 0;
         for (int k = -8; k <= 8; k++) {
             double f = p[i].pass * k / 8, l = tone_level(&p[i].cfg, f, f);
@@ -268,9 +287,10 @@ static void test_response(void)
         CHECK(fabs(worst_pass) <= p[i].ripple_db);
         /* RF above the LO must come out at positive frequency */
         CHECK(tone_level(&p[i].cfg, 20e3, -20e3) < -45);
-        /* A coarse sweep, then the edges of the bands around k * 312.5 kHz, where the CIC2s reject least. */
+        /* A coarse sweep, then the edges of the bands around multiples of the CIC2s' output rate, where they reject
+         * least. */
         for (int k = 0; k < 180; k++) {
-            double f = k < 172 ? p[i].stop + 7.3e3 * k : 312.5e3 * ((k - 172) / 2 + 1) + (k & 1 ? 1 : -1) * p[i].pass;
+            double f = k < 172 ? p[i].stop + 7.3e3 * k : base * ((k - 172) / 2 + 1) + (k & 1 ? 1 : -1) * p[i].pass;
             double out = fold(f, rate);
             if (fabs(out) > p[i].pass + 1) continue;   /* folds outside usable_bw */
             double l = tone_level(&p[i].cfg, f, out);

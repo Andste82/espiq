@@ -46,13 +46,19 @@ static inline __attribute__((always_inline)) uint32_t halfband(const int16_t *h,
     return (uint32_t)(o - out) / 2;
 }
 
-/* Second CIC2, R = 1 << r2_log2, and scaling from raw * 1024 * R^2 to raw * 32. Together with the first CIC2 this is
+/* Second CIC2, R = 1 << r2_log2, and scaling from raw * 512 * R^2 to raw * 32. Together with the first CIC2 this is
  * exactly one CIC2 with the product of both rates. */
 static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t n, int32_t *out)
 {
-    const uint32_t r2 = 1u << c->cfg.r2_log2, shift = 5u + 2u * c->cfg.r2_log2;
+    const uint32_t r2 = 1u << c->cfg.r2_log2, shift = 4u + 2u * c->cfg.r2_log2;
     const int32_t round = 1 << (shift - 1);
     int32_t *o = out;
+    if (r2 == 1) {
+        /* r1 = 12 has the gain 288: times 32 / 288 in Q16. At most 288 * 512 * 7282 < 2^31. */
+        const int32_t mul = c->cfg.r1 == 12 ? 7282 : 4096;
+        for (uint32_t k = 0; k < 2 * n; k++) out[k] = (in[k] * mul + 32768) >> 16;
+        return n;
+    }
     __typeof__(c->cic_low) s = c->cic_low;
     for (; n; n--, in += 2) {
         s.i0 += (uint32_t)in[0];
@@ -73,28 +79,43 @@ static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t 
     return (uint32_t)(o - out) / 2;
 }
 
+/* Raw words between two calls of idle(). A multiple of 48 and 64, so the first decimator stays in its fast loop. */
+#define PIECE 384u
+
 bool espiq_rx_chain_init(espiq_rx_chain_t *c, const espiq_rx_chain_cfg_t *cfg)
 {
-    if (cfg->r2_log2 > 3 || cfg->halfbands > 2 || cfg->format > ESPIQ_FMT_CI8) return false;
+    const bool r_ok = cfg->r1 == 16 ? cfg->r2_log2 <= 3 : cfg->r1 == 12 && cfg->r2_log2 == 0;
+    if (!r_ok || cfg->halfbands > 2 || cfg->format > ESPIQ_FMT_CI8) return false;
     memset(c, 0, sizeof *c);
     c->cfg = *cfg;
-    espiq_cic2_init(&c->cic);
+    espiq_cic2_init(&c->cic, cfg->r1);
     return true;
 }
 
-uint32_t ESPIQ_HOT espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool packed)
+uint32_t ESPIQ_HOT espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool pairs)
 {
     /* Each stage writes straight behind the history of the next one, so nothing is copied in between. */
     int32_t *wide_in = c->wide + 2 * (ESPIQ_HB_WIDE_TAPS - 1);
     int32_t *sharp_in = c->sharp + 2 * (ESPIQ_HB_SHARP_TAPS - 1);
     const uint32_t halfbands = c->cfg.halfbands;
 
-    n = (packed ? espiq_cic2_run_packed : espiq_cic2_run)(&c->cic, words, n, c->out);
+    uint32_t m = 0;
+    while (n) {
+        const uint32_t k = n < PIECE || !c->cfg.idle ? n : PIECE;
+        m += pairs ? espiq_cic2_run_pairs(&c->cic, words, k / 2, c->out + 2 * m)
+                   : espiq_cic2_run(&c->cic, words, k, c->out + 2 * m);
+        words += pairs ? k / 2 : k;
+        n -= k;
+        if (c->cfg.idle) c->cfg.idle();
+    }
+    n = m;
     n = cic_low(c, c->out, n, halfbands == 2 ? wide_in : halfbands == 1 ? sharp_in : c->out);
     if (halfbands == 2)
         n = halfband(hb_wide, sizeof hb_wide / sizeof hb_wide[0], c->wide, &c->wide_start, n, sharp_in);
-    if (halfbands >= 1)
+    if (halfbands >= 1) {
         n = halfband(hb_sharp, sizeof hb_sharp / sizeof hb_sharp[0], c->sharp, &c->sharp_start, n, c->out);
+        if (c->cfg.idle) c->cfg.idle();
+    }
     return n;
 }
 

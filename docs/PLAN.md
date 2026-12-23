@@ -294,12 +294,13 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
 ### 6.4 RX pipeline
 
 ```
-raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ CIC2 R=32 packed kernel ─▶ stage 2:
-  CIC2 R2 | CIC2 R2 + halfband chain ─▶ orientation fix + format conversion (round, saturate)
+raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
+  [CIC2 R2] ─▶ [halfband chain] ─▶ orientation fix + format conversion (round, saturate)
   ─▶ BLOC frame payload ─▶ transport
 ```
 
-- The CIC2 kernel (C5 §8) is generic for every chip with the common dump word and bit-exact with a plain CIC2.
+- The first decimator (C5 §8.3) is generic for every chip with the common dump word and bit-exact with its model. On the
+  C5 the BitScrambler adds most of the pairs.
 - Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
   bandwidth, measured `alias_cdb`, formats, measured load. A profile enters the table only after its hardware tests
   (section 9) passed; `PF_EXPERIMENTAL` marks profiles without worst-case reserve.

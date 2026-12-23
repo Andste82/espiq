@@ -106,7 +106,7 @@ int main(int argc, char **argv)
     const uint16_t profile = (uint16_t)atoi(argv[i]);
     const double seconds = atof(argv[i + 1]);
     const bool live = argc - i > 2 && !strcmp(argv[i + 2], "live");
-    const bool ci8 = profile == 1 || profile == 5 || (argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
+    const bool ci8 = profile == 1 || profile >= 5 || (argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
     const uint64_t hz = argc - i > 3 ? (uint64_t)strtod(argv[i + 3], NULL) : 2440000000ull;
     const bool crc = !strcmp(argv[argc - 1], "crc");      /* DATA_CRC */
     char text[256];

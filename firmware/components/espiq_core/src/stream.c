@@ -17,6 +17,9 @@
 #define SINFO_LEN     80u
 #define IDLE_WAIT_MS  10u
 #define SINFO_MAX_SAMPLES (1u << 22)   /* 7.3: keeps the 24-bit index unambiguous */
+/* Above this data rate one call of the transport per block is not enough for USB-Serial/JTAG (C5 §8.9); more calls cost
+ * 7 % of the CPU. */
+#define OFTEN_BYTES   700000u
 #define RETRY_WAIT_MS 1u      /* the transport was full */
 
 static void send_sinfo(espiq_core_t *c, uint8_t sid)
@@ -203,12 +206,12 @@ static void close_frame(espiq_core_t *c, uint8_t sid)
     r->frame = NULL;
 }
 
-static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_t n, bool packed)
+static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_t n, bool pairs)
 {
     espiq_core_t *c = s->c;
     espiq_run_t *r = &c->run;
     const uint32_t frame_samples = c->set[s->sid].frame_samples, bytes = espiq_format_bytes(c->set[s->sid].format);
-    const uint32_t m = espiq_rx_push(&r->chain, words, n, packed);
+    const uint32_t m = espiq_rx_push(&r->chain, words, n, pairs);
     for (uint32_t k = 0; k < m;) {
         size_t cap;
         if (!r->fill) r->frame = c->out.begin(c->out.ctx, ESPIQ_KIND_DATA, &cap);
@@ -225,10 +228,10 @@ static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_
     return true;
 }
 
-static bool ESPIQ_HOT sink_block(void *ctx, const uint32_t *words, uint32_t n, bool packed)
+static bool ESPIQ_HOT sink_block(void *ctx, const uint32_t *words, uint32_t n, bool pairs)
 {
     const sink_ctx_t *s = ctx;
-    const bool more = filter(s, words, n, packed);
+    const bool more = filter(s, words, n, pairs);
     s->c->hooks.service();
     return more;
 }
@@ -291,8 +294,10 @@ static espiq_err_t run_engine(espiq_core_t *c, uint8_t sid)
     c->run.restart = c->run.retuned = false;
     const espiq_profile_t *p = espiq_find_profile(&c->caps->streams[sid], c->set[sid].profile);
     const espiq_rx_engine_t *rx = c->chip->rx;
-    const espiq_rx_chain_cfg_t cfg = {.r2_log2 = p->r2_log2, .halfbands = p->halfbands, .mirrored = rx->mirrored,
-                                      .format = c->set[sid].format};
+    const uint64_t bytes_per_s = (uint64_t)p->rate_num * espiq_format_bytes(c->set[sid].format) / p->rate_den;
+    const espiq_rx_chain_cfg_t cfg = {
+        .r1 = p->r1, .r2_log2 = p->r2_log2, .halfbands = p->halfbands, .mirrored = rx->mirrored,
+        .format = c->set[sid].format, .idle = bytes_per_s > OFTEN_BYTES ? c->hooks.service : NULL};
     sink_ctx_t ctx = {.c = c, .sid = sid, .decimation = espiq_rx_decimation(&cfg)};
     const espiq_rx_sink_t sink = {&ctx, sink_block, sink_gap, sink_service, sink_control};
     return espiq_rx_chain_init(&c->run.chain, &cfg) ? rx->stream_run(p, &sink) : ESPIQ_ERR_ARG;

@@ -620,15 +620,27 @@ Verified in `probe.c` [HW]:
 - ESPIQ (`espiq_dsp`): with the loop fully unrolled (32 words, no inner branch) **8.61 cycles/word** instead of 8.93, in
   the same benchmark, output identical. [HW]
 - The C5 core is `rv32imac` without Zba/Zbb, SIMD or hardware loops, so no instruction shortens the 8 per word further.
-- **Packed input** (`espiq_cic2_run_packed`): with I + 512 in bits 0…9 and Q + 512 in bits 16…25 one addition serves
-  both channels: **4.8 cycles/word** (5.8 if the CPU has to invert the sign bits), output identical to the raw kernel;
-  raw and packed blocks may alternate. [HW]
-- **The BitScrambler packs** (`chips/esp32c5/pack.c`, `pack.bsasm`): GDMA loopback, two instructions per word, sign bits
-  inverted by comparing with counter B. **13.8 cycles/word** with 64-byte bursts (15.2 with 32, 18.2 with 16): the AHB
-  (40 MHz, 6 CPU cycles per clock) is the limit, not the program. [HW] 20 MSa/s leaves 12 cycles/word, so it takes 5/8
-  of each harvest and the CPU filters the first 3/8 raw meanwhile. The result goes to the lower half of the bank being read
-  (2.2). Interrupts are masked, so the CPU polls the owner bits of the receive descriptors, 512 words each.
-- Check inside running streams (profiles 4 and 5): 6.3 million packed words compared with the raw ones, 0 wrong. [HW]
+- **Pairs** (`espiq_dsp/src/cic2.c`, in use since 2026-12-23): neighbouring words are added first (a boxcar of 2), then
+  a CIC2 with R = 16 or 12 pairs follows. Cycles per raw word, output bit-exact with the model: [HW]
+
+  | Input | Kernel | Before (CIC2 with R = 32) |
+  |---|---|---|
+  | raw words, the CPU adds the pairs | 7.62 | 8.61 |
+  | pairs from the BitScrambler, 16 bits per rail in one word | 3.73 (R = 12: 3.70) | 4.8 with packed words |
+
+  The boxcar rejects less than a CIC2 near ±10 MHz: 46.2 instead of 51.1 dB for ±31 kHz, 42.5 instead of 43.2 dB for
+  ±48 kHz (calculated). The weakest fold of every profile lies elsewhere and does not change.
+- **The BitScrambler adds the pairs** (`chips/esp32c5/pack.c`, `pack.bsasm`) in a GDMA loopback, with its two counters:
+  4 instructions per pair, all 10 bits kept. **12.1 cycles per raw word**, also while the CPU reads the same bank, 0
+  wrong. [HW] The program has no instruction left for a jump: after instruction 7 it goes on with 0 (tested, not
+  documented). [HW] The first word it writes is junk. I has to come without sign extension, else its borrows run into Q
+  when the CPU adds whole words.
+- 20 MSa/s leaves 12 cycles per word, so it takes 3/4 of each harvest and the CPU filters the first quarter raw
+  meanwhile. The result goes to the lower half of the bank being read (2.2). Interrupts are masked, so the CPU polls the
+  owner bits of the receive descriptors, 256 pairs each.
+- Other BitScrambler programs measured in the same loopback, 64-byte bursts: packing I and Q of single words with
+  inverted sign bits 13.8 (15.2 with 32-byte bursts, 18.2 with 16; the first version in ESPIQ), 8-bit I/Q without adding
+  10.3, pairs with 7 bits per rail 10.0 cycles per raw word. The AHB (40 MHz, 6 CPU cycles per clock) is the limit. [HW]
 - A lookup table for the sign bits did not work: its address is taken from output bits 16 upwards (TRM), not from the
   highest ones as the IDF text says; ours lay on 23…31. Corrected version not tested. [Open]
 
@@ -770,9 +782,9 @@ Profile 4 has too little time left to empty the spill queue; the samples are los
 Since the BitScrambler does part of the filter (8.3) it loses nothing at 300 ms either. [HW]
 
 **Without the copy** (`espiq_transport/src/frame_out.c`, 2026-12-23): the queue links the BLOC buffers the filter wrote
-into, 16 of the default size in internal RAM, then buffers in PSRAM. The load stays the same within 0.3 percentage points
-(the copy was only 0.3 %), 3.7 KB of internal RAM become free, and pauses of 300 ms lose nothing in profiles 0, 4 and
-5. [HW] At stream start the memory is cut into buffers of the frame size in use, so no size wastes any.
+into, 16 of the default size in internal RAM, then buffers in PSRAM. The load stays the same within 0.3 percentage
+points (the copy was only 0.3 %), 3.7 KB of internal RAM become free, and pauses of 300 ms lose nothing in profiles 0, 4
+and 5. [HW] At stream start the memory is cut into buffers of the frame size in use, so no size wastes any.
 
 156.25 kSa/s ci8 in mode 4 (`STREAM 2 100000 600 1 7 128 <fir> 4`, 60 s): [HW]
 
@@ -897,26 +909,27 @@ CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 24
 harvest starts as soon as 8192 words are there, not on a fixed period (45 % of the ring stays free for delays); host
 commands are executed between harvests; lost ring passes are found by the clock (3.6) and advance the sample index.
 
-| Profile | Load, mean, with BitScrambler (8.3) | CPU alone | Longest harvest, CPU alone, with commands and retunes (full ring: 180 000 cycles) |
+| Profile | Load, mean | One CIC2, CPU alone | Longest harvest with commands and retunes (full ring: 180 000 cycles) |
 |---|---|---|---|
-| 0 (78.125 kSa/s ci16) | 75.2 % | 91.3 % | 112 000 cycles |
-| 1 (156.25 kSa/s ci8) | 76.1 % | 92.0 % | 112 400 cycles |
-| 4 (156.25 kSa/s ci16, experimental) | 78.4 % | 95.5 % | 119 200 cycles |
-| 5 (312.5 kSa/s ci8, no halfband, experimental) | 73.6 % | 89.7 % | 121 000 cycles |
+| 0 (78.125 kSa/s ci16) | 67.5 % | 91.3 % | 100 000 (without) |
+| 1 (156.25 kSa/s ci8) | 68.0 % | 92.0 % | 138 000 |
+| 4 (156.25 kSa/s ci16, experimental) | 70.3 % | 95.5 % | 128 000 |
+| 5 (312.5 kSa/s ci8, with halfband, experimental) | 76 % | impossible | 153 000 |
+| 6 (416.667 kSa/s ci8, with halfband, experimental) | 91.5 % | impossible | 129 000 |
 
-All [HW]. Waiting for the BitScrambler does not count as load: the transport is served meanwhile. With it the longest
-harvest was about 99 000 cycles in quiet runs and 110 000 with commands and retunes (profile 5).
+All [HW]. The load is the CPU time from a harvest's start to its end without the waiting for the BitScrambler, during
+which the transport is served. In profile 6 the FIFO is filled mostly inside that time, in the others mostly outside.
 
 The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. `DATA_CRC` added 2.2 percentage points
 in profiles 0 and 1 (measured with the previous kernel: 93.1 → 95.3 % and 93.8 → 96.0 %, no loss in runs of 10 s). [HW]
 
 **Block size.** The USB FIFO takes one 64-byte packet per call and is served once per filter block, so the block limits
 the data rate. Profile 4 loses samples with 2048 words per block (98.3 % load without loss with 1536, 99.0 % with 1280,
-99.9 % with 1024; previous kernel). ESPIQ uses 1536. 312.5 kSa/s with a halfband lost 8…18 % at every size
-(kernel without BitScrambler). [HW]
+99.9 % with 1024; previous kernel). ESPIQ used 1536, since the pairs 768. 312.5 kSa/s with a halfband
+lost 8…18 % at every size (kernel without BitScrambler). [HW]
 
-**USB limit under full filter load**, with BitScrambler: profile 5 forced to ci16 (1.25 MB/s offered, lab firmware
-without spill queue), payload that reached the host in 7 s: [HW]
+**USB limit under full filter load**, with the first BitScrambler version: profile 5 forced to ci16 (1.25 MB/s offered,
+lab firmware without spill queue), payload that reached the host in 7 s: [HW]
 
 | Words per block | Payload at the host | Load |
 |---|---|---|
@@ -927,6 +940,12 @@ without spill queue), payload that reached the host in 7 s: [HW]
 
 Writing the FIFO costs ≈ 1 620 cycles per 64-byte packet (25 per byte, 8 % load at 760 kB/s): it takes one register
 write per byte. The copy of each frame into the queue costs 0.92 cycles per byte (0.3 % load). [HW]
+
+The FIFO reports room only when the host has fetched all 64 bytes, so every cycle until the next service is lost.
+Profile 6 needs 0.84 MB/s: with one call per 768 words 4.6 % of the samples were lost, with a call every 384 words and
+between the filter stages none, and at most 7 KB waited. [HW] These calls cost ≈ 7 % load, so only profiles above 0.7
+MB/s use them (`espiq_rx_chain_cfg_t.idle`). After a pause of the host the backlog shrinks slowly: a pause of 250 ms
+lost nothing, but several in a row can.
 
 - **Counting:** 74 612 294 words in 895 346 631 cycles, which is 12.0000 cycles per word: no word lost over 8 896 bank
   hand-offs. [HW]
@@ -940,12 +959,17 @@ write per byte. The copy of each frame into the queue costs 0.92 cycles per byte
 |---|---|---|
 | Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
 | Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s; at the fold itself HackRF spurs (−13…−17 dB) hide it |
-| Profile 1 | −30.7…−33.5 dB (±270 kHz) | not measured |
-| Profile 4 | −31.2…−32.6 dB (±270 kHz) | not measured |
-| Profile 5 (±220 kHz, near the edge) | −17.6…−18.7 dB at amplitude 40, −16.0…−17.7 dB at 20 | −17.1…−17.7 dB at amplitude 40, −16.6…−17.7 dB at 20 (5500 MHz) |
+| Profile 1 | −30.7…−33.5 dB (±270 kHz) | −32.6 dB (−270 kHz, amplitude 40) |
+| Profile 4 | −31.2…−32.6 dB (±270 kHz) | −31.4, −31.5 dB (+270 kHz, amplitude 40) |
+| Profile 5 without halfband (until 2026-12-23) | −17.6…−18.7 dB (±220 kHz) at amplitude 40 | −17.1…−17.7 dB at amplitude 40 |
+| Profile 5 with halfband, amplitude 40 | −31.3 dB (−540 kHz) at 2494 MHz | −33.0, −30.9 dB (−300 kHz) |
+| Profile 6, amplitude 40 | −32.1 dB (+715 kHz) at 2494 MHz | −31.7, −30.9 dB (−715 kHz) |
 
   So at 5 GHz the limiting mechanism of profile 0, the analog filter, reaches the 38.5 dB as well, and the 30 dB
   required by `PLAN.md` 1 hold at every point measured. [HW]
+- **Wi-Fi in the wide profiles:** at 2440 and 2450 MHz the level of the carrier jumped by up to 9 dB between single
+  captures of profiles 5 and 6 (20…26 ms long), and with it the worst fold (−29.7 dB). At 2494 MHz, above the Wi-Fi
+  channels, and at 5 GHz it stayed within ±0.2 dB. So strong Wi-Fi bursts disturb the analog input there. [HW]
 - **Foreign signals:** Wi-Fi devices nearby disturb single measurements (once a foreign line was taken for the carrier).
   Repeat a doubtful one with `--amp 40`: a real fold keeps its distance to the carrier, everything else moves away. At
   5500 MHz amplitude 20 is not always enough to prove 30 dB (noise −28…−32 dB), amplitude 40 is (−35…−37 dB). [HW]
@@ -971,6 +995,14 @@ write per byte. The copy of each frame into the queue costs 0.92 cycles per byte
 | Profile 0, ci16, 2440 MHz, same, repeated | 46 874 368 | 0 |
 | Profile 4, ci16, 2440 MHz, BitScrambler + spill queue, 2026-12-23 | 93 749 760 | 0 |
 | Profile 5, ci8, 5500 MHz, same | 187 500 032 | 0 |
+| Profile 6, ci8, 5500 MHz, pair filter, 2026-12-23 | 249 997 312 | 0 |
+| Profile 6, ci8, 2440 MHz, same | 249 993 216 | **6 656 dropped** (16 ms), 0 missed deadlines; cause not proven, see below |
+| Profile 5, ci8, 5500 MHz, same | 187 494 400 | 0 |
+| Profile 0, ci16, 2440 MHz, same | 46 874 368 | 0 |
+
+Profile 6 needs 0.83 MB/s of the ≈ 0.85 MB/s that USB-Serial/JTAG carries. After a host pause the queue therefore empties
+only slowly, and several pauses add up until the queue is full. That fits the loss above (the CPU was never late), but it
+was not observed directly [Hyp]. Profile 6 stays experimental.
 
 The runs up to the repeated one had the 16 KB queue without the spill queue (8.6). In an
 earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles and the USB queue held at most 4 208 of
@@ -1344,7 +1376,7 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable; measured at 2440 MHz, 5500 MHz floor-limited); 10 minutes gap-free in polled mode; 156 kSa/s ci16 at the limit; 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
+| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); 10 minutes gap-free in polled mode; up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable; 16 ms lost in one of two 10-minute runs); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
@@ -1353,7 +1385,7 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 | TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
 | TX purity | LO leakage −27…−42 dBc, image −30…−40 dBc (HackRF-limited) | §10.5 [HW] |
 | Full duplex (RX while TX) | not tested | [Open] |
-| Host link | USB-Serial/JTAG FS: ≈ 0.8 MB/s up, ≈ 0.5 MB/s down | §9 [HW] |
+| Host link | USB-Serial/JTAG FS: ≈ 0.84 MB/s up during a stream, ≈ 0.5 MB/s down | §9 [HW] |
 | BLE packet TX | no | §11.1 [HW] |
 | Safety | RTC watchdog reset works with IRQs masked and stops the carrier | §2.7 [HW] |
 

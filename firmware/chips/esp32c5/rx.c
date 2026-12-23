@@ -47,13 +47,14 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
  * that one recorded without a break. The CPU must return before the ring is full: 750 µs at 20 MSa/s.
  */
 #define HARVEST_WORDS 8192u    /* read as soon as this many are there; leaves 45 % of the ring for delays */
-/* 77 µs at 20 MSa/s between two calls of the transport. Each call sends at most one 64-byte packet, so this limits the
- * rate to 0.83 MB/s: 2048 words were too many for 0.65 MB/s, 1024 cost too much time (§8.9). */
-#define BLOCK_WORDS   1536u
+/* Raw words between two calls of the transport. Each call sends at most one 64-byte packet, so this limits the data
+ * rate (§8.9). A multiple of both first decimations, 24 and 32, keeps the filter in its fast loop. */
+#define BLOCK_WORDS   768u
 
-/* The BitScrambler prepares the last part of a harvest while the CPU filters the first part itself. With 5/8 it is
- * finished soon after the CPU: 13.8 cycles per word against about 10 for a raw and 6 for a packed word. */
-#define PACK_SHARE(n) ((n) * 5u / 8u)
+/* The BitScrambler adds the pairs of the last part of a harvest while the CPU filters the first part itself. It takes
+ * 12.1 cycles per raw word, the CPU's filter 7.6 for a raw and 3.7 for a prepared one. A larger share saves more CPU
+ * time but holds the bank longer. */
+#define PACK_SHARE(n) ((n) * 3u / 4u & ~1u)
 #define PACK_TIMEOUT  (C5_RING_WORDS * 12u)      /* cycles without progress */
 
 static espiq_rx_stats_t rx_stats;
@@ -127,10 +128,10 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
         }
 
         const uint32_t *ring = (const uint32_t *)(bank ? C5_BANK2_UPPER : C5_BANK1_UPPER);
-        uint32_t *packed = (uint32_t *)((bank ? C5_BANK2_UPPER : C5_BANK1_UPPER) - C5_BANK_LOWER_HALF);
+        uint32_t *pairs = (uint32_t *)((bank ? C5_BANK2_UPPER : C5_BANK1_UPPER) - C5_BANK_LOWER_HALF);
         bool more = true;
         const uint32_t tail = pack_ok ? PACK_SHARE(n) : 0;
-        if (tail) c5_pack_start(ring, C5_RING_WORDS, (read + n - tail) % C5_RING_WORDS, tail, packed);
+        if (tail) c5_pack_start(ring, C5_RING_WORDS, (read + n - tail) % C5_RING_WORDS, tail, pairs);
         for (uint32_t left = n - tail; left && more;) {
             uint32_t k = left < BLOCK_WORDS ? left : BLOCK_WORDS;
             if (k > C5_RING_WORDS - read) k = C5_RING_WORDS - read;
@@ -151,7 +152,7 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
                 sink->service(sink->ctx);
             }
             waited += espiq_cycles() - t;
-            more = sink->block(sink->ctx, packed + done, k, true);
+            more = sink->block(sink->ctx, pairs + 1 + done / 2, k, true);
             done += k;
         }
         read = (read + tail) % C5_RING_WORDS;
@@ -168,7 +169,8 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
             /* tune() stopped and restarted the ring, so only the clock knows how much is missing. */
             read = ring_distance(C5_DUMP_BURST, write_index());
             now = espiq_cycles();
-            sink->gap(sink->ctx, (now - t_read) / cycles_per_word, false);
+            /* an even number: the pairs of the BitScrambler must stay pairs of the filter */
+            sink->gap(sink->ctx, ((now - t_read) / cycles_per_word) & ~1u, false);
             t_read = now;
         } else {
             const uint32_t busy = espiq_cycles() - now;

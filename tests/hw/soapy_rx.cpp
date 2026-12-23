@@ -75,7 +75,7 @@ try {
     SoapySDR::Device *d = SoapySDR::Device::make(found[0]);
     check(SoapySDR::Device::enumerate("driver=espiq").size() == 1, "still found while it is open");
     const auto rates = d->listSampleRates(SOAPY_SDR_RX, 0);
-    check(rates.size() == 3, "three sample rates");
+    check(rates.size() == 4, "four sample rates");
 
     auto *s = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);
@@ -100,9 +100,14 @@ try {
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[1]);
     receive(d, s, 0.3);
     judge("second rate, changed while running", receive(d, s, seconds), rates[1]);
+    d->setSampleRate(SOAPY_SDR_RX, 0, rates.back());
+    receive(d, s, 0.3);
+    judge("highest rate", receive(d, s, seconds), rates.back());
+    d->setSampleRate(SOAPY_SDR_RX, 0, rates[1]);
+    receive(d, s, 0.3);
     bool refused = false;
-    try { d->setFrequency(SOAPY_SDR_RX, 0, 5500e6); } catch (const std::exception &) { refused = true; }
-    check(refused, "5 GHz refused in the profile that is 2.4 GHz only");
+    try { d->setFrequency(SOAPY_SDR_RX, 0, 3500e6); } catch (const std::exception &) { refused = true; }
+    check(refused, "a frequency between the bands refused");
     judge("still running after the refusal", receive(d, s, 1), rates[1], 0.05);
 
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);
