@@ -33,11 +33,6 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Throughput** | about 0.8 MB/s each way |
 | **Details** | [`HARDWARE-ACCESS-C5.md`](docs/HARDWARE-ACCESS-C5.md) |
 
-The 417 kSa/s stream nearly fills the USB link, so a busy PC can cause gaps. The device reports them.
-
-Next up are the ESP32-S3 and the [ESP32-S31](docs/HARDWARE-ACCESS-S31.md). The full list is in the
-[plan](docs/PLAN.md).
-
 ## Quick start
 
 You need ESP-IDF 6.1, CMake and Ninja, and `libsoapysdr-dev` if you want the SoapySDR driver.
