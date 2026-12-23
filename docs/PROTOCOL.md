@@ -1,6 +1,6 @@
 # ESPIQ host protocol
 
-Version 1.0 (draft 3, 2026-12-22). This document is the only definition of the communication between an ESPIQ
+Version 1.0 (draft 3). This document is the only definition of the communication between an ESPIQ
 device and a host. It does not depend on the chip: a host driver that implements it works with every supported
 device, and learns everything it needs about the device from the device itself (section 6).
 

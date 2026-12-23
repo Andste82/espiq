@@ -1187,16 +1187,51 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 
 → capability: no BLE packet TX without the BLE controller. BLE-like signals only through IQ TX (section 10).
 
-### 11.2 Other dead ends
+### 11.2 Examined and rejected
 
-| Item | Result | Tag |
+Measured or worked out, and not worth another try unless the reason changes. Budget at 20 MSa/s: 12 cycles per word.
+
+**Receive**
+
+| Approach | Why not | Tag |
 |---|---|---|
-| Direct USB FIFO access while the driver ISR runs | chip hangs (9.3) | [HW] |
-| 4/8/10 MSa/s as continuous input | unfiltered decimation, folds (5.2) | [HW] |
-| 40 MSa/s gap-free with filtering | 6 cycles per word are too few for any filter (8.3) | [HW] |
-| Raw stream to the host | 20 MSa/s × 4 B = 80 MB/s against 0.8 MB/s; on-chip decimation is mandatory | [HW] |
-| TX playback on the ESP32-S3 | reported as not radiating although the engine signals "done" (`../ESP32SDR`); on the C5 it radiates | [Ref] / [HW] |
-| Vendor IQ playback API | none (`dactrig` stub, empty `fedump_*_txmem`) | [RE] |
+| 4/8/10 MSa/s as continuous input | the dividers do not filter, so signals fold in at full level (5.2) | [HW] |
+| 40 MSa/s as continuous input | leaves 6 cycles per word; one CIC2 on the CPU needs 10.1 in the full loop (188 % load) | [HW] |
+| Raw stream to the host | 80 MB/s against 0.85 MB/s | [HW] |
+| Third-order CIC as first stage | 68.6 cycles per word in plain C: twelve state variables do not fit into the registers | [HW] |
+| The BitScrambler takes the whole input | 12.1 cycles per word, no reserve; so it takes 3/4 (8.3) | [HW] |
+| BitScrambler with 7 bits per rail | faster (10.0 cycles per word), but drops 3 of 10 bits | [HW] |
+| BitScrambler with 8-bit I/Q, no adding | 10.3 cycles per word, drops 2 bits and leaves the adding to the CPU | [HW] |
+| Halfbands longer than `hbw7` and `hbf23` | more load, no better alias rejection in the usable band (8.8) | [HW] |
+| `hbw7` directly at 625 kSa/s for 156.25 kSa/s | wider usable band, but 1.97 instead of 1.52 cycles per word; with the first stage on the CPU alone ≈ 100 % load | [HW] |
+| 312.5 kSa/s without a halfband | only 17 dB alias rejection | [HW] |
+| 312.5 kSa/s with 16 or 12 bits | 1.25 and 0.94 MB/s, USB carries ≈ 0.85 | [HW-derived] |
+
+**Host link and memory**
+
+| Approach | Why not | Tag |
+|---|---|---|
+| USB driver during a stream | its interrupts take up to 50 000 cycles at a time, deadlines are missed; suspending the scheduler does not help | [HW] |
+| Interrupts masked, driver kept | the driver cannot send, packets are lost | [HW] |
+| Direct FIFO access while the driver's interrupt is on | the chip hangs (9.3) | [HW] |
+| UART with DMA instead of USB | 600 kB/s at 6 Mbaud, less than USB. The CH343 on the board ends there, and 5, 8 and 10 Mbaud gave no usable data. The CPU load is only 1–4 %, so it is an option if load matters more than rate | [HW] |
+| Output queue only in PSRAM | costs load all the time (93.6 instead of 91.2 % with the first stage on the CPU alone) and overruns in the tightest profile; as a second queue it costs nothing (8.6) | [HW] |
+| Output queue of 32 KiB in internal RAM | does not fit | [HW] |
+| Lower bank halves as a permanent buffer | the CPU reaches them only while it owns the bank (2.2) | [HW] |
+| Flash and PSRAM at 120 MHz | works in short tests (PSRAM write 47, read 27, flash 28 cycles per word, no errors in 48 MiB), but brings nothing during a stream. ESP-IDF calls more than 80 MHz experimental and does not list this flash chip (`464018`). PSRAM at 120 MHz with flash at 40 MHz is refused by the build | [HW] |
+
+**Transmit**
+
+| Approach | Why not | Tag |
+|---|---|---|
+| Host stream through the DC register (10.7) | the CPU keeps the sample clock, so every USB access shows in the phase; at most ≈ 200 kSa/s ci8 | [HW] |
+| Playback below 40 MSa/s | the engine has no such rate; the divider has no effect (10.4) | [HW] |
+| Filling the ring at 80 MSa/s | 3 cycles per word for everything (10.4) | [HW-derived] |
+| BitScrambler writes the ramps | needs 44.4 M words/s, the AHB carries 40 M (10.9) | [HW-derived] |
+| Hand-off timed with automatic reload | drifts by 2.4 ticks per period (10.9) | [HW] |
+| Longer ramps in profile 6 | cleaner, but no time is left to serve USB | [HW] |
+| Level through the tone's backoff | no effect once the chain is on (10.2) | [HW] |
+| Vendor IQ playback API | there is none (`dactrig` is a stub, `fedump_*_txmem` are empty) | [RE] |
 
 ---
 

@@ -1,6 +1,6 @@
 # ESPIQ implementation plan
 
-Status: 2026-12-22. This plan defines how ESPIQ is built: an SDR transceiver firmware in C for many ESP32 chips,
+This plan defines how ESPIQ is built: an SDR transceiver firmware in C for many ESP32 chips,
 plus a generic host side, so that the devices work with existing SDR software.
 
 | Document | Content |
@@ -50,7 +50,7 @@ The chip documents are the specification; this table only decides the order.
 | Chip | Basis | RX continuous | TX | Tier |
 |---|---|---|---|---|
 | **ESP32-C5** | [HW], `HARDWARE-ACCESS-C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
-| ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (C5 §11 note); to verify | A (TX conditional) |
+| ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (`ESP32SDR`: the engine signals "done", nothing is sent); to verify | A (TX conditional) |
 | ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
 | ESP32-C6, C61 | [Ref], documents to be written | ring [Ref] | [Open] | B |
 | ESP32, S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
@@ -161,6 +161,7 @@ hidden behind `#if` in the family.
 
 ```
 espiq/
+├── README.md, CONTRIBUTING.md
 ├── docs/                         PROTOCOL.md, PLAN.md, HARDWARE-ACCESS-<CHIP>.md
 ├── firmware/
 │   ├── CMakeLists.txt            the ESP-IDF project (section 5)
@@ -446,6 +447,5 @@ then profiles one by one as their tests pass.
 | Host pauses while a fast TX profile runs (C5 §10.9: profile 6 needs ≈ 90 % of the USB port) | gaps in the signal | reserve on the device; several frames per write; after an underrun the library leaves a gap and builds the reserve again; slower profiles have more room |
 | Little internal RAM left on the C5 (≈ 1.2 KB, C5 §10.9) | no room for further tasks or drivers | static memory only; cold data in PSRAM; the ready line reports what is free |
 | Crystal drift (C5 §6) | narrow-band signals wander | `FREQ_CORR`, host-side tracking |
-| BLOC not yet run on ESP32 | integration effort | measured in phase 0 before the frame path depends on it |
 | Host licence, SDRk priority | release planning | owner's decisions (section 8) |
 | Radio regulations | legal | TX only at minimum level, short range or into a load, during tests |
