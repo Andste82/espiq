@@ -56,6 +56,9 @@ The chip documents are the specification; this table only decides the order.
 | ESP32 | [HW], `HARDWARE-ACCESS-ESP32.md` | yes: bank exchange + CIC2/FIR on core 1 (ESP32 §3, §8) | streamed TX, core 1 as sample clock (ESP32 §10) | B |
 | S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
+The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board, at a fixed
+921 600 baud (ESP32 §9). A faster bridge on UART2 is a build option.
+
 Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
 
 ### 2.2 Differences the structure has to absorb

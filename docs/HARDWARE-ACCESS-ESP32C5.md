@@ -1155,7 +1155,8 @@ the carrier is gone within 0.8 s after the host process dies) and by the RWDT, w
 
 Minimum level, short bursts, HackRF as the receiver at close range, never into an antenna at power. Every radiating
 command under the RWDT (2.7), argument limits in firmware (amplitude ≤ 200, duration limits, 5 GHz frequency whitelist),
-and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [HW]
+and a dead-man stop on streams. After an exception, `abort()`, `esp_restart()` or a hang with interrupts masked during
+a transmission the chip restarts by itself and is ready within 3.6 s; the carrier is then gone. [HW]
 
 ---
 

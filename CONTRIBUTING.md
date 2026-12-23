@@ -59,8 +59,16 @@ What changed, what went wrong on the way and how a test run went belongs in the 
 outdated, replace it; don't add a note about how it used to be.
 
 **The one exception: approaches that turned out not to work or not to be worth it.** Write those down with the numbers
-and the reason, so nobody has to find out again. They go into the hardware document of the chip (ESP32-C5: section
-11.2).
+and the reason, so nobody has to find out again. They go into the hardware document of the chip (section 11.2).
+
+**A hardware document is not a dump for test results.** Before you add a line, ask two questions:
+
+1. Does somebody need it to write a clean implementation? That means a register, an order of steps, a limit, a rule with
+   its reason, or a measured value to plan with.
+2. Does it stop somebody from repeating an optimisation that failed?
+
+If both answers are no, leave it out. That goes for mishaps while measuring, quirks of the test setup, how long or how
+often a test ran, and bugs that are fixed.
 
 Two more rules:
 
