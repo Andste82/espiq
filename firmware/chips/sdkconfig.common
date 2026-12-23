@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
-# Options shared by all chips. Reasons: docs/HARDWARE-ACCESS-C5.md §2.3, §2.7 and PLAN.md 6.
+# Options shared by all chips. Reasons: docs/HARDWARE-ACCESS-ESP32C5.md §2.3, §2.7 and PLAN.md 6.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000
 # masked hot loops starve both watchdogs; the RTC watchdog guards transmitting paths instead

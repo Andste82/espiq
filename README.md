@@ -31,7 +31,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Duplex** | half |
 | **Interface** | USB (Full Speed, built into the chip) |
 | **Throughput** | about 0.8 MB/s each way |
-| **Details** | [`HARDWARE-ACCESS-C5.md`](docs/HARDWARE-ACCESS-C5.md) |
+| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) |
 
 ## Quick start
 

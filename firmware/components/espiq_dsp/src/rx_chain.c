@@ -3,7 +3,7 @@
  * The receive chain behind the CIC2: second CIC2, halfbands, conversion to the wire format.
  *
  * Budget: the CIC2 leaves about 3 cycles per raw word at 20 MSa/s and 240 MHz. The same chain with two halfbands took
- * 1.51 cycles per raw word on the ESP32-C5 (HARDWARE-ACCESS-C5.md 8.5).
+ * 1.51 cycles per raw word on the ESP32-C5 (HARDWARE-ACCESS-ESP32C5.md 8.5).
  *
  * Scaling: all stages after the second CIC2 work at raw * 32 (full scale 2^14). The halfbands' absolute coefficient
  * sums are below 1.52, so their Q14 accumulators stay below 2^30.
@@ -13,8 +13,8 @@
 #include "espiq/dsp.h"
 #include "espiq/platform.h"
 
-/* Halfband coefficients in Q14 (HARDWARE-ACCESS-C5.md 8.5). The centre tap is 0.5 and the even taps are zero, so only
- * the side taps at the distances 1, 3, 5, ... are stored. */
+/* Halfband coefficients in Q14 (HARDWARE-ACCESS-ESP32C5.md 8.5). The centre tap is 0.5 and the even taps are zero,
+ * so only the side taps at the distances 1, 3, 5, ... are stored. */
 static const int16_t hb_wide[] = {4755, -694};                              /* pass 0.1, stop 0.4 of the input rate */
 static const int16_t hb_sharp[] = {5161, -1580, 796, -431, 223, -118};      /* pass 0.2, stop 0.3 of the input rate */
 

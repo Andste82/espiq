@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * ESP32-C5 RX engine (docs/HARDWARE-ACCESS-C5.md): snapshot through the vendor's dump function (§3.3) and gap-free
+ * ESP32-C5 RX engine (docs/HARDWARE-ACCESS-ESP32C5.md): snapshot through the vendor's dump function (§3.3) and gap-free
  * capture with bank rotation (§3.6).
  */
 #include "c5.h"

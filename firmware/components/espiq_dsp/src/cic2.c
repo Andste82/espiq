@@ -3,7 +3,7 @@
  * First decimator: adds the 10-bit I/Q words in pairs, then a second-order CIC with R = 12 or 16 pairs.
  *
  * Budget: 12 cycles per raw word at 20 MSa/s and 240 MHz. Raw words take 7.6 on the ESP32-C5, words added in pairs by
- * the hardware 3.7 (HARDWARE-ACCESS-C5.md 8.3).
+ * the hardware 3.7 (HARDWARE-ACCESS-ESP32C5.md 8.3).
  *
  * Raw words: u = (word & 0xfffff) ^ 0x80200 turns both fields into offset binary (value + 512). One integrator pair
  * then runs on the whole u, which is P = I + 1024 * Q, and a second pair on I alone; Q = (P - I) >> 10.

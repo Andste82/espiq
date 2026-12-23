@@ -54,7 +54,7 @@ static uint32_t cic2_model(int64_t *x, uint32_t n, uint32_t r, int shift)
     return fir_model(x, n, h, 2 * r - 1, r, r - 1, shift);
 }
 
-/* Full tap lists, written out from HARDWARE-ACCESS-C5.md 8.5 */
+/* Full tap lists, written out from HARDWARE-ACCESS-ESP32C5.md 8.5 */
 static const int64_t wide_taps[7] = {-694, 0, 4755, 8192, 4755, 0, -694};
 static const int64_t sharp_taps[23] = {-118, 0, 223, 0, -431, 0, 796, 0, -1580, 0, 5161, 8192,
                                        5161, 0, -1580, 0, 796, 0, -431, 0, 223, 0, -118};

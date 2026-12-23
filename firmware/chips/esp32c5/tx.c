@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * ESP32-C5 TX engine (docs/HARDWARE-ACCESS-C5.md §10): the playback engine reads raw words from one of the two capture
- * banks and starts again at the end of the buffer.
+ * ESP32-C5 TX engine (docs/HARDWARE-ACCESS-ESP32C5.md §10): the playback engine reads raw words from one of the two
+ * capture banks and starts again at the end of the buffer.
  *
  * Loop: one buffer, no CPU at all.
  * Continuous: the engine goes round a ring that exists in both banks. It reads bank A while the CPU writes what comes

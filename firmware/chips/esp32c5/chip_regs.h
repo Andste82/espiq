@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * ESP32-C5 registers and memory constants used by ESPIQ. Every value names its source tag and the section of
- * docs/HARDWARE-ACCESS-C5.md. Plain integer literals, so linker scripts and the reservation macro can use them.
+ * docs/HARDWARE-ACCESS-ESP32C5.md. Plain integer literals, so linker scripts and the reservation macro can use them.
  */
 #ifndef ESPIQ_C5_REGS_H
 #define ESPIQ_C5_REGS_H

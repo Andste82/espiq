@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * Private PHY and RF-test symbols of the ESP32-C5 binary libraries, for ESP-IDF v6.1 (PLAN.md 2.3). Declarations
- * only; behaviour and sources in docs/HARDWARE-ACCESS-C5.md §2.5, §6, §7. Nothing outside the chip includes this.
+ * only; behaviour and sources in docs/HARDWARE-ACCESS-ESP32C5.md §2.5, §6, §7. Nothing outside the chip includes this.
  */
 #ifndef ESPIQ_C5_PHY_PRIVATE_H
 #define ESPIQ_C5_PHY_PRIVATE_H

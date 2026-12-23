@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * ESP32-C5 radio: bring-up without the Wi-Fi stack, tuning with the kHz PLL offset, RX gain.
- * Sequences and facts: docs/HARDWARE-ACCESS-C5.md §2.5 (bring-up), §6.1-6.2 (tuning), §7.1 (gain).
+ * Sequences and facts: docs/HARDWARE-ACCESS-ESP32C5.md §2.5 (bring-up), §6.1-6.2 (tuning), §7.1 (gain).
  */
 #include "c5.h"
 

@@ -6,10 +6,10 @@ plus a generic host side, so that the devices work with existing SDR software.
 | Document | Content |
 |---|---|
 | `PROTOCOL.md` | the host protocol: the only contract between firmware and host, chip-independent |
-| `HARDWARE-ACCESS-<CHIP>.md` | one per chip: registers, memory, PHY calls, measured behaviour, open questions |
+| `HARDWARE-ACCESS-<CHIP>.md` | one per chip, `<CHIP>` as Espressif names it (`ESP32C5`): registers, memory, PHY calls, measured behaviour, open questions |
 | `PLAN.md` (this) | architecture, project structure, build, runtime model, rules, tests, phases |
 
-Chip numbers are not repeated here; the plan points to the chip documents (`C5 §n` = `HARDWARE-ACCESS-C5.md`
+Chip numbers are not repeated here; the plan points to the chip documents (`C5 §n` = `HARDWARE-ACCESS-ESP32C5.md`
 section n). Licence: GPL-3.0-or-later with a linking exception for Espressif's binary libraries (`LICENSE`,
 `LICENSE-EXCEPTION.md`).
 
@@ -49,11 +49,12 @@ The chip documents are the specification; this table only decides the order.
 
 | Chip | Basis | RX continuous | TX | Tier |
 |---|---|---|---|---|
-| **ESP32-C5** | [HW], `HARDWARE-ACCESS-C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
+| **ESP32-C5** | [HW], `HARDWARE-ACCESS-ESP32C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
 | ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (`ESP32SDR`: the engine signals "done", nothing is sent); to verify | A (TX conditional) |
-| ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
+| ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-ESP32S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
 | ESP32-C6, C61 | [Ref], documents to be written | ring [Ref] | [Open] | B |
-| ESP32, S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
+| ESP32 | [HW], `HARDWARE-ACCESS-ESP32.md` | yes: bank exchange + CIC2/FIR on core 1 (ESP32 §3, §8) | streamed TX, core 1 as sample clock (ESP32 §10) | B |
+| S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
 Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
 

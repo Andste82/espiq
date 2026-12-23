@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * ESP32-C5 capabilities over USB-Serial/JTAG (PROTOCOL.md 6.3, 6.4). Every number comes from
- * docs/HARDWARE-ACCESS-C5.md, section given. Alias rejection of the continuous profiles: §8.8, §8.9; load: §8.9.
+ * docs/HARDWARE-ACCESS-ESP32C5.md, section given. Alias rejection of the continuous profiles: §8.8, §8.9; load: §8.9.
  */
 #include "c5.h"
 
