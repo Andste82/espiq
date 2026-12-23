@@ -568,6 +568,8 @@ offset size field
 - The host keeps its fill level (`sent − estimated play`) near a target (recommended: half of `ring`) and never sends
   indices ≥ `credit`. Between reports it estimates `play` from the last report and the stream rate.
 - All indices count samples at the profile rate (the rate the host sends), not at the hardware's output rate.
+- Frames should carry at least 512 bytes, best a multiple of 512: a device may keep them in blocks of that size, and
+  many short frames can then use up its memory before `credit` is reached. What finds no room becomes a gap (`lost`).
 
 ### 10.3 Device rules for TX `DATA`
 
@@ -600,8 +602,10 @@ Zeros mean RF silence with the transmitter on; old data are never repeated.
   loading. When `contig = N` the device starts output (`RUNNING`) and repeats the buffer without gaps.
 - Periodic bursts (a loaded buffer played every period, silent in between) are not part of 1.0; a later minor version
   can add them as a new profile flag when a device needs them.
-- While running, `TXSTAT.play` is the index within the buffer (0 … N−1). After `TX_REPEAT` repetitions (if not 0)
-  the stream ends with `ENDED`.
+- `DIG_GAIN` may change during the playback if it is a live setting: the device then plays the same buffer at the new
+  level.
+- While running, `TXSTAT.play` is the index within the buffer (0 … N−1), or 0 if the device cannot know it. After
+  `TX_REPEAT` repetitions (if not 0) the stream ends with `ENDED`.
 
 ---
 

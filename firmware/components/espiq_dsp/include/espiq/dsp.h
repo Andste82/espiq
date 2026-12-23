@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * espiq_dsp: receive filters and format conversion (PLAN.md 6.4). Host-buildable, no heap, no globals.
+ * espiq_dsp: filters and format conversion (PLAN.md 6.4, 6.5). Host-buildable, no heap, no globals. Receive chain:
  *
  *   raw words -> pairs added -> CIC2 R = 12 or 16 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2)
  *   -> ci16 / ci8
@@ -96,6 +96,50 @@ void espiq_rx_convert(const espiq_rx_chain_t *c, uint32_t first, uint32_t n, voi
 
 /* Converts n raw words to the wire format without filtering (snapshots), at the same scale as espiq_rx_convert(). */
 void espiq_raw_convert(const uint32_t *words, uint32_t n, bool mirrored, uint8_t format, void *dst);
+
+/* ---------- transmit ----------
+ *
+ *   ci16 -> halfband x 2 (sharp) -> halfband x 2 (wide) -> gain, limit -> ramps between the samples -> raw words
+ *
+ * The filters keep images 38 dB below a signal within +-0.4 of the input rate; with the ramps an edge of the band is
+ * 0.4 dB lower than its centre. All functions may run in an interrupt. */
+
+#define ESPIQ_TX_UP    4u     /* samples out of the filters per input sample */
+#define ESPIQ_TX_BLOCK 16u    /* most input samples per espiq_tx_interp() */
+#define ESPIQ_TX_DELAY 8u     /* input samples until a sample has passed the filters completely, rounded up */
+
+typedef struct {
+    int32_t gain;             /* espiq_tx_gain() */
+    int32_t limit;            /* raw amplitude of each rail that is never exceeded */
+    /* Filter inputs, interleaved I, Q: the history (2 * side - 1 samples), then the new block. */
+    int32_t sharp[2 * (11 + ESPIQ_TX_BLOCK)], wide[2 * (3 + 2 * ESPIQ_TX_BLOCK)];
+} espiq_tx_interp_t;
+
+/* The factor for espiq_tx_interp_t.gain: a sample of ESPIQ_TX_FULL_SCALE becomes the raw amplitude raw (<= 180),
+ * lowered by cdb <= 0 (1/100 dB). Uses floating point: not for interrupts. */
+#define ESPIQ_TX_FULL_SCALE 16384
+int32_t espiq_tx_gain(int32_t raw, int32_t cdb);
+
+void espiq_tx_interp_init(espiq_tx_interp_t *c, int32_t gain, int32_t limit);
+
+/* Filters n <= ESPIQ_TX_BLOCK samples (interleaved I, Q; NULL: zeros) and writes ESPIQ_TX_UP * n points. A point holds
+ * both rails, I + Q * 2^16, each raw * 64. */
+void espiq_tx_interp(espiq_tx_interp_t *c, const int16_t *in, uint32_t n, int32_t *points);
+
+/* The same for 8-bit samples (full scale 128) at half the cost; images 3 dB higher. One state must not see both. */
+void espiq_tx_interp8(espiq_tx_interp_t *c, const int8_t *in, uint32_t n, int32_t *points);
+
+/* Draws n ramps of 1 << steps_log2 steps, each held for hold words. Ramp k goes from s[k] to s[k + 1], so s holds n + 1
+ * points. The held steps leave images around multiples of the step rate, at 1 / (step rate / signal frequency) of the
+ * signal. */
+void espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold, uint32_t *words);
+
+/* Converts n samples in the wire format directly to raw words (buffers that are played in a loop). */
+void espiq_tx_raw(const void *src, uint8_t format, uint32_t n, int32_t gain, int32_t limit, uint32_t *words);
+
+/* Doubles the rate of a buffer that is played in a loop: n >= 12 raw words become 2 * n, in place. The filter (sharp)
+ * goes round, so the loop's end joins its beginning. */
+void espiq_tx_double(uint32_t *words, uint32_t n, int32_t limit);
 
 #ifdef __cplusplus
 }

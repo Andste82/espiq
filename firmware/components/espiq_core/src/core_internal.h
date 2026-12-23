@@ -27,6 +27,14 @@ void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason);
 void espiq_stream_changed(espiq_core_t *c, uint8_t sid, bool retuned);
 void espiq_stream_restart(espiq_core_t *c, uint8_t sid);
 
+/* tx.c. start switches the transmitter on and enters PREBUF; the settings and the epoch are the caller's. */
+uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t prebuf, uint32_t repeat);
+void espiq_tx_stop(espiq_core_t *c);      /* transmitter off, samples released, receive streams tuned again */
+void espiq_tx_data(espiq_core_t *c, const espiq_frame_t *f);
+void espiq_tx_run(espiq_core_t *c, uint8_t sid);  /* until the stream ends */
+void espiq_tx_report(espiq_core_t *c, uint8_t sid);   /* TXSTAT */
+void espiq_tx_set_gain(espiq_core_t *c, uint8_t sid);   /* DIG_GAIN changed during the stream */
+
 /* caps.c */
 uint16_t espiq_cmd_get_info(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);
 uint16_t espiq_cmd_get_caps(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w);

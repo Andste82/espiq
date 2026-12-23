@@ -69,7 +69,7 @@ typedef struct {
     uint32_t max_samples, length_multiple;
     uint32_t native_num, native_den;
     uint16_t load_permille;
-    uint8_t r1, r2_log2, halfbands;   /* PF_CONTINUOUS: receive chain (espiq/dsp.h) */
+    uint8_t r1, r2_log2, halfbands;   /* RX, PF_CONTINUOUS: receive chain (espiq/dsp.h) */
     uint16_t bands;            /* bit n = valid in band n */
     const char *name;
 } espiq_profile_t;
@@ -152,8 +152,42 @@ typedef struct {
     const espiq_rx_stats_t *stats;
 } espiq_rx_engine_t;
 
-/* phase 3; NULL until then */
-typedef struct espiq_tx_engine espiq_tx_engine_t;
+/* Where a transmit engine gets the samples of a continuous stream. */
+typedef struct {
+    void *ctx;
+    /* Filters the next n samples and writes ESPIQ_TX_UP * n points (espiq_tx_interp()). Never fails: what has not
+     * arrived is zero. Called from the engine's interrupt. */
+    void (*pull)(void *ctx, uint32_t n, int32_t *out);
+    void (*relay)(void);                /* call it at least every 40 us of a longer interrupt; NULL: not needed */
+} espiq_tx_source_t;
+
+/* Counts of the last continuous transmit stream. A segment is one bank hand-off. */
+typedef struct {
+    uint32_t segments;
+    uint32_t late;                      /* hand-offs that came too late: old samples went out for a moment */
+    int32_t margin_min;                 /* words left at the worst one */
+    uint64_t cycles_busy, cycles_total;
+} espiq_tx_stats_t;
+
+/* Transmitting. on() ... off() brackets everything that radiates. All functions are called from the control task; the
+ * engine plays by itself (interrupt or hardware). */
+typedef struct {
+    int32_t raw_full, raw_limit;        /* raw amplitude at the linear limit (CAP_LEVEL), and the one never exceeded */
+    /* The transmitter on, at hz, silent. Slow (C5: 100 ms). Arms a hardware watchdog that resets the chip unless feed()
+     * is called at least once a second. */
+    espiq_err_t (*on)(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
+    void (*off)(void);                  /* stops everything, also without on() */
+    void (*feed)(void);
+    /* PF_LOOP: the caller writes n raw words to loop_buffer(), then loop_play() plays them until off(), or repeats
+     * times (0: endless). Called again during playback, both exchange the content without a break (repeats is ignored
+     * then). */
+    uint32_t *(*loop_buffer)(void);
+    espiq_err_t (*loop_play)(const espiq_profile_t *p, uint32_t n, uint32_t repeats);
+    bool (*loop_done)(void);            /* the repeats are over */
+    /* PF_CONTINUOUS: plays from the source until off(). *latency: samples between a pull and the antenna, at most. */
+    espiq_err_t (*stream_start)(const espiq_profile_t *p, const espiq_tx_source_t *source, uint32_t *latency);
+    const espiq_tx_stats_t *stats;
+} espiq_tx_engine_t;
 
 /* An address range REG_READ/REG_WRITE may touch. The list ends with an entry of size 0. */
 typedef struct { uint32_t base, size; } espiq_reg_window_t;

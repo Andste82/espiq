@@ -44,6 +44,19 @@
 #define C5_GAIN_INDEX_MAX     81           /* highest calibrated index per the register's [14:8] field */
 #define C5_GAIN_AGC_INDEX     82           /* phy_force_rx_gain(0, 82) re-enables the AGC */
 
+/* §10.3, §10.4 playback engine [HW]; its source and divider share the dump engine's mode register */
+#define C5_PLAY_REG              0x600a900cu
+#define C5_PLAY_RUN              (1u << 31)
+#define C5_PLAY_LOOP             (1u << 19)
+#define C5_PLAY_HALF             (1u << 17)   /* 40 instead of 80 MSa/s; no slower rate exists */
+#define C5_PLAY_MAX              15678u       /* words that fit into the upper half of either bank */
+#define C5_DUMP_MODE_SOURCE_MASK 0x01fe0000u
+#define C5_DUMP_SOURCE_PLAY      (3u << 17)
+#define C5_TX_SCALE_REG          0x600a0c04u
+#define C5_TX_SCALE_MASK         0x00ffff00u
+#define C5_TX_SCALE              0x000f0f00u
+#define C5_TX_BACKOFF            200          /* 0.25 dB; only for the moment of the test tone (§10.2) */
+
 /* §6.2 RF PLL offset field in the PHY's private state [RE]/[HW] */
 #define C5_PHY_PARAM_PLL_OFFSET_KHZ 30     /* byte offset of an int16, kHz */
 

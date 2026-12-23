@@ -98,6 +98,29 @@ def carrier(hz, amp, seconds, on=True):
             p.wait(5)
 
 
+def hackrf_reset():
+    """Under WSL the HackRF sometimes delivers nothing until its USB link is reset. Not while anybody has it open."""
+    import fcntl, glob
+    for d in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            with open(d + "/idVendor") as v, open(d + "/busnum") as b, open(d + "/devnum") as n:
+                if v.read().strip() != "1d50":
+                    continue
+                node = "/dev/bus/usb/%03d/%03d" % (int(b.read()), int(n.read()))
+        except OSError:
+            continue
+        for link in glob.glob("/proc/[0-9]*/fd/*"):
+            try:
+                if os.readlink(link) == node:
+                    sys.exit("the HackRF is in use by process " + link.split("/")[2])
+            except OSError:
+                pass
+        fd = os.open(node, os.O_WRONLY)
+        fcntl.ioctl(fd, 0x5514, 0)               # USBDEVFS_RESET
+        os.close(fd)
+        time.sleep(0.5)
+
+
 def finish():
     print("%d failures" % len(failures))
     sys.exit(1 if failures else 0)

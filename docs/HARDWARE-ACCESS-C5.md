@@ -72,7 +72,7 @@ The probe stream formats used during the analysis (`STREAM`, `TXF`) are probe-on
 | RX DSP | on the CPU: CIC2 at 9.0 cycles/word plus optional halfbands | [HW] |
 | Tuning | `phy_set_chanfreq(MHz)` plus an int16 kHz offset in `phy_param+30`, 1 kHz steps, RX and TX | [HW] |
 | TX | looped playback of up to 16 383 IQ words at 80 or 40 MSa/s; CPU-paced writes to a DC register at ≤ 4 MS/s | [HW] / [Ref] (40 MSa/s) |
-| Host link | USB-Serial/JTAG (Full Speed, fixed CDC-ACM): ≈ 0.8 MB/s chip → host, ≈ 0.5 MB/s host → chip | [HW] |
+| Host link | USB-Serial/JTAG (Full Speed, fixed CDC-ACM): ≈ 0.8 MB/s chip → host, ≈ 0.9 MB/s host → chip | [HW] |
 | Modem register base | `0x600a0000`. Offsets inside the block match the ESP32-S31 block at `0x20100000` | [RE] |
 
 ---
@@ -997,6 +997,7 @@ lost nothing, but several in a row can.
 | Profile 5, ci8, 5500 MHz, same | 187 500 032 | 0 |
 | Profile 6, ci8, 5500 MHz, pair filter, 2026-12-23 | 249 997 312 | 0 |
 | Profile 6, ci8, 2440 MHz, same | 249 993 216 | **6 656 dropped** (16 ms), 0 missed deadlines; cause not proven, see below |
+| Profile 6, ci8, 2440 MHz, repeated with the PC otherwise idle | 249 992 704 | 0 lost, 0 missed deadlines |
 | Profile 5, ci8, 5500 MHz, same | 187 494 400 | 0 |
 | Profile 0, ci16, 2440 MHz, same | 46 874 368 | 0 |
 
@@ -1054,7 +1055,9 @@ Host → chip, probe `SINK n` (600 000 B; chip reads blocking with `usb_serial_j
 
 `vTaskDelay(1)` polling instead of a blocking read: at most 460 kB/s.
 
-→ capability: chip → host ≈ 0.8 MB/s, host → chip ≈ 0.5 MB/s.
+The limit is the driver, not the port: reading the FIFO directly gives 900–928 kB/s (10.9). [HW]
+
+→ capability: chip → host ≈ 0.8 MB/s, host → chip ≈ 0.5 MB/s with the driver, ≈ 0.9 MB/s without.
 
 ### 9.3 Polled mode (interrupts masked)
 
@@ -1174,11 +1177,14 @@ Fields [HW] / [Ref] (`zsdr`):
 | 31 | RUN | [HW] |
 | `[27:20]` | repeat count | [Ref] (writable [HW]) |
 | 19 | LOOP | [HW] |
-| 18 | DONE (status; not writable) | [Ref] / [HW] |
-| 17 | HALF: 40 MSa/s instead of 80 | [Ref], untested on HW [Open] |
-| `[13:0]` | word count (max 16 383) | [Ref]; 8192 verified [HW] |
+| 18 | DONE (status; not writable, no effect) | [Ref] / [HW] |
+| 17 | HALF: 40 MSa/s instead of 80; the level is 5–6 dB lower than at 80 | [HW] |
+| 14, 16 | overdrive the receiver at the usual level: not to be used | [HW], meaning [Open] |
+| 15 | no visible effect | [HW] |
+| `[13:0]` | word count (max 16 383). It is n, not n − 1: n − 1 gives a phase jump per pass | [HW] |
 
-Writable mask `0x8ffbffff`; the use of bits 14–16 is [Open]. During playback the register reads `0x80082000`
+Writable mask `0x8ffbffff`. The divider bits of `DUMP_MODE` do not change the playback rate, so there is nothing below
+40 MSa/s. [HW] During playback the register reads `0x80082000`
 unchanged. No visible read pointer runs (`0x600a9010`/`+0x14`/`DUMP_CTRL` stay 0). [HW]
 
 Recipe (probe `PLAY2 chan bo ms owner half cnt per sign scale amp`) [HW]:
@@ -1207,10 +1213,10 @@ Bank selection (probe `PLAY3`, tone A in bank 1, tone B in bank 2, 80 MSa/s) [HW
 - **Owner switch during playback** (`0x10200 → 0x10400` after 400 ms, same tone and phase in both banks): phase step per
   205 µs block rms 0.033 rad (0.029 without the switch), max 0.138 rad, no outlier above 0.25 rad (≈ 2.5 samples). Grossly
   phase-continuous when the new bank holds the continuation; single-sample resolution not reached. [HW]
-- Streaming through the playback engine would need 80 M words/s of refill = 3 cycles/word for read, write and loop.
-  Not practical beyond repeating precomputed patterns. [HW-derived]
+- Streaming at 80 MSa/s would need 3 cycles per word for read, write and loop: not practical. At 40 MSa/s with
+  interpolation on the CPU it works (10.9). [HW]
 
-→ capability: tx loop of a preloaded buffer, ≤ 16 383 samples (15 678 in bank 2), 80 MSa/s (40 MSa/s [Ref]).
+→ capability: tx loop of a preloaded buffer, ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s.
 
 ### 10.5 Levels and spectral purity (2.4 GHz, channel 6, scale 15, count 8192, period 64)
 
@@ -1315,7 +1321,78 @@ host client `scripts/txf_host.py`) [HW]:
 → capability: tx stream from the host ≤ ≈ 100 kSa/s ci16 or ≈ 200 kSa/s ci8 input, interpolated to ≤ 1 MS/s (verified
 at 1 MS/s output).
 
-### 10.9 TX safety rules (as practised)
+### 10.9 Streamed TX through the playback engine (firmware)
+
+The firmware does not pace the DC register (10.7). It plays a ring of 15 360 words through both banks at 40 MSa/s
+(`HALF`); code: `chips/esp32c5/tx.c`, `espiq_dsp/src/tx_interp.c`. All values [HW] at 240 MHz unless tagged.
+
+**Ring.** The engine plays one bank while the CPU fills the other. Both hold the same 768 words around the hand-off
+(overlap), so the owner may change anywhere in there: a shift of ± 600 words left no phase step. A tone whose period
+fits the ring hides stale samples, so the test tone has 7 samples per period.
+
+**Timer.** The hand-off is timed by a gptimer. With automatic reload it loses 2.4 ticks per period and drifts out of the
+overlap (8365 of 8681 hand-offs late). With a free-running counter and absolute alarms: late 0, smallest margin
+192–252 words.
+
+**Interpolation.** Two halfbands, then linear ramps to 40 MSa/s. Cycles per input sample: 280 for ci16, 197 for ci8
+(before both I and Q were packed into one register); ramps per point: 242 (16 steps of 8 words), 132 (8 × 8), 67 (4 ×
+8). The BitScrambler cannot write the ramps: the AHB carries at most 40 M words/s, 44.4 M would be needed. [HW-derived]
+
+**USB.** The FIFO holds one packet of 64 bytes, and the host can only send the next one when it is empty. At 833 kB/s a
+packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps. Reading the
+packet length from the length register instead of asking before each byte: 24 instead of 42 cycles per byte. A receive
+loop without a transmitter reaches 928 kB/s without a wrong byte.
+
+| Profile | Load of the output interrupt | 2440 MHz | 5240 MHz |
+|---|---|---|---|
+| 0: 78.125 kSa/s ci16 | 53–60 % | pass | pass |
+| 1: 156.25 kSa/s ci8, 4: ci16 | 72–73 % | pass | pass |
+| 5: 312.5 kSa/s ci8 | 75–76 % | pass | pass |
+| 6: 416.7 kSa/s ci8 | 83 % | pass (with large writes, below) | pass |
+| 2: loop 20 MSa/s, 3: loop 80 MSa/s | – | pass | pass |
+
+"Pass" is `tests/hw/tx_signal.py` with 7 s per streamed profile at −14 dB: frequency, unbroken phase, no lost sample,
+carrier gone afterwards. The level follows `DIG_GAIN` (two steps of 6 dB: 5.5–6.8 dB at 2440 MHz, 5.1 and 6.3 dB at
+5240 MHz). When the host process is killed, the carrier is gone within 0.8 s.
+
+| Relative to the tone | 2440 MHz | 5240 MHz |
+|---|---|---|
+| Carrier | −26…−50 dBc | −24…−30 dBc |
+| Mirror image (HackRF included, 10.5) | −31…−33 dBc | −34…−38 dBc |
+| Strongest image at a multiple of the rate, within ± 1 MHz | ≤ −45 dBc | ≤ −45 dBc |
+
+Profile 6 has ramps of only two steps, 12 words each, so there are further images at ± 3.333 MHz. Tone at 160 kHz (the
+band edge is 166.7 kHz), 2440 MHz: −27.2 dBc below and −36.2 dBc above the carrier (one measurement each; the
+calculation gives −26 dBc for both). `alias_cdb` of this profile is therefore 2600. For the other streamed profiles it
+is calculated (3100), not measured at the band edge [Open].
+
+**Write size on the host.** Profile 6 needs 833 kB/s. With one frame of 2 KiB per `write()` only ≈ 409 of 416.7 kSa/s
+arrive: the reserve of 63 488 samples shrinks steadily and is used up every 6–8 s. Tests of 5 s do not show that; a run
+of 10 minutes had 227 126 samples of underrun. Every write ends with a USB packet that is not full (12 of 64 bytes).
+
+| Frames per write, profile 6, 26 s | Smallest reserve after the start | Underrun |
+|---|---|---|
+| 1 | used up | 2 211 |
+| 4 | 47 355 samples | 0 |
+| 8 (the library) | 51 624 samples | 0 |
+
+The smallest reserve is read from every third line of a log with one line per 2 s. An application that hands over less
+than 16 KiB at a time loses this advantage. Profile 5 keeps its reserve with single frames too.
+
+**Pauses.** After an underrun the library leaves a gap and builds a new reserve: a pause of 0.3 s in profile 6 cost
+79 057 samples of underrun and 24 272 discarded, then the stream went on.
+
+**Watchdog.** With the feeding removed, the RTC watchdog resets the chip during a loop (`RTC_WDT_HPSYS`). The
+receiver delivered nothing in that run, so the end of the carrier rests on 2.7.
+
+**Memory.** ≈ 1.2 KB of internal RAM are free when the firmware is ready. Nothing is allocated afterwards.
+
+**Endurance.** Profile 6, 2440 MHz, 10 minutes, 8 frames per write: 250 000 000 samples, 0 lost, 0 discarded, late 0.
+The 177 samples of underrun lie behind the last sample, before the stop arrived. The other profiles ran for up to 30 s.
+
+→ capability: tx stream from the host up to 416.7 kSa/s ci8 or 156.25 kSa/s ci16, output at 40 MSa/s.
+
+### 10.10 TX safety rules (as practised)
 
 Minimum level, short bursts, HackRF as the receiver at close range, never into an antenna at power. Every radiating
 command under the RWDT (2.7), argument limits in firmware (amplitude ≤ 200, duration limits, 5 GHz frequency whitelist),
@@ -1376,16 +1453,16 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); 10 minutes gap-free in polled mode; up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable; 16 ms lost in one of two 10-minute runs); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
+| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); 10 minutes gap-free in polled mode; up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable; 16 ms lost in one of three 10-minute runs); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
-| TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 MSa/s (40 MSa/s [Ref]) | §10.4 [HW] |
-| TX continuous stream | paced ≤ 4 MS/s output; from host ≤ ≈ 100 kSa/s ci16 / ≈ 200 kSa/s ci8 input, verified at 1 MS/s output | §10.7, §10.8 [HW] |
+| TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s | §10.4 [HW] |
+| TX continuous stream | from the host ≤ 156.25 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
 | TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
 | TX purity | LO leakage −27…−42 dBc, image −30…−40 dBc (HackRF-limited) | §10.5 [HW] |
 | Full duplex (RX while TX) | not tested | [Open] |
-| Host link | USB-Serial/JTAG FS: ≈ 0.84 MB/s up during a stream, ≈ 0.5 MB/s down | §9 [HW] |
+| Host link | USB-Serial/JTAG FS: ≈ 0.84 MB/s up, ≈ 0.83 MB/s down during a stream | §9, §10.9 [HW] |
 | BLE packet TX | no | §11.1 [HW] |
 | Safety | RTC watchdog reset works with IRQs masked and stops the carrier | §2.7 [HW] |
 
@@ -1474,7 +1551,7 @@ shown to lie below the noise at −34.8 dB or better.
 7. Queue depth the host needs (usbip on WSL pauses > 50 ms; native Linux/Windows untested). The single capture of
    constant samples. Channel and gain changes and commands during a stream are answered. (8.6, 8.9)
 8. Cause of the `malloc`-after-engine-start crash (possibly the ROM overwrite). (2.6)
-9. TX: half-rate bit 17 (40 MSa/s) on hardware; bits 14–16 of `0x600a900c`; whether `0x10600` really sums both banks
+9. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks
    (and whether the level tables taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`;
    meaning of the scale register at small amplitudes; bit 25 (I/Q swap per [Ref]) being set in the default
    `0x600a0c08` state. (10.3, 10.4)

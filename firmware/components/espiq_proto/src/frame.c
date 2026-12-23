@@ -118,7 +118,9 @@ static void process(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx)
         if (f.pcrc) {
             f.pcrc_value = get_u32le(b + pos + ESPIQ_HDR_LEN + f.len);
             if (espiq_crc32(0, b + pos + ESPIQ_HDR_LEN, f.len) != f.pcrc_value) {
-                rx->crc_errors++; pos++; rx->discarded_bytes++; rx->resync = true; continue;
+                rx->crc_errors++;
+                rx->data_crc_errors += f.kind == ESPIQ_KIND_DATA;
+                pos++; rx->discarded_bytes++; rx->resync = true; continue;
             }
         } else if (rx->resync) {                                                                 /* step 4 */
             if (used - pos < flen + ESPIQ_HDR_LEN) {
@@ -154,6 +156,32 @@ size_t espiq_rx_feed(espiq_rx_t *rx, const uint8_t *data, size_t n, espiq_frame_
         process(rx, on_frame, ctx);
     }
     return done;
+}
+
+size_t espiq_rx_room(espiq_rx_t *rx, uint8_t **dst)
+{
+    *dst = rx->buf + rx->used;
+    if (rx->used < ESPIQ_HDR_LEN) return ESPIQ_HDR_LEN - rx->used;
+    /* process() leaves a valid header at the start of the buffer */
+    const uint8_t *h = rx->buf;
+    const size_t frame = ESPIQ_HDR_LEN + (size_t)(h[2] | (h[3] << 8)) + ((h[1] & 1u) ? ESPIQ_PCRC_LEN : 0u);
+    return rx->used < frame ? frame - rx->used : frame + ESPIQ_HDR_LEN - rx->used;
+}
+
+void espiq_rx_got(espiq_rx_t *rx, size_t n, espiq_frame_fn on_frame, void *ctx)
+{
+    rx->used += n;
+    process(rx, on_frame, ctx);
+}
+
+bool espiq_rx_take_data(espiq_rx_t *rx, espiq_frame_t *f)
+{
+    if (rx->resync || rx->used != ESPIQ_HDR_LEN || !hdr_parse(rx, rx->buf, f)) return false;
+    if (f->kind != ESPIQ_KIND_DATA) return false;
+    f->pcrc_value = 0;
+    f->payload = NULL;
+    rx->used = 0;
+    return true;
 }
 
 void espiq_rx_idle(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx)

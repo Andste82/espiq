@@ -90,6 +90,41 @@ int espiq_rx_poll(espiq_dev_t *dev, int timeout_ms);
 bool espiq_rx_active(const espiq_dev_t *dev);
 const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *dev);
 
+/* ---------- TX streams (one at a time, never together with RX) ---------- */
+
+/* What the last TXSTAT said (PROTOCOL.md 10.2), plus the host's position. */
+typedef struct {
+    uint32_t epoch;
+    uint8_t state;           /* enum espiq_state */
+    uint8_t format;          /* enum espiq_format, read at the start */
+    uint64_t play, contig, credit;
+    uint64_t underrun, lost, discarded, crc_err;
+    uint64_t sent;           /* index of the next sample to send */
+} espiq_tx_status_t;
+
+typedef struct {
+    uint64_t count;          /* START_COUNT: length of a loop; continuous: 0 = until stopped */
+    uint32_t prebuf;         /* TX_PREBUF, 0 = as much as fits */
+    uint32_t repeat;         /* TX_REPEAT (loop), 0 = until stopped */
+    uint32_t fill;           /* most samples on their way to the antenna, for a short delay; 0 = as many as fit */
+} espiq_tx_start_t;
+
+/* Switches the transmitter on and waits for the first report. A second TX or RX stream must not run. */
+int espiq_tx_start(espiq_dev_t *dev, uint8_t sid, const espiq_tx_start_t *start, uint16_t *status);
+int espiq_tx_stop(espiq_dev_t *dev, uint8_t sid, uint16_t *status);
+
+/* Sends the next n samples in device format as the device has room for them, for up to timeout_ms. Returns the number
+ * sent, which is less when the time is up or the stream has ended, or a negative ESPIQ_E_* code. After a restart of the
+ * stream (a new epoch) the device expects index 0 again; sent follows by itself. After an underrun sent jumps ahead:
+ * the samples go on after a gap of silence. Calls with 16 KiB or more use USB best; the fastest profiles need that. */
+long espiq_tx_write(espiq_dev_t *dev, const void *samples, uint32_t n, int timeout_ms);
+
+/* Receives reports for up to timeout_ms, or until the stream has ended. This also keeps the stream alive: the device
+ * switches off when it hears nothing for 500 ms. */
+int espiq_tx_poll(espiq_dev_t *dev, int timeout_ms);
+bool espiq_tx_active(const espiq_dev_t *dev);
+const espiq_tx_status_t *espiq_tx_status(const espiq_dev_t *dev);
+
 const char *espiq_status_name(uint16_t status);
 
 #ifdef __cplusplus

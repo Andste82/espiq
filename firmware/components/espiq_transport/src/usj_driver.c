@@ -9,11 +9,13 @@
 #include "esp_attr.h"
 #include "espiq/platform.h"
 #include "espiq/transport.h"
+#include "frame_in.h"
 #include "frame_out.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_private/systimer.h"
 #include "hal/systimer_ll.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "soc/usb_serial_jtag_reg.h"
 #include "soc/usb_serial_jtag_struct.h"
 
 /* A control frame waits at most this long for room in the driver's TX buffer. It only runs out when no host reads
@@ -126,6 +128,104 @@ void espiq_usj_polled_interrupts(bool on)
         driver_empty = false;     /* its ISR may have taken bytes from the FIFO */
     }
 }
+
+/* ---------- transmit streams ---------- */
+
+static espiq_fi_t in;
+static uint32_t in_used;              /* bytes of the current packet already read */
+static uint32_t driver_interrupts;
+static volatile bool in_busy = true;  /* the task is in the middle of a frame's bookkeeping, or no TX stream runs */
+
+void espiq_usj_enter_tx(espiq_rx_t *rx, espiq_core_t *core)
+{
+    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    set_frame_size(ESPIQ_FI_BLOCK);
+    driver_interrupts = usb_serial_jtag_ll_get_intr_ena_status();
+    usb_serial_jtag_ll_disable_intr_mask(driver_interrupts);
+    espiq_fi_init(&in, rx, core);
+    in_used = 0;
+    polled = true;
+    driver_empty = false;
+}
+
+void espiq_usj_leave_tx(void)
+{
+    const uint32_t t0 = espiq_cycles();
+    while ((sending || espiq_fo_waiting()) && espiq_cycles() - t0 < DRAIN_CYCLES) espiq_usj_service();
+    polled = false;
+    in_busy = true;
+    espiq_fi_reset(&in);
+    set_frame_size(ESPIQ_USJ_MAX_PAYLOAD);
+    usb_serial_jtag_ll_ena_intr_mask(driver_interrupts);
+}
+
+/* The FIFO holds one packet. The driver asks before every byte whether there is another one, which is half of its cost;
+ * the length of the packet is also in a register. */
+static uint32_t ESPIQ_HOT packet_left(void)
+{
+    if (!usb_serial_jtag_ll_rxfifo_data_available()) { in_used = 0; return 0; }
+    const uint32_t state = REG_READ(USB_SERIAL_JTAG_OUT_EP1_ST_REG);
+    const uint32_t written = (state >> USB_SERIAL_JTAG_OUT_EP1_WR_ADDR_S) & USB_SERIAL_JTAG_OUT_EP1_WR_ADDR_V;
+    return written - 2u - in_used;
+}
+
+static inline void ESPIQ_HOT read_fifo(uint8_t *dst, uint32_t n, uint32_t left)
+{
+    for (uint32_t k = 0; k < n; k++) dst[k] = (uint8_t)USB_SERIAL_JTAG.ep1.val;
+    in_used = left > n ? in_used + n : 0;              /* read empty: whatever comes next is a new packet */
+}
+
+/* Samples from the FIFO straight into their block. At most one packet: 1600 cycles. */
+static inline bool ESPIQ_HOT take_payload(void)
+{
+    uint8_t *dst;
+    const uint32_t room = espiq_fi_payload(&in, &dst), left = room ? packet_left() : 0, n = left < room ? left : room;
+    if (!n) return false;
+    read_fifo(dst, n, left);
+    espiq_fi_took(&in, n);
+    return true;
+}
+
+void ESPIQ_HOT espiq_usj_tx_relay(void)
+{
+    if (!in_busy) take_payload();
+}
+
+void ESPIQ_HOT espiq_usj_tx_receive(void)
+{
+    uint8_t *dst;
+    if (driver_empty) {
+        if (!in.spare) espiq_fi_prepare(&in);
+        for (bool more = true; more;) {
+            const uint32_t state = espiq_irq_mask();
+            more = take_payload();
+            espiq_irq_restore(state);
+        }
+        if (!usb_serial_jtag_ll_rxfifo_data_available()) return;
+    }
+    in_busy = true;
+    __asm__ volatile("" ::: "memory");               /* same core: only the compiler has to keep the order */
+    if (!driver_empty) {                               /* first what the driver had received before the switch */
+        const size_t n = espiq_fi_room(&in, &dst);
+        const int got = usb_serial_jtag_read_bytes(dst, n, 0);
+        if (got > 0) espiq_fi_got(&in, (size_t)got);
+        else driver_empty = true;
+        in_busy = !driver_empty;
+        return;
+    }
+    for (uint32_t left = packet_left(); left;) {
+        const size_t room = espiq_fi_room(&in, &dst);
+        const uint32_t n = left < room ? left : (uint32_t)room;
+        read_fifo(dst, n, left);
+        left -= n;
+        espiq_fi_got(&in, n);
+    }
+    __asm__ volatile("" ::: "memory");
+    in_busy = false;
+}
+
+espiq_block_t *espiq_usj_block_alloc(uint32_t *cap) { return espiq_fi_alloc(cap); }
+void espiq_usj_block_release(espiq_block_t *b) { espiq_fi_release(b); }
 
 /* ---------- frame output ---------- */
 

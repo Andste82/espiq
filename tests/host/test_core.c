@@ -99,7 +99,9 @@ static void setup(void)
                                 .serial = "00:11", .ref_clock_hz = 48000000, .max_payload = 4096,
                                 .transport = ESPIQ_TP_USB_CDC, .boot_id = 0x1234567u};
     espiq_out_t out = {o_begin, o_commit, NULL};
-    espiq_hooks_t hooks = {hook_reboot, h_enter, h_leave, h_interrupts, h_service, h_receive};
+    const espiq_hooks_t hooks = {
+        .reboot = hook_reboot, .stream_enter = h_enter, .stream_leave = h_leave, .stream_interrupts = h_interrupts,
+        .service = h_service, .receive = h_receive};
     memset(&loop, 0, sizeof loop);
     memset(&track, 0, sizeof track);
     CHECK_EQ(espiq_core_init(&core, &fake_chip, &info, &out, &hooks), ESPIQ_OK);

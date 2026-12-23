@@ -49,7 +49,7 @@ The chip documents are the specification; this table only decides the order.
 
 | Chip | Basis | RX continuous | TX | Tier |
 |---|---|---|---|---|
-| **ESP32-C5** | [HW], `HARDWARE-ACCESS-C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback, paced and streamed TX (C5 §10) | A |
+| **ESP32-C5** | [HW], `HARDWARE-ACCESS-C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
 | ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (C5 §11 note); to verify | A (TX conditional) |
 | ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
 | ESP32-C6, C61 | [Ref], documents to be written | ring [Ref] | [Open] | B |
@@ -137,10 +137,9 @@ The engines own the chip's timing loop and call **inline** generic hooks:
   between two harvests (host commands, reports, stop request). A live retune is executed inside `control()`; the chip's
   `tune()` pauses the capture by itself, `control()` then returns `DISCARD`, and the engine reports the time that passed
   as a gap (`PROTOCOL.md` 9.3).
-- `espiq_tx_engine_t`: `ring_memory(&base, &samples)` (the chip supplies the TX ring storage, e.g. a capture bank),
-  `loop_play(profile, buffer, n, repeat, period)`, `stream_run(profile, source, ctl)`: the chip's output loop (paced
-  register writes on C5, bank flip on S3, gate rotation on S31) pulling samples from the generic credit ring
-  (`espiq_tx_pop`).
+- `espiq_tx_engine_t`: `on()` … `off()` bracket everything that radiates, under a hardware watchdog that the core feeds.
+  `loop_buffer()`/`loop_play()` play one buffer of raw words. `stream_start(profile, source)` plays until `off()`; the
+  engine works in its own interrupt and takes filtered samples from the core with `source->pull()`.
 
 Generic code never touches a register; chip code never parses a frame.
 
@@ -312,13 +311,19 @@ raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ 
 ### 6.5 TX pipeline
 
 ```
-transport ─▶ DATA frame parse ─▶ credit ring (index-addressed, zeros for gaps) ─▶ [interpolation] ─▶ chip TX engine
+USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband ×2 ─▶ level ─▶ ramps ─▶ chip TX engine
 ```
 
-- The credit ring and its rules are generic (`PROTOCOL.md` 10); the C5 probe's framed TX stream proved the model
-  (C5 §10).
-- The chip engine plays at its own output rate; generic interpolation (`espiq_dsp`) bridges the profile rate and the
-  engine rate where needed.
+- **No copy on the way**: the transport reads the payload of a `DATA` frame straight from the FIFO into BLOC blocks
+  (`frame_in.c`). The core only links them (the link lies in the block's headroom); the engine's interrupt reads the
+  samples there, and the control task releases a block when the interrupt has moved on to the next one. Gaps need no
+  memory: they are missing indices, played as zeros.
+- Credit, gap and dead-man rules are generic (`PROTOCOL.md` 10, `espiq_core/src/tx.c`). Two contexts share the list
+  without a lock: the task appends at one end, the interrupt advances at the other.
+- During a TX stream only the port's own interrupts are off and the task polls it; the engine's timer interrupt does the
+  output. So a long command or a slow block in PSRAM cannot disturb it.
+- Every RX profile has a TX profile with the same id, rate and formats; RX snapshots correspond to TX loops.
+- Generic interpolation (`espiq_dsp/src/tx_interp.c`) bridges the profile rate and the engine's rate.
 - Underrun plays zeros; the transmitter is switched off on stop, dead-man, fault or watchdog.
 
 ### 6.6 Settings and capabilities
@@ -438,6 +443,8 @@ then profiles one by one as their tests pass.
 | Memory traps (ROM-reserved areas, allocation during capture) | silent corruption, later crashes | reservations and linker guards per chip; no allocation during streams; fill limits in the chip layer |
 | Interrupt-masked loops | missed USB events, watchdog trips | polled transport with bounded service per block; RTC watchdog only; TX dead-man |
 | The S31 PARLIO stream skips samples at rates below its clock (S31 §3) | aliasing at its high rates | fold test; such profiles carry their measured `alias_cdb` and are not profile 0 |
+| Host pauses while a fast TX profile runs (C5 §10.9: profile 6 needs ≈ 90 % of the USB port) | gaps in the signal | reserve on the device; several frames per write; after an underrun the library leaves a gap and builds the reserve again; slower profiles have more room |
+| Little internal RAM left on the C5 (≈ 1.2 KB, C5 §10.9) | no room for further tasks or drivers | static memory only; cold data in PSRAM; the ready line reports what is free |
 | Crystal drift (C5 §6) | narrow-band signals wander | `FREQ_CORR`, host-side tracking |
 | BLOC not yet run on ESP32 | integration effort | measured in phase 0 before the frame path depends on it |
 | Host licence, SDRk priority | release planning | owner's decisions (section 8) |

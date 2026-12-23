@@ -10,6 +10,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "freertos/task.h"
+#include "hal/wdt_hal.h"
 #include "soc/rtc.h"
 
 static char serial[18];
@@ -42,4 +43,31 @@ void espiq_platform_reboot(uint8_t mode)
     (void)mode;
     vTaskDelay(pdMS_TO_TICKS(20));   /* let the transport send the RSP */
     esp_restart();
+}
+
+void espiq_watchdog_start(uint32_t ms)
+{
+    wdt_hal_context_t c = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_init(&c, WDT_RWDT, 0, false);
+    const uint32_t ticks = (uint32_t)((uint64_t)ms * rtc_clk_slow_freq_get_hz() / 1000u);
+    wdt_hal_write_protect_disable(&c);
+    wdt_hal_config_stage(&c, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_SYSTEM);
+    wdt_hal_enable(&c);
+    wdt_hal_write_protect_enable(&c);
+}
+
+void espiq_watchdog_feed(void)
+{
+    wdt_hal_context_t c = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&c);
+    wdt_hal_feed(&c);
+    wdt_hal_write_protect_enable(&c);
+}
+
+void espiq_watchdog_stop(void)
+{
+    wdt_hal_context_t c = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&c);
+    wdt_hal_disable(&c);
+    wdt_hal_write_protect_enable(&c);
 }

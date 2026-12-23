@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * SoapyESPIQ on hardware, used like an SDR application does. Receive only.
+ * SoapyESPIQ on hardware, used like an SDR application does. The transmit direction: soapy_tx.cpp.
  *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_rx [seconds]
  */
 #include <SoapySDR/Device.hpp>

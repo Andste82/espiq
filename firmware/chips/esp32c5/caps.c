@@ -71,6 +71,47 @@ static const espiq_level_cap_t rx_levels[] = {
     {.band = ESPIQ_BAND_ALL, .format = ESPIQ_FMT_CI8, .full_scale = 128},
 };
 
+/* ---------- TX (§10): the same rates and formats as RX ---------- */
+
+/* §10.10: only channels free for Wi-Fi equipment indoors; 5 GHz verified at 5240 MHz */
+static const espiq_band_t tx_bands[] = {
+    {.min_hz = 2402000000ull, .max_hz = 2480000000ull, .default_hz = 2440000000ull, .step_hz = 1000, .verified = 0},
+    {.min_hz = 5170000000ull, .max_hz = 5250000000ull, .default_hz = 5240000000ull, .step_hz = 1000, .verified = 0},
+};
+
+/* usable: +-0.4 of the rate; alias_cdb: the strongest image, calculated for the edge of that band: the steps
+ * of the ramps (espiq/dsp.h, §10.9). load: the output's interrupt and USB, measured. */
+#define TX_STREAM(id_, num, den, fmts, def, frame, usable, alias, load, extra, text)                                   \
+    {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .alias_cdb = alias,                          \
+     .flags = ESPIQ_PF_CONTINUOUS | (extra), .formats = fmts, .default_format = def, .frame_default = frame,           \
+     .frame_multiple = 1, .length_multiple = 1, .native_num = 40000000, .native_den = 1, .load_permille = load,        \
+     .bands = 0x3, .name = text}
+/* The counterparts of the RX snapshots. usable: the analog filter, as in RX. */
+#define TX_LOOP(id_, rate, native, most, least, alias, text)                                                           \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = alias, .flags = ESPIQ_PF_LOOP, \
+     .formats = CI16 | CI8, .default_format = ESPIQ_FMT_CI16, .frame_default = 256, .frame_multiple = 1,               \
+     .max_samples = most, .length_multiple = least, .native_num = native, .native_den = 1, .bands = 0x3, .name = text}
+#define CI16 (1u << ESPIQ_FMT_CI16)
+#define CI8  (1u << ESPIQ_FMT_CI8)
+#define EXP  ESPIQ_PF_EXPERIMENTAL
+static const espiq_profile_t tx_profiles[] = {
+    TX_STREAM(0, 78125, 1, CI16 | CI8, ESPIQ_FMT_CI16, 256, 62500, 3100, 600, 0, "78.125 kSa/s"),
+    TX_STREAM(1, 156250, 1, CI8, ESPIQ_FMT_CI8, 512, 125000, 3100, 660, 0, "156.25 kSa/s"),
+    TX_STREAM(4, 156250, 1, CI16, ESPIQ_FMT_CI16, 256, 125000, 3100, 735, EXP, "156.25 kSa/s 16 bit"),
+    TX_STREAM(5, 312500, 1, CI8, ESPIQ_FMT_CI8, 512, 250000, 3100, 760, EXP, "312.5 kSa/s"),
+    TX_STREAM(6, 1250000, 3, CI8, ESPIQ_FMT_CI8, 512, 333333, 2600, 835, EXP, "416.667 kSa/s"),
+    TX_LOOP(2, 20000000, 40000000, 7680, 4, 3600, "20 MSa/s loop"),
+    TX_LOOP(3, 80000000, 80000000, 15360, 4, 0, "80 MSa/s loop"),
+};
+
+static const uint16_t tx_live[] = {ESPIQ_KEY_DIG_GAIN};
+
+/* §10.5: ESPIQ_TX_FULL_SCALE becomes the amplitude 150 of 511, the end of the linear range */
+static const espiq_level_cap_t tx_levels[] = {
+    {.band = ESPIQ_BAND_ALL, .format = ESPIQ_FMT_CI16, .full_scale = 16384},
+    {.band = ESPIQ_BAND_ALL, .format = ESPIQ_FMT_CI8, .full_scale = 128},
+};
+
 static const espiq_stream_caps_t streams[] = {{
     .dir = 0, .name = "rx",
     .bands = rx_bands, .n_bands = 2,
@@ -81,12 +122,21 @@ static const espiq_stream_caps_t streams[] = {{
     .tune_us = 3500, .band_change_us = 3500,  /* §8.9: longest gap during a stream */
     .levels = rx_levels, .n_levels = 2,
     .dc_modes = 1u << 1, .iq_modes = 1u << 1, /* chip calibration only */
+}, {
+    .dir = 1, .name = "tx",
+    .bands = tx_bands, .n_bands = 2,
+    .profiles = tx_profiles, .n_profiles = sizeof tx_profiles / sizeof tx_profiles[0],
+    .live_keys = tx_live, .n_live_keys = 1,
+    .tune_us = 110000, .band_change_us = 110000,   /* §10.2: every start brings the chain up anew */
+    .tx_ring = 65536, .tx_reserve = 2048,
+    .levels = tx_levels, .n_levels = 2,
+    .dc_modes = 1u << 1, .iq_modes = 1u << 1,
 }};
 
 static const espiq_caps_t caps_usj = {
-    .streams = streams, .n_streams = 1,
-    .full_duplex = 0,
-    .throughput_up = 840000, .throughput_down = 500000,   /* up §8.9, down §9.2 */
+    .streams = streams, .n_streams = 2,
+    .full_duplex = 0, .switch_us = 110000,
+    .throughput_up = 840000, .throughput_down = 830000,   /* up §8.9, down §10.9 */
 };
 
 const espiq_caps_t *c5_caps(uint8_t transport)

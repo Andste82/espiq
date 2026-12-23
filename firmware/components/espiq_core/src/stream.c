@@ -55,7 +55,8 @@ static void send_sinfo(espiq_core_t *c, uint8_t sid)
 
 void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason)
 {
-    send_sinfo(c, sid);
+    if (c->caps->streams[sid].dir == 1) espiq_tx_report(c, sid);
+    else send_sinfo(c, sid);
     size_t cap;
     uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_EVT, &cap);
     if (!p || cap < 6) { c->dropped_out++; return; }
@@ -74,37 +75,50 @@ uint16_t espiq_cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, esp
     if (espiq_stream_active(c, sid)) return ESPIQ_ST_STATE;
     if (c->run.in_loop) return ESPIQ_ST_BUSY_RADIO;   /* STOP and START in one packet: the engine still runs */
 
+    const espiq_stream_caps_t *s = &c->caps->streams[sid];
     uint64_t count = 0;
+    uint32_t prebuf = 0, repeat = 0;
     espiq_ir_t r;
     espiq_item_t it;
     espiq_ir_init(&r, a + 1, n - 1);
     while (espiq_ir_next(&r, &it)) {
         if (it.scope != sid) return espiq_fail(w, ESPIQ_ST_BAD_FRAME, it.key, it.scope, 0);
-        if (it.key != ESPIQ_KEY_START_COUNT) return espiq_fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, sid, 0);
-        if (it.len < 8) return espiq_fail(w, ESPIQ_ST_BAD_FRAME, it.key, sid, 0);
-        count = espiq_get_u64(it.value);
+        const bool tx_key = s->dir == 1 && (it.key == ESPIQ_KEY_TX_PREBUF || it.key == ESPIQ_KEY_TX_REPEAT);
+        if (it.key != ESPIQ_KEY_START_COUNT && !tx_key) return espiq_fail(w, ESPIQ_ST_UNKNOWN_KEY, it.key, sid, 0);
+        if (it.len < (tx_key ? 4 : 8)) return espiq_fail(w, ESPIQ_ST_BAD_FRAME, it.key, sid, 0);
+        if (!tx_key) count = espiq_get_u64(it.value);
+        else if (it.key == ESPIQ_KEY_TX_PREBUF) prebuf = espiq_get_u32(it.value);
+        else repeat = espiq_get_u32(it.value);
     }
     if (r.bad) return ESPIQ_ST_BAD_FRAME;
 
-    const espiq_stream_caps_t *s = &c->caps->streams[sid];
     const espiq_stream_settings_t *t = &c->set[sid];
     const espiq_profile_t *p = espiq_find_profile(s, t->profile);
     const espiq_rx_engine_t *rx = c->chip->rx;
-    const bool snapshot = p->flags & ESPIQ_PF_SNAPSHOT;
-    if (s->dir != 0 || !rx || (snapshot ? !rx->snapshot : !rx->stream_run || !c->hooks.stream_enter))
+    /* both take a whole buffer, so they need its length */
+    const bool snapshot = p->flags & (ESPIQ_PF_SNAPSHOT | ESPIQ_PF_LOOP);
+    if (s->dir == 1 ? !c->chip->tx || !c->hooks.tx_enter
+                    : !rx || (snapshot ? !rx->snapshot : !rx->stream_run || !c->hooks.stream_enter))
         return ESPIQ_ST_NOT_SUPPORTED;
     if (snapshot && (count < 1 || count > p->max_samples))
         return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_START_COUNT, sid,
                           count < 1 ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX);
-    if (p->frame_multiple > 1 && count % p->frame_multiple)
+    if ((p->frame_multiple > 1 && count % p->frame_multiple) || (snapshot && p->length_multiple > 1 &&
+                                                               count % p->length_multiple))
         return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_START_COUNT, sid, ESPIQ_REASON_NOT_ON_STEP);
     /* SET checked this too, but a later GET_INFO may have lowered the limit */
-    if ((uint32_t)t->frame_samples * espiq_format_bytes(t->format) > c->link_max_payload)
+    if (s->dir == 0 && (uint32_t)t->frame_samples * espiq_format_bytes(t->format) > c->link_max_payload)
         return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_FRAME_SAMPLES, sid, ESPIQ_REASON_ABOVE_MAX);
     if (!c->caps->full_duplex)
         for (uint8_t other = 0; other < c->caps->n_streams; other++)
             if (espiq_stream_active(c, other)) return ESPIQ_ST_BUSY_RADIO;
 
+    if (s->dir == 1) {
+        const uint16_t st = espiq_tx_start(c, sid, count, prebuf, repeat);
+        if (st != ESPIQ_ST_OK) return st;
+        memset(&c->run, 0, sizeof c->run);
+        goto started;
+    }
     espiq_err_t e = c->chip->acquire_radio ? c->chip->acquire_radio(sid) : ESPIQ_OK;
     const uint32_t *words = NULL;
     if (e == ESPIQ_OK && snapshot) e = rx->snapshot(p, (uint32_t)count, &words);
@@ -117,6 +131,7 @@ uint16_t espiq_cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, esp
     c->run.freq_hz = t->freq_hz;
     c->run.gain_cdb = t->gain_cdb;
     c->state[sid] = ESPIQ_STATE_RUNNING;
+started:
     c->epoch[sid]++;
     c->announce = true;
     c->announce_sid = sid;
@@ -132,6 +147,7 @@ uint16_t espiq_cmd_stream_stop(espiq_core_t *c, const uint8_t *a, size_t n)
     const uint8_t sid = a[0];
     if (sid >= c->caps->n_streams) return ESPIQ_ST_OUT_OF_RANGE;
     if (!espiq_stream_active(c, sid)) return ESPIQ_ST_STATE;
+    if (c->caps->streams[sid].dir == 1) espiq_tx_stop(c);
     c->state[sid] = ESPIQ_STATE_IDLE;
     c->announce = true;
     c->announce_sid = sid;
@@ -170,6 +186,18 @@ void espiq_stream_changed(espiq_core_t *c, uint8_t sid, bool retuned)
 
 void espiq_stream_restart(espiq_core_t *c, uint8_t sid)
 {
+    if (c->caps->streams[sid].dir == 1) {
+        const espiq_tx_run_t t = c->tx;
+        c->chip->tx->off();
+        c->epoch[sid]++;
+        c->announce = true;
+        c->announce_sid = sid;
+        c->announce_reason = 5;
+        if (espiq_tx_start(c, sid, t.count, t.prebuf, t.repeat) == ESPIQ_ST_OK) return;
+        c->state[sid] = ESPIQ_STATE_ABORTED;     /* the next poll makes it idle */
+        c->announce_reason = 2;
+        return;
+    }
     const uint64_t count = c->run.count;
     const bool in_loop = c->run.in_loop;
     memset(&c->run, 0, sizeof c->run);    /* an open DATA frame is abandoned: begin() takes its buffer again */
@@ -334,7 +362,12 @@ uint32_t espiq_core_poll(espiq_core_t *c, uint32_t now_ms)
 {
     c->now_ms = now_ms;
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
-        if (c->state[sid] != ESPIQ_STATE_RUNNING) continue;
+        if (c->state[sid] == ESPIQ_STATE_ABORTED) c->state[sid] = ESPIQ_STATE_IDLE;
+        if (!espiq_stream_active(c, sid)) continue;
+        if (c->caps->streams[sid].dir == 1) {
+            espiq_tx_run(c, sid);
+            return 0;
+        }
         if (c->run.continuous) {
             run_continuous(c, sid);
             return 0;

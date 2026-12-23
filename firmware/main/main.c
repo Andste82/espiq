@@ -3,6 +3,7 @@
  * ESPIQ firmware entry (PLAN.md 6.1): platform info -> chip init -> transport -> core -> control loop.
  * The control loop reads the protocol port, feeds the frame receiver, and lets the core answer and send samples.
  */
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "espiq/core.h"
@@ -14,7 +15,7 @@
 #define IDLE_MS     10u     /* a pause this long lets the receiver accept a pending P = 0 frame (3.3 step 4) */
 
 static espiq_core_t core;
-static uint8_t rx_buf[ESPIQ_HDR_LEN + MAX_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+static ESPIQ_COLD uint8_t rx_buf[ESPIQ_HDR_LEN + MAX_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
 static espiq_rx_t rx;
 
 static const espiq_chip_t *chip;
@@ -48,6 +49,31 @@ static void leave_hook(void)
                  (unsigned long)u->pool_empty);
 }
 
+static void tx_enter_hook(void) { espiq_usj_enter_tx(&rx, &core); }
+
+static void tx_receive_hook(void)
+{
+    const uint32_t before = rx.frames;
+    espiq_usj_tx_receive();
+    if (rx.frames != before) last_rx_cycles = espiq_cycles();
+    else if (rx.used && espiq_cycles() - last_rx_cycles > IDLE_MS * 240000u) {
+        last_rx_cycles = espiq_cycles();
+        espiq_rx_idle(&rx, espiq_core_on_frame, &core);
+    }
+}
+
+static void tx_leave_hook(void)
+{
+    espiq_usj_leave_tx();
+    const espiq_tx_stats_t *s = chip->tx ? chip->tx->stats : NULL;
+    if (s && s->segments)
+        ESP_LOGI("espiq", "transmit: %lu segments, load of the output %lu permille, late %lu, worst margin %ld words",
+                 (unsigned long)s->segments, (unsigned long)(s->cycles_busy * 1000 / s->cycles_total),
+                 (unsigned long)s->late, (long)s->margin_min);
+}
+
+static uint32_t now_ms_hook(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
 static void reboot_hook(uint8_t mode) { espiq_platform_reboot(mode); }
 
 void app_main(void)
@@ -73,11 +99,21 @@ void app_main(void)
         .stream_interrupts = espiq_usj_polled_interrupts,
         .service = espiq_usj_service,
         .receive = receive_hook,
+        .tx_enter = tx_enter_hook,
+        .tx_leave = tx_leave_hook,
+        .tx_receive = tx_receive_hook,
+        .tx_relay = espiq_usj_tx_relay,
+        .block_alloc = espiq_usj_block_alloc,
+        .block_release = espiq_usj_block_release,
+        .now_ms = now_ms_hook,
+        .data_crc_errors = &rx.data_crc_errors,
     };
     espiq_err_t core_err = espiq_core_init(&core, chip, &info, espiq_usj_out(), &hooks);
     if (core_err != ESPIQ_OK) ESP_LOGE(TAG, "core init: %d", core_err);
     espiq_core_send_boot(&core);   /* EVT FAULT instead once faults are reported (phase 1) */
-    ESP_LOGI(TAG, "%s ready, boot id %08lx", chip->name, (unsigned long)info.boot_id);
+    ESP_LOGI(TAG, "%s ready, boot id %08lx, internal RAM free %u, largest block %u", chip->name,
+             (unsigned long)info.boot_id, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 
     espiq_rx_init(&rx, rx_buf, sizeof rx_buf, MAX_PAYLOAD);
     rx.len_check = espiq_core_len_check;

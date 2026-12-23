@@ -46,6 +46,16 @@ void espiq_usj_leave_polled(void);
 void espiq_usj_polled_interrupts(bool on);   /* a window with interrupts on; the driver may receive bytes in it */
 void espiq_usj_service(void);
 
+/* Polled mode for transmit streams: like above, but only this port's interrupts are off. tx_receive() reads one packet
+ * from the FIFO, the samples of a DATA frame straight into the blocks the core keeps. rx is the program's frame
+ * receiver, core its core. */
+void espiq_usj_enter_tx(espiq_rx_t *rx, espiq_core_t *core);
+void espiq_usj_leave_tx(void);
+void espiq_usj_tx_relay(void);      /* from the output's interrupt: USB must not wait for a long one */
+void espiq_usj_tx_receive(void);
+espiq_block_t *espiq_usj_block_alloc(uint32_t *cap);
+void espiq_usj_block_release(espiq_block_t *b);
+
 /* The frame output for espiq_core. */
 const espiq_out_t *espiq_usj_out(void);
 

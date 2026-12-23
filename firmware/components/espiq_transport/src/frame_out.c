@@ -6,7 +6,7 @@
 #include "espiq/proto.h"
 
 /* In front of the payload: the link to the next queued frame, then the frame header. BLOC rounds to 8 bytes. */
-#define HEADROOM      16u
+#define HEADROOM      ESPIQ_FO_HEADROOM
 #define ELEMENT(n)    (HEADROOM + (n) + ESPIQ_PCRC_LEN)
 
 /* The host has at most one command outstanding (PROTOCOL.md): one buffer to write, two for repeated answers. */
@@ -18,8 +18,8 @@
 
 typedef struct { bloc_handle_t head, tail; } list_t;
 
-static BLOC_POOL_STORAGE(rsp_storage, RSP_FRAMES, ELEMENT(ESPIQ_MIN_PAYLOAD));
-static BLOC_POOL_STORAGE(info_storage, INFO_FRAMES, ELEMENT(INFO_PAYLOAD));
+static ESPIQ_COLD BLOC_POOL_STORAGE(rsp_storage, RSP_FRAMES, ELEMENT(ESPIQ_MIN_PAYLOAD));
+static ESPIQ_COLD BLOC_POOL_STORAGE(info_storage, INFO_FRAMES, ELEMENT(INFO_PAYLOAD));
 static bloc_pool_t rsp_pool, info_pool, fast_pool, spill_pool;
 static void *fast_mem, *spill_mem;
 static size_t fast_bytes, spill_bytes;

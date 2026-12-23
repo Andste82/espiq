@@ -65,7 +65,7 @@ typedef struct {
     /* statistics, cumulative */
     uint32_t frames;
     uint32_t discarded_bytes;
-    uint32_t crc_errors;
+    uint32_t crc_errors, data_crc_errors;   /* the second counts only DATA frames (TXSTAT.crc_err) */
 } espiq_rx_t;
 
 /* Buffer needed: one largest frame plus the 8-byte look-ahead of step 4. */
@@ -80,6 +80,16 @@ void espiq_rx_init(espiq_rx_t *rx, uint8_t *buf, size_t cap, uint16_t max_payloa
 /* Feed received bytes; calls on_frame for each accepted frame. Returns the number of bytes consumed from data
  * (less than n only if the buffer is full, which cannot happen with a buffer of espiq_rx_buf_size()). */
 size_t espiq_rx_feed(espiq_rx_t *rx, const uint8_t *data, size_t n, espiq_frame_fn on_frame, void *ctx);
+
+/* The same without a copy for a reader that can take exact numbers of bytes: room() returns where to put the next bytes
+ * and how many are wanted (at least 1, never more than belong to the current frame and, while resynchronising, the
+ * header behind it), got() tells that n of them are there. */
+size_t espiq_rx_room(espiq_rx_t *rx, uint8_t **dst);
+void espiq_rx_got(espiq_rx_t *rx, size_t n, espiq_frame_fn on_frame, void *ctx);
+
+/* If exactly the header of a DATA frame has arrived and nothing is doubtful, takes it out of the receiver and returns
+ * true; the caller then reads the payload (and CRC) itself, to where it is needed. f->payload is NULL. */
+bool espiq_rx_take_data(espiq_rx_t *rx, espiq_frame_t *f);
 
 /* The byte stream paused (e.g. 10 ms without data): a complete P = 0 frame that waits for its look-ahead is
  * accepted. Call it from the receive loop's timeout path. */

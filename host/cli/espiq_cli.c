@@ -3,8 +3,10 @@
  * espiq: command line tool (PLAN.md 8).
  *   espiq [-p PORT] info | caps | ping [count]
  *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
+ *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]
  * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
- * format; missing samples are written as zeros, so time stays right.
+ * format; missing samples are written as zeros, so time stays right. tx sends a file of the same form (- is the
+ * standard input); -l lowers the level (0 = full), -r repeats a loop profile (default: until Ctrl-C).
  */
 #include <inttypes.h>
 #include <signal.h>
@@ -229,6 +231,114 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     return complete && !q->gaps && !q->bad_frames ? 0 : 1;
 }
 
+static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
+{
+    long profile = -1;
+    unsigned long long hz = 0;
+    double level = 0;
+    int format = -1;
+    const char *path = NULL;
+    espiq_tx_start_t start = {0};
+    for (int i = 0; i < argc; i += 2) {
+        const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!v) { fprintf(stderr, "%s needs a value\n", o); return 2; }
+        if (!strcmp(o, "-P")) profile = atol(v);
+        else if (!strcmp(o, "-f")) hz = (unsigned long long)strtod(v, NULL);
+        else if (!strcmp(o, "-l")) level = atof(v);
+        else if (!strcmp(o, "-r")) start.repeat = (uint32_t)strtoul(v, NULL, 0);
+        else if (!strcmp(o, "-i")) path = v;
+        else if (!strcmp(o, "-F") && !strcmp(v, "ci16")) format = ESPIQ_FMT_CI16;
+        else if (!strcmp(o, "-F") && !strcmp(v, "ci8")) format = ESPIQ_FMT_CI8;
+        else { fprintf(stderr, "bad option %s %s\n", o, v); return 2; }
+    }
+    if (profile < 0 || !path) { fprintf(stderr, "tx needs -P and -i\n"); return 2; }
+    FILE *f = strcmp(path, "-") ? fopen(path, "rb") : stdin;
+    if (!f) { perror(path); return 1; }
+
+    static uint8_t items[65536], buf[65536];
+    size_t n;
+    uint16_t st;
+    int r = espiq_get_info(d, items, sizeof items, &n);
+    if (!r) r = espiq_get_caps(d, items, sizeof items, &n);
+    if (r) { fprintf(stderr, "no capabilities: %d\n", r); return 1; }
+    int sid = -1;
+    bool loop = false;
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, items, n);
+    while (espiq_ir_next(&ir, &it)) {
+        if (it.key == ESPIQ_CAP_STREAM && it.len >= 1 && it.value[0] == 1 && sid < 0) sid = it.scope;
+        if (it.key == ESPIQ_CAP_PROFILE && it.scope == sid && espiq_get_u16(it.value) == profile)
+            loop = espiq_get_u16(it.value + 16) & ESPIQ_PF_LOOP;
+    }
+    if (sid < 0) { fprintf(stderr, "the device cannot transmit\n"); return 1; }
+    for (uint8_t s = 0; s < 2; s++) espiq_rx_stop(d, s, &st);     /* whatever an earlier host left running */
+
+    const uint8_t scope = (uint8_t)sid;
+    espiq_iw_t w;
+    espiq_iw_init(&w, buf, 128);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, scope); espiq_iw_u16(&w, (uint16_t)profile); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_DIG_GAIN, scope); espiq_iw_i32(&w, (int32_t)(level * 100)); espiq_iw_end(&w);
+    if (hz) { espiq_iw_begin(&w, ESPIQ_KEY_FREQ, scope); espiq_iw_u64(&w, hz); espiq_iw_end(&w); }
+    if (format >= 0) {
+        espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, scope);
+        espiq_iw_u8(&w, (uint8_t)format);
+        espiq_iw_end(&w);
+    }
+    r = espiq_set(d, 0, buf, w.len, items, sizeof items, &n, &st);
+    if (r || st) { fprintf(stderr, "SET failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
+    espiq_ir_init(&ir, items, n);
+    while (espiq_ir_next(&ir, &it)) if (it.key == ESPIQ_KEY_FORMAT) format = it.value[0];
+    const size_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;
+
+    size_t have = 0;
+    if (loop) {                                      /* its length is needed at the start */
+        have = fread(buf, bytes, sizeof buf / bytes, f);
+        start.count = have;
+    } else if (f != stdin && fseek(f, 0, SEEK_END) == 0) {
+        start.count = (uint64_t)ftell(f) / bytes;    /* the device ends the stream by itself */
+        rewind(f);
+    }
+    r = espiq_tx_start(d, scope, &start, &st);
+    if (r || st) { fprintf(stderr, "STREAM_START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
+    const espiq_tx_status_t *q = espiq_tx_status(d);
+    signal(SIGINT, on_sigint);
+    size_t at = 0;
+    unsigned long long total = 0;
+    bool eof = loop;
+    while (!r && espiq_tx_active(d) && !interrupted) {
+        if (at == have && !eof) {
+            at = 0;
+            have = fread(buf, bytes, sizeof buf / 4 / bytes, f);
+            eof = have == 0;
+        }
+        if (at < have) {
+            const long k = espiq_tx_write(d, buf + at * bytes, (uint32_t)(have - at), 1000);
+            if (k < 0) r = (int)k;
+            else { at += (size_t)k; total += (unsigned long long)k; }
+        } else {
+            r = espiq_tx_poll(d, loop ? 100 : 5);
+            if (!loop && q->play >= q->sent) break;  /* everything was played */
+            if (!loop && q->state == ESPIQ_STATE_PREBUF) {
+                fprintf(stderr, "the file is shorter than the device's buffer (%llu samples)\n",
+                        (unsigned long long)q->credit);
+                break;
+            }
+        }
+    }
+    const unsigned long long underrun = q->underrun, lost = q->lost, discarded = q->discarded;
+    if (espiq_tx_active(d)) {
+        espiq_tx_stop(d, scope, &st);
+        espiq_tx_poll(d, 500);
+    }
+    if (f != stdin) fclose(f);
+    printf("%llu samples sent, play %llu, underrun %llu, lost %llu, discarded %llu, state %u\n", total,
+           (unsigned long long)q->play, underrun, lost, discarded, q->state);
+    if (r) fprintf(stderr, "transfer failed: %d\n", r);
+    return r || lost || discarded || (start.count && underrun) ||
+           (q->state != ESPIQ_STATE_IDLE && q->state != ESPIQ_STATE_ENDED);
+}
+
 static void on_event(void *ctx, const uint8_t *p, size_t n)
 {
     (void)ctx;
@@ -242,7 +352,8 @@ int main(int argc, char **argv)
     if (i + 1 < argc && !strcmp(argv[i], "-p")) { port = argv[i + 1]; i += 2; }
     if (i >= argc) {
         fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count]\n"
-                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n");
+                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n"
+                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]\n");
         return 2;
     }
     espiq_dev_t *d;
@@ -255,6 +366,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "caps")) rc = cmd_caps(d);
     else if (!strcmp(argv[i], "ping")) rc = cmd_ping(d, i + 1 < argc ? atoi(argv[i + 1]) : 100);
     else if (!strcmp(argv[i], "rx")) rc = cmd_rx(d, argc - i - 1, argv + i + 1);
+    else if (!strcmp(argv[i], "tx")) rc = cmd_tx(d, argc - i - 1, argv + i + 1);
     else { fprintf(stderr, "unknown command %s\n", argv[i]); rc = 2; }
     espiq_close(d);
     return rc;

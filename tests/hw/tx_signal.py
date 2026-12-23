@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+"""T8: what the transmitter really sends, received by a HackRF at close range.
+
+    python3 tests/hw/tx_signal.py [--espiq PATH] [--freq MHZ] [--level DB] [PROFILE ...]
+
+THIS TRANSMITS, at a low level (default 14 dB below the linear limit), for a few seconds per profile. Use a short
+distance or a load, and only 5180, 5200 or 5240 MHz at 5 GHz.
+
+A tone above the carrier, at a seventh of the sample rate (loops: a 28th). Checked: its frequency and side, the leftover
+carrier, the mirror image, the images of the interpolation, an unbroken phase, the level control, and that nothing is
+left after a stop and after the host has died. Standard library only."""
+import argparse, array, atexit, cmath, math, os, signal, statistics, subprocess, sys, time
+
+import hwlib
+from hwlib import check, finish, fft, window
+
+RATE = 2000000           # of the HackRF
+N = 65536
+# profile: rate, format, loop
+PROFILES = {0: (78125, "ci16", False), 1: (156250, "ci8", False), 4: (156250, "ci16", False),
+            5: (312500, "ci8", False), 6: (1250000 / 3, "ci8", False), 2: (20e6, "ci16", True), 3: (80e6, "ci16", True)}
+
+
+def receive(hz, n, rate=RATE):
+    lna, vga = (24, 30) if hz > 4e9 else (8, 14)          # the HackRF hears 5 GHz about 32 dB weaker
+    path = os.path.join(hwlib.TMP, "h.iq")
+    for attempt in range(3):
+        r = subprocess.run(["hackrf_transfer", "-r", path, "-f", str(round(hz)), "-s", str(rate), "-n",
+                            str(n + rate // 10), "-l", str(lna), "-g", str(vga), "-a", "0"],
+                           capture_output=True, timeout=20)
+        if r.returncode == 0 and os.path.getsize(path) >= 2 * (n + rate // 10) - 65536:
+            break
+        hwlib.hackrf_reset()
+    else:
+        sys.exit("the HackRF delivers nothing")
+    b = array.array("b")
+    with open(path, "rb") as f:
+        b.frombytes(f.read()[2 * (rate // 10):])          # the first tenth of a second settles
+    x = [complex(b[k], b[k + 1]) / 128 for k in range(0, len(b) - 1, 2)][:n]
+    peak = max(abs(v) for v in b)
+    mean = sum(x) / len(x)                                # its own offset would be a line like a carrier
+    x = [c - mean for c in x]
+    return x, peak
+
+
+def spectrum(x):
+    w = window(N)
+    acc = [0.0] * N
+    parts = len(x) // N
+    for p in range(parts):
+        s = fft([c * g for c, g in zip(x[p * N:], w)])
+        for k, c in enumerate(s):
+            acc[k] += abs(c) ** 2
+    return [10 * math.log10(v / parts / (N / 2) ** 2 + 1e-16) for v in acc]
+
+
+def near(s, hz, rate, width=6):
+    k = round(hz / rate * N)
+    best = max(range(k - width, k + width + 1), key=lambda i: s[i % N])
+    return best * rate / N, s[best % N]
+
+
+def period(loop):
+    return 28 if loop else 7                 # samples per period; near enough to the carrier for 8 MSa/s
+
+
+def tone_file(rate, fmt, loop, seconds):
+    """A tone with 7 or 28 samples per period: 7 divides no ring of the device, so stale samples would not fit in
+    unnoticed. A loop holds 175 whole periods."""
+    n = period(loop)
+    path = os.path.join(hwlib.TMP, "t.iq")
+    full, code = (16384, "h") if fmt == "ci16" else (127, "b")
+    one = [round(full * fn(math.tau * k / n)) for k in range(n) for fn in (math.cos, math.sin)]
+    periods = 175 if loop else int(rate * seconds / n)
+    with open(path, "wb") as f:
+        f.write(array.array(code, one).tobytes() * periods)
+    return path
+
+
+def stop(p):
+    if p.poll() is None:
+        p.send_signal(signal.SIGINT)
+        try:
+            p.wait(3)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def sender(args, profile, path, level, extra=()):
+    fmt = PROFILES[profile][1]
+    p = subprocess.Popen([args.espiq, "tx", "-P", str(profile), "-f", str(round(args.freq * 1e6)), "-l", str(level),
+                             "-F", fmt, "-i", path, *extra], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    atexit.register(stop, p)                 # whatever happens here, nothing goes on transmitting
+    return p
+
+
+def phase_jumps(x, f, rate, block):
+    """Phase of the tone from block to block without its mean slope: rms and largest step."""
+    w = cmath.exp(-2j * math.pi * f / rate)
+    ph, b = 1, []
+    for k in range(0, len(x) - block, block):
+        acc = 0
+        for c in x[k:k + block]:
+            acc += c * ph
+            ph *= w
+        ph /= abs(ph)
+        b.append(acc)
+    d = [cmath.phase(q * p.conjugate()) for p, q in zip(b, b[1:])]
+    m = statistics.median(d)
+    d = [math.remainder(v - m, math.tau) for v in d]
+    return math.sqrt(sum(v * v for v in d) / len(d)), max(map(abs, d))
+
+
+def one(args, profile):
+    rate, fmt, loop = PROFILES[profile]
+    lo = args.freq * 1e6
+    offset = rate / period(loop)
+    hw_rate = 8000000 if loop else RATE
+    lo_rx = lo + (600e3 if loop else -300e3)
+    want = lo - lo_rx + offset
+    path = tone_file(rate, fmt, loop, 7)
+    p = sender(args, profile, path, args.level, ("-r", "0") if loop else ())
+    time.sleep(1.5)
+    x, peak = receive(lo_rx, 8 * N, hw_rate)
+    name = "profile %d (%.6g kSa/s %s) at %g MHz" % (profile, rate / 1e3, fmt, args.freq)
+    check(peak < 127, "%s: receiver not overloaded (peak %d)" % (name, peak))
+    s = spectrum(x)
+    floor = statistics.median(s)
+    top = max(range(100, N - 100), key=lambda k: s[k])    # not what is left of the offset
+    f_top = (top if top < N // 2 else top - N) * hw_rate / N
+    ppm = (f_top - want) / lo * 1e6
+    line = s[top]
+    check(line - floor > 40 and abs(ppm) < 60, "%s: the tone is the strongest line, %.1f dB over the floor, %+.1f ppm"
+          % (name, line - floor, ppm))
+    shift = f_top - want
+    carrier = near(s, lo - lo_rx + shift, hw_rate)[1] - line
+    mirror = near(s, lo - lo_rx + shift - offset, hw_rate)[1] - line
+    check(carrier < -20 and mirror < -25, "%s: carrier %.1f dBc, mirror image %.1f dBc" % (name, carrier, mirror))
+    if not loop:
+        images = {}
+        for m in range(-8, 9):
+            f = m * rate + offset
+            if m and abs(lo - lo_rx + shift + f) < hw_rate * 0.45:
+                images[m] = near(s, lo - lo_rx + shift + f, hw_rate)[1] - line
+        worst = max(images, key=images.get)
+        check(images[worst] < -30, "%s: strongest image %.1f dBc, %+d times the rate" % (name, images[worst], worst))
+    if loop:                                          # at high rates the HackRF itself loses samples now and then
+        near_tone = lo + f_top - (lo - lo_rx) - 300e3
+        x, _ = receive(near_tone, 4 * N)
+        phase_rate, f_phase = RATE, 300e3
+    else:
+        phase_rate, f_phase = hw_rate, f_top
+    rms, most = phase_jumps(x, f_phase, phase_rate, 128)
+    check(most < 0.5, "%s: phase unbroken for %.0f ms, rms %.3f rad, largest step %.3f rad"
+          % (name, len(x) / phase_rate * 1e3, rms, most))
+    if loop:
+        p.send_signal(signal.SIGINT)
+    out = p.communicate(timeout=20)[0].strip()
+    check(p.returncode == 0 and "underrun 0, lost 0, discarded 0" in out, "%s: %s" % (name, out))
+    x, _ = receive(lo_rx, 2 * N, hw_rate)
+    left = near(spectrum(x), f_top, hw_rate)[1]
+    check(left < line - 35, "%s: after the end %.1f dB below the tone" % (name, line - left))
+    return line, f_top, lo_rx, hw_rate
+
+
+def level_and_death(args):
+    line, f_top, lo_rx, rate = None, None, None, RATE
+    levels = {}
+    path = tone_file(78125, "ci16", False, 6)
+    for level in (args.level, args.level - 6, args.level - 12):
+        p = sender(args, 0, path, level)
+        time.sleep(1.2)
+        lo_rx = args.freq * 1e6 - 300e3
+        s = spectrum(receive(lo_rx, 2 * N)[0])
+        levels[level] = max(s[100:N - 100])
+        if level != args.level - 12:
+            p.send_signal(signal.SIGINT)
+            p.communicate(timeout=10)
+    a, b, c = levels.values()
+    check(abs(a - b - 6) < 1.5 and abs(b - c - 6) < 1.5,
+          "level control: steps of 6 dB measured as %.1f and %.1f dB" % (a - b, b - c))
+    p.kill()
+    p.wait()
+    time.sleep(0.8)                                   # 10.4: 500 ms
+    s = spectrum(receive(lo_rx, 2 * N)[0])
+    left = max(s[100:N - 100])
+    check(left < c - 20, "the host died: carrier gone within 0.8 s (%.1f dB lower)" % (c - left))
+
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--espiq", default=hwlib.ESPIQ)
+ap.add_argument("--freq", type=float, default=2440)
+ap.add_argument("--level", type=float, default=-14)
+ap.add_argument("profiles", nargs="*", type=int)
+a = ap.parse_args()
+if not (2402 <= a.freq <= 2480 or a.freq in (5180, 5200, 5240)) or a.level > -10:
+    ap.error("not allowed here: see the text at the top")
+for n in a.profiles or list(PROFILES):
+    one(a, n)
+if not a.profiles or 0 in a.profiles:
+    level_and_death(a)
+finish()

@@ -20,7 +20,13 @@
 #define HOST_MAX_PAYLOAD 4096u
 #define CMD_TIMEOUT_MS   500     /* PROTOCOL.md 4.2 */
 #define START_TIMEOUT_MS 3000
+#define WRITE_TIMEOUT_MS 1000    /* without the device taking a single byte */
 #define CMD_TRIES        4
+#define TX_FRAME_BYTES 2048u     /* the device handles whole frames fastest: few headers */
+/* Frames per write. Every write ends with a USB packet that is not full; with one frame each that costs enough to let
+ * the fastest profile run dry (C5 §10.9). */
+#define TX_BATCH         8
+#define TX_PING_MS       150     /* the device gives up after 500 ms of silence (10.4) */
 
 struct espiq_dev {
     int fd;
@@ -43,6 +49,15 @@ struct espiq_dev {
     espiq_rx_status_t rx_st;
     espiq_samples_fn on_samples;
     void *samples_ctx;
+    /* TX stream */
+    uint8_t tx_sid;
+    bool tx_armed, tx_open, tx_crc;
+    uint32_t tx_fill;
+    uint64_t tx_ahead;           /* samples of reserve to build after an underrun */
+    bool tx_late;                /* jump before the next sample */
+    uint64_t tx_resume;          /* everything below was sent before the last jump */
+    long long tx_spoke;          /* time of the last frame to the device */
+    espiq_tx_status_t tx_st;
 };
 
 static long long now_ms(void)
@@ -57,7 +72,7 @@ static long long now_ms(void)
  * Raw 8N1 without flow control. HUPCL off, so closing does not drop DTR (which can reset a board). */
 static int open_serial(const char *path)
 {
-    int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    int fd = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return ESPIQ_E_IO;
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         const int r = errno == EWOULDBLOCK ? ESPIQ_E_BUSY : ESPIQ_E_IO;
@@ -108,6 +123,37 @@ static void on_sinfo(espiq_dev_t *d, const espiq_frame_t *f)
     if (s->state != ESPIQ_STATE_RUNNING && s->state != ESPIQ_STATE_PREBUF) d->rx_open = false;
 }
 
+static void on_txstat(espiq_dev_t *d, const espiq_frame_t *f)
+{
+    if (f->len < 72 || f->sid != d->tx_sid || !(d->tx_armed || d->tx_open)) return;
+    const uint8_t *p = f->payload;
+    espiq_tx_status_t *s = &d->tx_st;
+    const uint32_t epoch = espiq_get_u32(p + 4);
+    if (d->tx_armed || epoch != s->epoch) {     /* a new stream, or the device restarted it */
+        s->sent = s->discarded = d->tx_resume = 0;
+        d->tx_late = false;
+    }
+    d->tx_armed = false;
+    d->tx_open = true;
+    s->epoch = epoch;
+    s->state = p[0];
+    s->play = espiq_get_u64(p + 8);
+    s->contig = espiq_get_u64(p + 16);
+    s->credit = espiq_get_u64(p + 24);
+    s->underrun = espiq_get_u64(p + 32);
+    s->lost = espiq_get_u64(p + 40);
+    const uint64_t discarded = s->discarded;
+    s->discarded = espiq_get_u64(p + 48);
+    s->crc_err = espiq_get_u64(p + 56);
+    if (s->state == ESPIQ_STATE_PREBUF && !d->tx_ahead) d->tx_ahead = (d->tx_fill ? d->tx_fill : s->credit) / 2;
+    /* 10.3: samples below contig are discarded. If that happens, or the device has passed the host, everything still on
+     * its way is late too, and a link that is only just fast enough never catches up. So jump ahead: a gap, then a
+     * reserve again (with the next samples, tx_catch_up()). What was on its way at the last jump does not count. */
+    const bool late = s->contig > s->sent || s->discarded > discarded;
+    if (s->state == ESPIQ_STATE_RUNNING && late && s->contig >= d->tx_resume) d->tx_late = true;
+    if (s->state != ESPIQ_STATE_RUNNING && s->state != ESPIQ_STATE_PREBUF) d->tx_open = false;
+}
+
 static void on_data(espiq_dev_t *d, const espiq_frame_t *f)
 {
     if (!d->rx_open || f->sid != d->rx_sid) return;
@@ -129,6 +175,7 @@ static void on_frame(void *ctx, const espiq_frame_t *f)
     espiq_dev_t *d = ctx;
     if (f->kind == ESPIQ_KIND_DATA) { on_data(d, f); return; }
     if (f->kind == ESPIQ_KIND_SINFO) { on_sinfo(d, f); return; }
+    if (f->kind == ESPIQ_KIND_TXSTAT) { on_txstat(d, f); return; }
     if (f->kind == ESPIQ_KIND_EVT) {
         if (d->on_event) d->on_event(d->event_ctx, f->payload, f->len);
         return;
@@ -142,23 +189,61 @@ static void on_frame(void *ctx, const espiq_frame_t *f)
 }
 
 static bool rsp_arrived(const espiq_dev_t *d) { return d->got; }
+static bool tx_ended(const espiq_dev_t *d) { return !espiq_tx_active(d); }
+static bool tx_reported(const espiq_dev_t *d) { return !d->tx_armed; }
+static bool tx_room(const espiq_dev_t *d);
 static bool rx_ended(const espiq_dev_t *d) { return !espiq_rx_active(d); }
+
+/* Writes a whole frame. A device that hangs takes nothing any more: then this ends with an error instead of waiting for
+ * ever, and the rest is thrown away, because closing the port would wait for it. */
+static int send_all(espiq_dev_t *d, const uint8_t *p, size_t n)
+{
+    long long end = now_ms() + WRITE_TIMEOUT_MS;
+    while (n) {
+        const ssize_t w = write(d->fd, p, n);
+        if (w > 0) {
+            p += w;
+            n -= (size_t)w;
+            end = now_ms() + WRITE_TIMEOUT_MS;
+            continue;
+        }
+        if (w < 0 && errno != EINTR && errno != EAGAIN) return ESPIQ_E_IO;
+        if (now_ms() >= end) {
+            tcflush(d->fd, TCOFLUSH);
+            return ESPIQ_E_IO;
+        }
+        fd_set ws;
+        FD_ZERO(&ws);
+        FD_SET(d->fd, &ws);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 10000};
+        if (select(d->fd + 1, NULL, &ws, NULL, &tv) < 0 && errno != EINTR) return ESPIQ_E_IO;
+    }
+    return ESPIQ_E_OK;
+}
 
 /* Receives frames until done() or the time is up. */
 static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_t *))
 {
     long long end = now_ms() + timeout_ms;
     uint8_t chunk[4096];
+    bool once = false;           /* look at least once, even without time to wait */
     while (!done(d)) {
         long long left = end - now_ms();
-        if (left <= 0) return ESPIQ_E_TIMEOUT;
+        if (left <= 0) {
+            if (once) return ESPIQ_E_TIMEOUT;
+            left = 0;
+        }
+        once = true;
         fd_set rs;
         FD_ZERO(&rs);
         FD_SET(d->fd, &rs);
         struct timeval tv = {.tv_sec = 0, .tv_usec = (left > 10 ? 10 : left) * 1000};
         int r = select(d->fd + 1, &rs, NULL, NULL, &tv);
         if (r < 0 && errno != EINTR) return ESPIQ_E_IO;
-        if (r <= 0) { espiq_rx_idle(&d->rx, on_frame, d); continue; }
+        if (r <= 0) {
+            if (left) espiq_rx_idle(&d->rx, on_frame, d);
+            continue;
+        }
         ssize_t n = read(d->fd, chunk, sizeof chunk);
         if (n < 0 && errno != EAGAIN && errno != EINTR) return ESPIQ_E_IO;
         if (n > 0) espiq_rx_feed(&d->rx, chunk, (size_t)n, on_frame, d);
@@ -179,8 +264,9 @@ int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, u
     int tries = opcode == ESPIQ_OP_REBOOT ? 1 : CMD_TRIES;   /* REBOOT is never repeated (4.2) */
     for (int i = 0; i < tries; i++) {
         d->got = false;
-        if (write(d->fd, fr, m) != (ssize_t)m) return ESPIQ_E_IO;   /* same seq and bytes on every try */
-        int r = receive(d, opcode == ESPIQ_OP_STREAM_START ? START_TIMEOUT_MS : CMD_TIMEOUT_MS, rsp_arrived);
+        int r = send_all(d, fr, m);              /* same seq and bytes on every try */
+        if (r) return r;
+        r = receive(d, opcode == ESPIQ_OP_STREAM_START ? START_TIMEOUT_MS : CMD_TIMEOUT_MS, rsp_arrived);
         if (r == ESPIQ_E_TIMEOUT) continue;
         if (r) return r;
         if (d->got_op != opcode) return ESPIQ_E_PROTO;
@@ -370,6 +456,148 @@ int espiq_rx_poll(espiq_dev_t *d, int timeout_ms)
 bool espiq_rx_active(const espiq_dev_t *d) { return d->rx_armed || d->rx_open; }
 
 const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *d) { return &d->rx_st; }
+
+/* ---------- TX ---------- */
+
+/* Samples the device takes now. */
+static uint64_t tx_free(const espiq_dev_t *d)
+{
+    const espiq_tx_status_t *s = &d->tx_st;
+    uint64_t end = s->credit;
+    if (d->tx_fill && s->state == ESPIQ_STATE_RUNNING && end > s->play + d->tx_fill) end = s->play + d->tx_fill;
+    return d->tx_open && end > s->sent ? end - s->sent : 0;
+}
+
+static bool tx_room(const espiq_dev_t *d) { return !d->tx_open || tx_free(d) > 0; }
+
+int espiq_tx_start(espiq_dev_t *d, uint8_t sid, const espiq_tx_start_t *start, uint16_t *status)
+{
+    uint8_t a[64], rsp[ESPIQ_MIN_PAYLOAD];
+    size_t len;
+    espiq_put_u16(a, ESPIQ_KEY_FORMAT);
+    a[2] = sid;
+    espiq_put_u16(a + 3, ESPIQ_KEY_DATA_CRC);
+    a[5] = sid;
+    int r = espiq_command(d, ESPIQ_OP_GET, a, 6, rsp, sizeof rsp, &len, status);
+    if (r || *status != ESPIQ_ST_OK) return r;
+    memset(&d->tx_st, 0, sizeof d->tx_st);
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, rsp, len);
+    while (espiq_ir_next(&ir, &it)) {
+        if (it.key == ESPIQ_KEY_FORMAT) d->tx_st.format = it.value[0];
+        if (it.key == ESPIQ_KEY_DATA_CRC) d->tx_crc = it.value[0] != 0;
+    }
+    a[0] = sid;
+    espiq_iw_t w;
+    espiq_iw_init(&w, a + 1, sizeof a - 1);
+    if (start->count) {
+        espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, sid);
+        espiq_iw_u64(&w, start->count);
+        espiq_iw_end(&w);
+    }
+    if (start->prebuf) {
+        espiq_iw_begin(&w, ESPIQ_KEY_TX_PREBUF, sid);
+        espiq_iw_u32(&w, start->prebuf);
+        espiq_iw_end(&w);
+    }
+    if (start->repeat) {
+        espiq_iw_begin(&w, ESPIQ_KEY_TX_REPEAT, sid);
+        espiq_iw_u32(&w, start->repeat);
+        espiq_iw_end(&w);
+    }
+    d->tx_sid = sid;
+    d->tx_fill = start->fill;
+    d->tx_ahead = 0;
+    d->tx_late = false;
+    d->tx_open = false;
+    d->tx_armed = true;
+    r = espiq_command(d, ESPIQ_OP_STREAM_START, a, 1 + w.len, rsp, sizeof rsp, &len, status);
+    if (!r && *status == ESPIQ_ST_OK) r = receive(d, CMD_TIMEOUT_MS, tx_reported);
+    if (r || *status != ESPIQ_ST_OK) d->tx_armed = d->tx_open = false;
+    d->tx_spoke = now_ms();
+    return r;
+}
+
+int espiq_tx_stop(espiq_dev_t *d, uint8_t sid, uint16_t *status)
+{
+    return espiq_rx_stop(d, sid, status);      /* the same command; the final TXSTAT follows */
+}
+
+static int tx_ping(espiq_dev_t *d)
+{
+    uint8_t fr[ESPIQ_HDR_LEN + 2 + ESPIQ_PCRC_LEN], pl[2];
+    if (now_ms() - d->tx_spoke < TX_PING_MS) return ESPIQ_E_OK;
+    espiq_put_u16(pl, ESPIQ_OP_PING);
+    const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, ++d->seq, pl, 2,
+                                        true);   /* RSP not awaited */
+    d->tx_spoke = now_ms();
+    return send_all(d, fr, m);
+}
+
+static int tx_wait(espiq_dev_t *d, long long end, bool (*done)(const espiq_dev_t *))
+{
+    for (;;) {
+        const long long left = end - now_ms();
+        int r = tx_ping(d);
+        if (r) return r;
+        r = receive(d, left > TX_PING_MS ? TX_PING_MS : left > 0 ? (int)left : 0, done);
+        if (r != ESPIQ_E_TIMEOUT) return r;
+        if (left <= 0) return r;
+    }
+}
+
+static void tx_catch_up(espiq_dev_t *d)
+{
+    espiq_tx_status_t *s = &d->tx_st;
+    if (!d->tx_late) return;
+    d->tx_late = false;
+    d->tx_resume = s->contig > s->sent ? s->contig : s->sent;
+    s->sent = d->tx_resume + d->tx_ahead;
+}
+
+long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout_ms)
+{
+    const uint32_t bytes = d->tx_st.format == ESPIQ_FMT_CI8 ? 2 : 4;
+    const long long end = now_ms() + timeout_ms;
+    const uint32_t epoch = d->tx_st.epoch;
+    uint32_t done = 0;
+    receive(d, 0, tx_ended);                   /* reports that have already arrived */
+    while (done < n) {
+        const int r = tx_wait(d, end, tx_room);
+        if (r == ESPIQ_E_TIMEOUT) break;
+        if (r) return r;
+        if (!d->tx_open || d->tx_st.epoch != epoch) break;
+        if (d->tx_late) { tx_catch_up(d); continue; }
+        uint8_t fr[TX_BATCH * (ESPIQ_HDR_LEN + TX_FRAME_BYTES + ESPIQ_PCRC_LEN)];
+        size_t m = 0;
+        for (int i = 0; i < TX_BATCH && done < n && tx_free(d); i++) {
+            uint32_t k = TX_FRAME_BYTES / bytes;
+            if (k > n - done) k = n - done;
+            if (k > tx_free(d)) k = (uint32_t)tx_free(d);
+            m += espiq_frame_encode(fr + m, sizeof fr - m, ESPIQ_KIND_DATA, d->tx_sid,
+                                    (uint32_t)d->tx_st.sent & 0xffffffu,
+                                    (const uint8_t *)samples + (size_t)done * bytes, (uint16_t)(k * bytes), d->tx_crc);
+            d->tx_st.sent += k;
+            done += k;
+        }
+        const int e = send_all(d, fr, m);
+        if (e) return e;
+        d->tx_spoke = now_ms();
+        receive(d, 0, tx_ended);
+    }
+    return (long)done;
+}
+
+int espiq_tx_poll(espiq_dev_t *d, int timeout_ms)
+{
+    const int r = tx_wait(d, now_ms() + timeout_ms, tx_ended);
+    return r == ESPIQ_E_TIMEOUT ? ESPIQ_E_OK : r;
+}
+
+bool espiq_tx_active(const espiq_dev_t *d) { return d->tx_armed || d->tx_open; }
+
+const espiq_tx_status_t *espiq_tx_status(const espiq_dev_t *d) { return &d->tx_st; }
 
 const char *espiq_status_name(uint16_t s)
 {

@@ -49,23 +49,29 @@ espiq_err_t c5_init(void)
      * fail: reads return zero, writes are lost (§2.5 step 8). */
     reg_write(C5_MODEM_CLK_CONF1_REG, reg_read(C5_MODEM_CLK_CONF1_REG) & ~C5_MODEM_CLK_WIFIMAC);
     c5_rx_init();
-    return ESPIQ_OK;
+    return c5_tx_init();
 }
 
 /* §6.2: the LO is a whole MHz plus an int16 kHz offset in the PHY's state, honoured by every retune. The nearest
  * MHz is used, so the offset stays within ±500 kHz, where the calibration (done on whole MHz) is known to hold. */
+uint32_t c5_set_lo(uint64_t hz, uint64_t *actual_hz)
+{
+    const uint64_t mhz = (hz + 500000u) / 1000000u;
+    const int64_t off_hz = (int64_t)hz - (int64_t)(mhz * 1000000u);
+    const int16_t off_khz = (int16_t)((off_hz >= 0 ? off_hz + 500 : off_hz - 500) / 1000);
+    *(volatile int16_t *)(phy_param + C5_PHY_PARAM_PLL_OFFSET_KHZ) = off_khz;
+    *actual_hz = mhz * 1000000u + (uint64_t)((int64_t)off_khz * 1000);
+    return (uint32_t)mhz;
+}
+
 espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
     (void)sid;
     (void)corr_ppb;   /* DF_FREQ_CORR is not offered yet */
-    uint64_t mhz = (hz + 500000u) / 1000000u;
-    int64_t off_hz = (int64_t)hz - (int64_t)(mhz * 1000000u);
-    int16_t off_khz = (int16_t)((off_hz >= 0 ? off_hz + 500 : off_hz - 500) / 1000);
-    *(volatile int16_t *)(phy_param + C5_PHY_PARAM_PLL_OFFSET_KHZ) = off_khz;
+    const uint32_t mhz = c5_set_lo(hz, actual_hz);
     const bool streaming = c5_ring_pause();
-    prepare_rx((uint32_t)mhz);
+    prepare_rx(mhz);
     if (streaming) c5_ring_resume();
-    *actual_hz = mhz * 1000000u + (uint64_t)((int64_t)off_khz * 1000);
     return ESPIQ_OK;
 }
 

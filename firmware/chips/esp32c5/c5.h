@@ -8,7 +8,11 @@
 espiq_err_t c5_init(void);
 espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
 espiq_err_t c5_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
+/* Sets the kHz offset of the LO and returns the whole MHz that belong to it; the next channel setting applies both. */
+uint32_t c5_set_lo(uint64_t hz, uint64_t *actual_hz);
 void c5_rx_init(void);
+espiq_err_t c5_tx_init(void);
+extern const espiq_tx_engine_t c5_tx_engine;
 extern const espiq_rx_engine_t c5_rx_engine;
 /* A retune while the ring runs hangs the chip (§6.1): pause returns whether it ran, then resume it afterwards. */
 bool c5_ring_pause(void);

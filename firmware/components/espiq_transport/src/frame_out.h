@@ -27,6 +27,8 @@ bool espiq_fo_carve(uint32_t payload);
  * behind it. The caller either queues or releases it. */
 bloc_handle_t espiq_fo_alloc(uint8_t kind, size_t *cap);
 
+#define ESPIQ_FO_HEADROOM 16u      /* bytes in front of the payload; received blocks keep their head there */
+
 /* Adds header and CRC around a payload of len bytes; the buffer then holds exactly the bytes to send. false: too long. */
 bool espiq_fo_complete(bloc_handle_t b, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc);
 

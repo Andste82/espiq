@@ -227,7 +227,7 @@ static uint16_t cmd_get(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
 
 /* ---------- SET (5.2) ---------- */
 
-enum { CH_TUNE = 1, CH_GAIN = 2, CH_BW = 4, CH_CORR = 8, CH_ANT = 16, CH_BAND = 32 };
+enum { CH_TUNE = 1, CH_GAIN = 2, CH_BW = 4, CH_CORR = 8, CH_ANT = 16, CH_BAND = 32, CH_DIG = 64 };
 
 static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w)
 {
@@ -346,6 +346,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             int32_t v = (int32_t)espiq_get_u32(it.value);
             if (v > 0) return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, sid, ESPIQ_REASON_ABOVE_MAX);
             t->dig_gain_cdb = v;
+            ch[sid] |= CH_DIG;
             break;
         }
         case ESPIQ_KEY_LO_OFFSET:
@@ -427,20 +428,25 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         if (espiq_stream_active(c, sid) && nonlive[sid]) {
             if (!(flags & ESPIQ_SET_ALLOW_RESTART)) return espiq_fail(w, ESPIQ_ST_RESTART_NEEDED, 0, sid, 0);
             /* a snapshot has nothing to continue: the host stops it and starts a new one */
-            if (!c->run.continuous || !(p->flags & ESPIQ_PF_CONTINUOUS))
+            if (s->dir == 0 && (!c->run.continuous || !(p->flags & ESPIQ_PF_CONTINUOUS)))
                 return espiq_fail(w, ESPIQ_ST_NOT_SUPPORTED, 0, sid, 0);
         }
     }
 
     /* apply: everything is valid, now the hardware */
     c->freq_corr_ppb = corr;
+    bool tx_active = false;
+    for (uint8_t sid = 0; sid < c->caps->n_streams; sid++)
+        tx_active |= c->caps->streams[sid].dir == 1 && espiq_stream_active(c, sid);
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
         if (!touched[sid]) continue;
         espiq_stream_settings_t *t = &tmp[sid];
         const espiq_chip_t *chip = c->chip;
         bool rx = c->caps->streams[sid].dir == 0;
         espiq_err_t e = ESPIQ_OK;
-        if (rx && (ch[sid] & CH_TUNE) && chip->tune) {
+        /* while a TX stream has the radio, its end applies the settings of the receiver (espiq_tx_stop) */
+        const bool radio = c->caps->full_duplex || !tx_active;
+        if (rx && radio && (ch[sid] & CH_TUNE) && chip->tune) {
             uint64_t actual = t->freq_hz;
             /* PHY calls may wait for an interrupt. The samples of a retune are dropped anyway (9.3). */
             if (c->run.in_loop) c->hooks.stream_interrupts(true);
@@ -448,7 +454,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             if (c->run.in_loop) c->hooks.stream_interrupts(false);
             t->freq_hz = actual;
         }
-        if (e == ESPIQ_OK && rx && (ch[sid] & CH_GAIN) && chip->set_gain)
+        if (e == ESPIQ_OK && rx && radio && (ch[sid] & CH_GAIN) && chip->set_gain)
             e = chip->set_gain(sid, t->gain_cdb, t->gain_mode != 0, &t->gain_cdb);
         if (e == ESPIQ_OK && (ch[sid] & CH_BW) && chip->set_bandwidth) {
             uint32_t actual = t->bandwidth_hz;
@@ -461,7 +467,8 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         c->set[sid] = *t;
         if (espiq_stream_active(c, sid)) {
             if (nonlive[sid]) espiq_stream_restart(c, sid);
-            else espiq_stream_changed(c, sid, ch[sid] & CH_TUNE);
+            else if (rx) espiq_stream_changed(c, sid, ch[sid] & CH_TUNE);
+            else if (ch[sid] & CH_DIG) espiq_tx_set_gain(c, sid);
         }
     }
 
@@ -492,6 +499,8 @@ static void send_rsp(espiq_core_t *c, uint16_t seq, const uint8_t *payload, uint
 void espiq_core_on_frame(void *core, const espiq_frame_t *f)
 {
     espiq_core_t *c = core;
+    c->tx.heard = true;                /* 10.4: any valid frame shows that the host is alive */
+    if (f->kind == ESPIQ_KIND_DATA) espiq_tx_data(c, f);
     if (f->kind != ESPIQ_KIND_CMD) return;
     const uint16_t seq = (uint16_t)f->aux;
     c->commands++;
