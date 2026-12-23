@@ -1,7 +1,7 @@
 # ESPIQ
 
-ESPIQ turns an ESP32 board into a small SDR transceiver. It receives and transmits raw IQ samples with the radio that is
-already in the chip. The only extra hardware you need is a USB cable.
+ESPIQ (pronounced /ɛsˈpiːk/, "ess-PEEK") turns an ESP32 board into a small SDR transceiver. It receives and transmits raw
+IQ samples with the radio that is already in the chip. The only extra hardware you need is a USB cable.
 
 Espressif doesn't document this part of the chip. How it works is written down in [`docs/`](docs).
 
