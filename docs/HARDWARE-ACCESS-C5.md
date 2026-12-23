@@ -1388,7 +1388,9 @@ receiver delivered nothing in that run, so the end of the carrier rests on 2.7.
 **Memory.** ≈ 1.2 KB of internal RAM are free when the firmware is ready. Nothing is allocated afterwards.
 
 **Endurance.** Profile 6, 2440 MHz, 10 minutes, 8 frames per write: 250 000 000 samples, 0 lost, 0 discarded, late 0.
-The 177 samples of underrun lie behind the last sample, before the stop arrived. The other profiles ran for up to 30 s.
+The 177 samples of underrun lie behind the last sample, before the stop arrived. Profile 5, the same way: 187 500 000
+samples, 0 lost, 0 discarded, 19 samples of underrun, again at the end (the chip's own count of late hand-offs was not
+recorded in this run). The other profiles ran for up to 30 s.
 
 → capability: tx stream from the host up to 416.7 kSa/s ci8 or 156.25 kSa/s ci16, output at 40 MSa/s.
 
