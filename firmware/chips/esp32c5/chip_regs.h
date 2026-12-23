@@ -11,6 +11,7 @@
 /* §2.1 HP SRAM banks [HW] */
 #define C5_BANK1_START        0x40820000
 #define C5_BANK1_END          0x40840000
+#define C5_BANK_LOWER_HALF    0x10000      /* bytes below the upper half; usable while the CPU owns the bank (§2.2) */
 #define C5_BANK1_UPPER        0x40830000   /* §3.3: the half a snapshot is written to */
 #define C5_BANK2_START        0x40840000
 #define C5_ROM_RESERVED_START 0x4085f4f8   /* §2.2: up to 0x40860000 ROM heap state; never write [HW] */

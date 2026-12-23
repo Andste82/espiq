@@ -82,14 +82,14 @@ bool espiq_rx_chain_init(espiq_rx_chain_t *c, const espiq_rx_chain_cfg_t *cfg)
     return true;
 }
 
-uint32_t ESPIQ_HOT espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n)
+uint32_t ESPIQ_HOT espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool packed)
 {
     /* Each stage writes straight behind the history of the next one, so nothing is copied in between. */
     int32_t *wide_in = c->wide + 2 * (ESPIQ_HB_WIDE_TAPS - 1);
     int32_t *sharp_in = c->sharp + 2 * (ESPIQ_HB_SHARP_TAPS - 1);
     const uint32_t halfbands = c->cfg.halfbands;
 
-    n = espiq_cic2_run(&c->cic, words, n, c->out);
+    n = (packed ? espiq_cic2_run_packed : espiq_cic2_run)(&c->cic, words, n, c->out);
     n = cic_low(c, c->out, n, halfbands == 2 ? wide_in : halfbands == 1 ? sharp_in : c->out);
     if (halfbands == 2)
         n = halfband(hb_wide, sizeof hb_wide / sizeof hb_wide[0], c->wide, &c->wide_start, n, sharp_in);

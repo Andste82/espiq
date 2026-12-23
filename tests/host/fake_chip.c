@@ -106,7 +106,7 @@ static espiq_err_t f_stream(const espiq_profile_t *p, const espiq_rx_sink_t *sin
         if (h == fake_calls.gap_at) sink->gap(sink->ctx, fake_calls.gap_words, true);
         for (int k = 0; k < 4; k++) {
             fake_calls.stream_blocks++;
-            if (!sink->block(sink->ctx, w, 2048)) return ESPIQ_OK;
+            if (!sink->block(sink->ctx, w, 2048, false)) return ESPIQ_OK;
         }
         sink->service(sink->ctx);
         espiq_ctl_t ctl = sink->control(sink->ctx);

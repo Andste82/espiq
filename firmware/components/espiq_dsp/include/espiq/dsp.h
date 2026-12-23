@@ -36,6 +36,10 @@ void espiq_cic2_init(espiq_cic2_t *s);
  * (n + 31) / 32 pairs. Returns the number of pairs. Bit-exact with a plain second-order CIC. */
 uint32_t espiq_cic2_run(espiq_cic2_t *s, const uint32_t *words, uint32_t n, int32_t *out);
 
+/* The same for packed words, exactly the same result: I + 512 in bits 0..9, Q + 512 in bits 16..25, the rest 0. Raw and
+ * packed blocks may follow each other in any order. */
+uint32_t espiq_cic2_run_packed(espiq_cic2_t *s, const uint32_t *words, uint32_t n, int32_t *out);
+
 /* ---------- receive chain ---------- */
 
 /* Most raw words per espiq_rx_push(). Short enough to serve the transport between two blocks. */
@@ -73,7 +77,7 @@ static inline uint32_t espiq_rx_decimation(const espiq_rx_chain_cfg_t *cfg)
 }
 
 /* Filters n <= ESPIQ_RX_BLOCK words. The samples are in c->out until the next call; returns their number. */
-uint32_t espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n);
+uint32_t espiq_rx_push(espiq_rx_chain_t *c, const uint32_t *words, uint32_t n, bool packed);
 
 /* Converts n samples of c->out, beginning with sample first, to the wire format at dst: orientation fix, round,
  * saturate. Separate from espiq_rx_push() so the caller can split a block at a frame boundary.

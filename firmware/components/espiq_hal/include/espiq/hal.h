@@ -124,8 +124,8 @@ typedef enum {
 /* The consumer of a continuous stream (espiq_core). All calls come from the engine's loop, interrupts masked. */
 typedef struct {
     void *ctx;
-    /* n <= 2048 consecutive raw words, valid during the call; false: stop */
-    bool (*block)(void *ctx, const uint32_t *words, uint32_t n);
+    /* n <= 2048 consecutive words, raw or packed (espiq/dsp.h), valid during the call; false: stop */
+    bool (*block)(void *ctx, const uint32_t *words, uint32_t n, bool packed);
     /* words raw words are missing before the next block; overrun: the CPU was too slow */
     void (*gap)(void *ctx, uint32_t words, bool overrun);
     void (*service)(void *ctx);         /* short transport work; call it whenever the engine waits */

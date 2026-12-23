@@ -109,6 +109,7 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
   the half the engine writes. Test: patterns written and checked in both lower halves during a stream. While the engine
   owned the bank every read was wrong (4.7 of 4.7 million words); in a bank taken for the harvest none was, and the data
   had survived the engine's turn. So they suit scratch data within one harvest, not a permanent queue. [HW]
+  ESPIQ puts the packed words of the first filter there (8.3).
 
 ### 2.3 Build configuration that works
 
@@ -619,10 +620,17 @@ Verified in `probe.c` [HW]:
 - ESPIQ (`espiq_dsp`): with the loop fully unrolled (32 words, no inner branch) **8.61 cycles/word** instead of 8.93, in
   the same benchmark, output identical. [HW]
 - The C5 core is `rv32imac` without Zba/Zbb, SIMD or hardware loops, so no instruction shortens the 8 per word further.
-- **Packed input, not used yet:** with I in bits 0…9 and Q in bits 16…25 one addition serves both channels:
-  **5.80 cycles/word**, output identical. [HW] The repacking must cost the CPU nothing. The BitScrambler in GDMA
-  loopback does it in 14.7 cycles/word (64-byte bursts; 16 with 32, 37 without bursts) [HW], but 20 MSa/s leaves 12. It
-  could therefore only take part of the words. [Open]
+- **Packed input** (`espiq_cic2_run_packed`): with I + 512 in bits 0…9 and Q + 512 in bits 16…25 one addition serves
+  both channels: **4.8 cycles/word** (5.8 if the CPU has to invert the sign bits), output identical to the raw kernel;
+  raw and packed blocks may alternate. [HW]
+- **The BitScrambler packs** (`chips/esp32c5/pack.c`, `pack.bsasm`): GDMA loopback, two instructions per word, sign bits
+  inverted by comparing with counter B. **13.8 cycles/word** with 64-byte bursts (15.2 with 32, 18.2 with 16): the AHB
+  (40 MHz, 6 CPU cycles per clock) is the limit, not the program. [HW] 20 MSa/s leaves 12 cycles/word, so it takes 5/8
+  of each harvest and the CPU filters the first 3/8 raw meanwhile. The result goes to the lower half of the bank being read
+  (2.2). Interrupts are masked, so the CPU polls the owner bits of the receive descriptors, 512 words each.
+- Check inside running streams (profiles 4 and 5): 6.3 million packed words compared with the raw ones, 0 wrong. [HW]
+- A lookup table for the sign bits did not work: its address is taken from output bits 16 upwards (TRM), not from the
+  highest ones as the IDF text says; ours lay on 23…31. Corrected version not tested. [Open]
 
 ### 8.4 Second stage and scaling
 
@@ -883,19 +891,36 @@ CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 24
 harvest starts as soon as 8192 words are there, not on a fixed period (45 % of the ring stays free for delays); host
 commands are executed between harvests; lost ring passes are found by the clock (3.6) and advance the sample index.
 
-| Profile | Load, mean | Longest harvest with commands and retunes (full ring: 180 000 cycles) | Tag |
+| Profile | Load, mean, with BitScrambler (8.3) | CPU alone | Longest harvest, CPU alone, with commands and retunes (full ring: 180 000 cycles) |
 |---|---|---|---|
-| 0 (78.125 kSa/s ci16) | 91.3 % | 112 000 cycles | [HW] |
-| 1 (156.25 kSa/s ci8) | 92.0 % | 112 400 cycles | [HW] |
-| 4 (156.25 kSa/s ci16, experimental) | 95.5 % | 119 200 cycles | [HW] |
-| 5 (312.5 kSa/s ci8, no halfband, experimental) | 89.7 % | 121 000 cycles | [HW] |
+| 0 (78.125 kSa/s ci16) | 75.2 % | 91.3 % | 112 000 cycles |
+| 1 (156.25 kSa/s ci8) | 76.1 % | 92.0 % | 112 400 cycles |
+| 4 (156.25 kSa/s ci16, experimental) | 78.4 % | 95.5 % | 119 200 cycles |
+| 5 (312.5 kSa/s ci8, no halfband, experimental) | 73.6 % | 89.7 % | 121 000 cycles |
+
+All [HW]. Waiting for the BitScrambler does not count as load: the transport is served meanwhile. With it the longest
+harvest was about 99 000 cycles in quiet runs and 110 000 with commands and retunes (profile 5).
 
 The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. `DATA_CRC` added 2.2 percentage points
 in profiles 0 and 1 (measured with the previous kernel: 93.1 → 95.3 % and 93.8 → 96.0 %, no loss in runs of 10 s). [HW]
 
 **Block size.** The USB FIFO takes one 64-byte packet per call and is served once per filter block, so the block limits
 the data rate. Profile 4 loses samples with 2048 words per block (98.3 % load without loss with 1536, 99.0 % with 1280,
-99.9 % with 1024; previous kernel). ESPIQ uses 1536. 312.5 kSa/s with a halfband lost 8…18 % at every size. [HW]
+99.9 % with 1024; previous kernel). ESPIQ uses 1536. 312.5 kSa/s with a halfband lost 8…18 % at every size
+(kernel without BitScrambler). [HW]
+
+**USB limit under full filter load**, with BitScrambler: profile 5 forced to ci16 (1.25 MB/s offered, lab firmware
+without spill queue), payload that reached the host in 7 s: [HW]
+
+| Words per block | Payload at the host | Load |
+|---|---|---|
+| 1536 | 757 kB/s | 73.6 % |
+| 1024 | 798 kB/s | 75.2 % |
+| 768 | 826 kB/s | 78.0 % |
+| 512 | 845 kB/s | 83.1 % |
+
+Writing the FIFO costs ≈ 1 620 cycles per 64-byte packet (25 per byte, 8 % load at 760 kB/s): it takes one register
+write per byte. The copy of each frame into the queue costs 0.92 cycles per byte (0.3 % load). [HW]
 
 - **Counting:** 74 612 294 words in 895 346 631 cycles, which is 12.0000 cycles per word: no word lost over 8 896 bank
   hand-offs. [HW]
@@ -938,9 +963,12 @@ the data rate. Profile 4 loses samples with 2048 words per block (98.3 % load wi
 | Profile 1, ci8, 2440 MHz, same | 93 749 760 | 0 |
 | Profile 0, ci16, 2440 MHz, same, first run | 46 874 624 | 256 dropped: the 16 KB USB queue was full, i.e. the host read nothing for about 50 ms; cause on the host not proven |
 | Profile 0, ci16, 2440 MHz, same, repeated | 46 874 368 | 0 |
+| Profile 4, ci16, 2440 MHz, BitScrambler + spill queue, 2026-12-23 | 93 749 760 | 0 |
+| Profile 5, ci8, 5500 MHz, same | 187 500 032 | 0 |
 
-These runs had the 16 KB queue without the spill queue (8.6). In an earlier 10-minute run of profile 0 the longest
-harvest took 100 800 cycles and the USB queue held at most 4 208 of 16 384 bytes.
+The runs up to the repeated one had the 16 KB queue without the spill queue (8.6). In an
+earlier 10-minute run of profile 0 the longest harvest took 100 800 cycles and the USB queue held at most 4 208 of
+16 384 bytes.
 
 > Trap: `adctrig` prints through stdio. With interrupts masked the stdio lock calls `abort()`. Call it before masking.
 

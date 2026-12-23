@@ -19,13 +19,17 @@
 #define TO_OFFSET 0x80200u     /* flips both sign bits */
 #define OFFSET_OUT 524288      /* 512 * 32^2 */
 
-static inline __attribute__((always_inline)) void step(espiq_cic2_t *r, uint32_t word)
+static inline __attribute__((always_inline)) void step_offset(espiq_cic2_t *r, uint32_t u)
 {
-    uint32_t u = (word & FIELDS) ^ TO_OFFSET;
     r->i0 += u & 0x3ffu;
     r->p0 += u;
     r->i1 += r->i0;
     r->p1 += r->p0;
+}
+
+static inline __attribute__((always_inline)) void step(espiq_cic2_t *r, uint32_t word)
+{
+    step_offset(r, (word & FIELDS) ^ TO_OFFSET);
 }
 
 static inline __attribute__((always_inline)) void emit(espiq_cic2_t *r, int32_t *out)
@@ -64,6 +68,52 @@ uint32_t ESPIQ_HOT espiq_cic2_run(espiq_cic2_t *s, const uint32_t *words, uint32
     for (; n; n--, r.phase++) step(&r, *words++);
 
     *s = r;
+    return (uint32_t)(o - out) / 2;
+}
+
+/* Packed words: one addition serves both channels, 3 instructions per word instead of 8. Within a group of 8 words the
+ * sums stay below 2^16 (36 * 1023), so I does not run into Q. After each group both go to integrators of their own.
+ * Those of Q are known modulo 2^22 only, because they come from P = I + 1024 * Q; the outputs need 20 bits. */
+uint32_t ESPIQ_HOT espiq_cic2_run_packed(espiq_cic2_t *s, const uint32_t *words, uint32_t n, int32_t *out)
+{
+    int32_t *o = out;
+    for (; n && s->phase; n--, words++) {
+        step_offset(s, (*words & 0x3ffu) | *words >> 16 << 10);
+        if (++s->phase == 32) {
+            emit(s, o);
+            o += 2;
+            s->phase = 0;
+        }
+    }
+    uint32_t i0 = s->i0, i1 = s->i1, ci0 = s->ci0, ci1 = s->ci1;
+    uint32_t q0 = (s->p0 - i0) >> 10, q1 = (s->p1 - i1) >> 10, cq0 = (s->cp0 - ci0) >> 10, cq1 = (s->cp1 - ci1) >> 10;
+    for (; n >= 32; n -= 32) {
+#pragma GCC unroll 4
+        for (int g = 0; g < 4; g++) {
+            uint32_t a = 0, b = 0;
+#pragma GCC unroll 8
+            for (int k = 0; k < 8; k++) {
+                a += words[8 * g + k];
+                b += a;
+            }
+            i1 += 8 * i0 + (b & 0xffffu);
+            q1 += 8 * q0 + (b >> 16);
+            i0 += a & 0xffffu;
+            q0 += a >> 16;
+        }
+        words += 32;
+        const uint32_t di = i1 - ci0, dq = q1 - cq0;
+        o[0] = (int32_t)(di - ci1) - OFFSET_OUT;
+        o[1] = (int32_t)((dq - cq1) << 10 >> 10) - OFFSET_OUT;
+        o += 2;
+        ci0 = i1;
+        cq0 = q1;
+        ci1 = di;
+        cq1 = dq;
+    }
+    *s = (espiq_cic2_t){i0, i1, i0 + (q0 << 10), i1 + (q1 << 10),
+                        ci0, ci1, ci0 + (cq0 << 10), ci1 + (cq1 << 10), s->phase};
+    for (; n; n--, s->phase++, words++) step_offset(s, (*words & 0x3ffu) | *words >> 16 << 10);
     return (uint32_t)(o - out) / 2;
 }
 

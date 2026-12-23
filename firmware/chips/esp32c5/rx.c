@@ -7,6 +7,7 @@
 #include "chip_regs.h"
 #include "espiq/platform.h"
 #include "esp_rom_sys.h"
+#include "pack.h"
 #include "phy_private.h"
 
 #define SENTINEL 0xa5a0055au   /* bits [31:28] = 10 with this exact I/Q: not a plausible sample */
@@ -50,7 +51,15 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
  * rate to 0.83 MB/s: 2048 words were too many for 0.65 MB/s, 1024 cost too much time (§8.9). */
 #define BLOCK_WORDS   1536u
 
+/* The BitScrambler prepares the last part of a harvest while the CPU filters the first part itself. With 5/8 it is
+ * finished soon after the CPU: 13.8 cycles per word against about 10 for a raw and 6 for a packed word. */
+#define PACK_SHARE(n) ((n) * 5u / 8u)
+#define PACK_TIMEOUT  (C5_RING_WORDS * 12u)      /* cycles without progress */
+
 static espiq_rx_stats_t rx_stats;
+static bool pack_ok;
+
+void c5_rx_init(void) { pack_ok = c5_pack_init(); }
 
 static inline void set_owner(uint32_t owner)
 {
@@ -118,15 +127,35 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
         }
 
         const uint32_t *ring = (const uint32_t *)(bank ? C5_BANK2_UPPER : C5_BANK1_UPPER);
+        uint32_t *packed = (uint32_t *)((bank ? C5_BANK2_UPPER : C5_BANK1_UPPER) - C5_BANK_LOWER_HALF);
         bool more = true;
-        for (uint32_t left = n; left && more;) {
+        const uint32_t tail = pack_ok ? PACK_SHARE(n) : 0;
+        if (tail) c5_pack_start(ring, C5_RING_WORDS, (read + n - tail) % C5_RING_WORDS, tail, packed);
+        for (uint32_t left = n - tail; left && more;) {
             uint32_t k = left < BLOCK_WORDS ? left : BLOCK_WORDS;
             if (k > C5_RING_WORDS - read) k = C5_RING_WORDS - read;
-            more = sink->block(sink->ctx, ring + read, k);
+            more = sink->block(sink->ctx, ring + read, k, false);
             read += k;
             if (read == C5_RING_WORDS) read = 0;
             left -= k;
         }
+        uint32_t waited = 0;
+        for (uint32_t done = 0; done < tail && more;) {
+            const uint32_t k = tail - done < BLOCK_WORDS ? tail - done : BLOCK_WORDS, t = espiq_cycles();
+            while (c5_pack_ready() < done + k) {
+                if (espiq_cycles() - t > PACK_TIMEOUT) {       /* never seen; the next stream goes on without it */
+                    c5_pack_stop();
+                    pack_ok = false;
+                    return ESPIQ_ERR_HW;
+                }
+                sink->service(sink->ctx);
+            }
+            waited += espiq_cycles() - t;
+            more = sink->block(sink->ctx, packed + done, k, true);
+            done += k;
+        }
+        read = (read + tail) % C5_RING_WORDS;
+        if (!more && tail) c5_pack_stop();
         set_owner(C5_OWNER_BOTH);
         if (!more) return ESPIQ_OK;
         bank ^= 1;
@@ -143,7 +172,7 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
             t_read = now;
         } else {
             const uint32_t busy = espiq_cycles() - now;
-            rx_stats.cycles_busy += busy;
+            rx_stats.cycles_busy += busy - waited;
             if (busy > rx_stats.cycles_max) rx_stats.cycles_max = busy;
             if (n > rx_stats.words_max) rx_stats.words_max = n;
         }

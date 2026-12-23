@@ -75,8 +75,13 @@ static uint32_t chain_model(const espiq_rx_chain_cfg_t *cfg)
 
 /* ---------- helpers ---------- */
 
-/* Runs all words through the chain; step = 0: random block sizes 0..ESPIQ_RX_BLOCK. */
-static uint32_t run_chain(const espiq_rx_chain_cfg_t *cfg, uint32_t step)
+static void to_packed(uint32_t *w, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; k++) w[k] = (uint32_t)(field(w[k], 0) + 512) | (uint32_t)(field(w[k], 10) + 512) << 16;
+}
+
+/* Runs all words through the chain; step = 0: random block sizes 0..ESPIQ_RX_BLOCK. mode: 0 raw, 1 packed, 2 mixed */
+static uint32_t run_chain(const espiq_rx_chain_cfg_t *cfg, uint32_t step, int mode)
 {
     CHECK(espiq_rx_chain_init(&chain, cfg));
     uint32_t n = 0;
@@ -86,7 +91,9 @@ static uint32_t run_chain(const espiq_rx_chain_cfg_t *cfg, uint32_t step)
         /* an exact-size copy, so the sanitizer build sees reads beyond the block */
         uint32_t *copy = malloc(c * sizeof *copy + 1);
         memcpy(copy, words + pos, c * sizeof *copy);
-        uint32_t m = espiq_rx_push(&chain, copy, c);
+        const bool packed = mode == 1 || (mode == 2 && (rnd() & 1));
+        if (packed) to_packed(copy, c);
+        uint32_t m = espiq_rx_push(&chain, copy, c, packed);
         free(copy);
         if (n + m > MAX_OUT) { CHECK(!"too many outputs"); return 0; }
         memcpy(got + 2 * n, chain.out, 2 * m * sizeof *got);
@@ -149,7 +156,7 @@ static void test_chain_bit_exact(void)
                 espiq_rx_chain_cfg_t cfg = {.r2_log2 = r2, .halfbands = hb};
                 uint32_t expected = chain_model(&cfg);
                 for (uint32_t k = 0; k < sizeof steps / sizeof steps[0]; k++)
-                    compare(run_chain(&cfg, steps[k]), expected);
+                    for (int mode = 0; mode < 3; mode++) compare(run_chain(&cfg, steps[k], mode), expected);
             }
     }
 }
@@ -225,7 +232,7 @@ static double tone_level(const espiq_rx_chain_cfg_t *cfg, double f_rf, double f_
         double dither = ((rnd() & 0xffff) / 65536.0 - 0.5), dither2 = ((rnd() & 0xffff) / 65536.0 - 0.5);
         words[k] = pack((int)lrint(amp * cos(ph) + dither), (int)lrint(amp * sin(ph) + dither2));
     }
-    uint32_t n = run_chain(cfg, ESPIQ_RX_BLOCK), skip = 24;
+    uint32_t n = run_chain(cfg, ESPIQ_RX_BLOCK, 2), skip = 24;
     double re = 0, im = 0, wsum = 0;
     for (uint32_t k = skip; k < n; k++) {
         int16_t s[2];

@@ -203,12 +203,12 @@ static void close_frame(espiq_core_t *c, uint8_t sid)
     r->frame = NULL;
 }
 
-static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_t n)
+static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_t n, bool packed)
 {
     espiq_core_t *c = s->c;
     espiq_run_t *r = &c->run;
     const uint32_t frame_samples = c->set[s->sid].frame_samples, bytes = espiq_format_bytes(c->set[s->sid].format);
-    const uint32_t m = espiq_rx_push(&r->chain, words, n);
+    const uint32_t m = espiq_rx_push(&r->chain, words, n, packed);
     for (uint32_t k = 0; k < m;) {
         size_t cap;
         if (!r->fill) r->frame = c->out.begin(c->out.ctx, ESPIQ_KIND_DATA, &cap);
@@ -225,10 +225,10 @@ static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_
     return true;
 }
 
-static bool ESPIQ_HOT sink_block(void *ctx, const uint32_t *words, uint32_t n)
+static bool ESPIQ_HOT sink_block(void *ctx, const uint32_t *words, uint32_t n, bool packed)
 {
     const sink_ctx_t *s = ctx;
-    const bool more = filter(s, words, n);
+    const bool more = filter(s, words, n, packed);
     s->c->hooks.service();
     return more;
 }
@@ -242,7 +242,7 @@ static void sink_gap(void *ctx, uint32_t words, bool overrun)
     espiq_run_t *r = &s->c->run;
     for (uint32_t rest = words % s->decimation; rest;) {
         const uint32_t n = rest < 256 ? rest : 256;
-        if (!filter(s, zeros, n)) return;
+        if (!filter(s, zeros, n, false)) return;
         rest -= n;
     }
     close_frame(s->c, s->sid);

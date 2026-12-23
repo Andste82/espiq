@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# Raw sample words -> packed words (espiq/dsp.h): I to bits 0..9, Q to bits 16..25, both sign bits inverted.
+# There is no NOT: a byte holding the sign bit on top is compared with 128 instead, "128 > byte" is the inverted bit.
+# Two instructions take 12 CPU cycles per word; the DMA needs 13.8 anyway (C5 §8.3).
+cfg eof_on upstream
+cfg trailing_bytes 8
+cfg prefetch true
+	ldctdb 32896		# 0x8080
+loop:
+	set 0..6 2..8,		# byte 0: I9..I2
+	set 7 9,
+	set 8..14 12..18,	# byte 1: Q9..Q2
+	set 15 19,
+	set 16..17 0..1,
+	set 18..19 10..11
+	set 0..1 O16..O17,
+	set 2..8 O0..O6,
+	set 9 bl>O0,
+	set 16..17 O18..O19,
+	set 18..24 O8..O14,
+	set 25 bl>O8,
+	write 32,
+	read 32,
+	jmp loop
