@@ -1,3 +1,9 @@
+# local secrets, and the marker files Windows adds to downloads
+.env
+.env.*
+!.env.example
+*:Zone.Identifier
+
 tools/
 build/
 __pycache__/
