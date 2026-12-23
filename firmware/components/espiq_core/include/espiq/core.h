@@ -38,9 +38,9 @@ typedef struct {
 typedef struct {
     void (*reboot)(uint8_t mode);   /* called after the RSP was queued; NULL: REBOOT not supported */
     /* Continuous streams; without them only snapshots run. enter() masks interrupts and switches the transport to
-     * polling, leave() sends what is queued and undoes both. In between service() moves one packet towards the host
+     * polling; no DATA payload is longer than data_payload bytes until leave(). leave() sends what is queued and undoes both. In between service() moves one packet towards the host
      * and receive() feeds received bytes to espiq_core_on_frame(). */
-    void (*stream_enter)(void);
+    void (*stream_enter)(uint32_t data_payload);
     void (*stream_leave)(void);
     /* Inside the loop: interrupts on (true) for a slow radio call, then off again. The transport stays polled. */
     void (*stream_interrupts)(bool on);

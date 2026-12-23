@@ -14,6 +14,8 @@ typedef struct { uint8_t kind, sid; bool pcrc; uint32_t aux; uint16_t len; uint8
 static out_t last, log_[16];   /* the last RSP or EVT; the last 16 frames */
 static int n_out, data_refused, refuse_data;
 
+/* Hooks of continuous streams; the test script runs in receive(), call number loop.calls. */
+static struct { uint32_t payload; int depth, enters, services, calls, windows; void (*script)(int call); } loop;
 static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap)
 {
     (void)ctx;
@@ -60,6 +62,7 @@ static void track_frame(uint8_t kind, uint32_t aux, uint16_t len, const uint8_t 
 
 static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
 {
+    if (kind == ESPIQ_KIND_DATA && loop.depth > 0) CHECK(len <= loop.payload);
     (void)ctx;
     if (kind == ESPIQ_KIND_DATA && refuse_data) { data_refused++; return false; }
     uint8_t *obuf = obufs[kind == ESPIQ_KIND_DATA];
@@ -78,9 +81,7 @@ static espiq_core_t core;
 static int reboots;
 static void hook_reboot(uint8_t mode) { (void)mode; reboots++; }
 
-/* Hooks of continuous streams; the test script runs in receive(), call number loop.calls. */
-static struct { int depth, enters, services, calls, windows; void (*script)(int call); } loop;
-static void h_enter(void) { loop.depth++; loop.enters++; }
+static void h_enter(uint32_t data_payload) { loop.payload = data_payload; loop.depth++; loop.enters++; }
 static void h_leave(void) { loop.depth--; }
 static void h_interrupts(bool on) { loop.depth += on ? -1 : 1; loop.windows += on; }
 static void h_service(void) { loop.services++; }

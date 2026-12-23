@@ -277,19 +277,19 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   allocate during start-up (6.1 step 3). On the C5 a `malloc` while the dump engine ran crashed (C5 §2).
 - **BLOC pools for frames**: RX and TX `DATA` frames are BLOC buffers with 8 bytes of headroom for the frame header
   and 4 bytes of tailroom for `pcrc`. The RX pipeline writes samples straight into the payload. On DMA transports
-  (TinyUSB, Ethernet) the buffer is handed to the driver without copying; on USB-Serial/JTAG the polled transport
-  copies it into the 64-byte FIFO. An empty pool is a counted drop, never a wait.
+  (TinyUSB, Ethernet) the buffer is handed to the driver without copying; on USB-Serial/JTAG the CPU
+  writes it into the 64-byte FIFO, which has no DMA. An empty pool is a counted drop, never a wait.
 - **BLOC locking**: `BLOC_PROTECT` masks interrupts on the owning core. A pool is owned by one core; cross-core
   traffic goes through the SPSC rings, so no pool is touched by two cores at once.
 - **Placement**: hot code in IRAM (`ESPIQ_HOT`), hot data and DSP state in internal SRAM; PSRAM only for cold or large
   buffers (TX loop data, jitter buffers), because CPU stores to PSRAM are slow (C5 §8). Capture banks are reserved
   per chip (`memory.c`, `memory_guard.ld`); large vendor `.bss` that is never a DMA target moves to PSRAM with
   `linker.lf` (C5 §2).
-- **Transmit buffering in polled mode**: the RX frames waiting for the USB FIFO need ≥ 50 ms of stream data in
-  internal RAM (C5: ≥ 16 KiB at 312 kB/s; hosts pause for longer than 24 ms). The queue is a static byte ring of whole
-  frames, which uses the memory fully for every `FRAME_SAMPLES`; frames are built in one BLOC buffer and copied. `RSP`
-  frames have a small queue of their own and overtake at a frame boundary (`PROTOCOL.md` 3.5). PSRAM is not an option:
-  PSRAM traffic during a stream tripled the kernel's cost per word on the C5 (C5 §8.6).
+- **Transmit buffering in polled mode**: frames wait for the USB FIFO in the BLOC buffers they were written into; the
+  queue only links them, nothing is copied. At the start of a stream the memory is cut into buffers for its frame size.
+  16 KiB lie in internal RAM; while they are taken (the host pauses for longer than ≈ 25…50 ms), the filter writes into
+  256 KiB of buffers in PSRAM, which costs time only after a pause (C5 §8.6). `RSP` frames overtake at a frame boundary
+  (`PROTOCOL.md` 3.5); `SINFO` and `EVT` have buffers of their own, so waiting `DATA` cannot take them.
 
 ### 6.4 RX pipeline
 

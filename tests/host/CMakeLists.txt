@@ -40,3 +40,10 @@ add_test(NAME core COMMAND test_core)
 add_executable(test_dsp test_dsp.c)
 target_link_libraries(test_dsp espiq_dsp m)
 add_test(NAME dsp COMMAND test_dsp)
+
+add_executable(test_frame_out test_frame_out.c ${FW}/espiq_transport/src/frame_out.c ${FW}/bloc/upstream/bloc.c)
+target_include_directories(test_frame_out PRIVATE ${FW}/espiq_transport/src ${FW}/bloc/upstream/include
+                           ${FW}/bloc/config ${FW}/espiq_platform/include)
+target_compile_definitions(test_frame_out PRIVATE BLOC_CONFIG_HEADER="espiq_bloc_config.h")
+target_link_libraries(test_frame_out espiq_proto)
+add_test(NAME frame_out COMMAND test_frame_out)

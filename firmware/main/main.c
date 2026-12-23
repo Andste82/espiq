@@ -45,7 +45,7 @@ static void leave_hook(void)
                  "queue max %lu, refused %lu", (unsigned long)s->harvests,
                  (unsigned long)(s->cycles_busy * 1000 / s->cycles_total), (unsigned long)s->cycles_max,
                  (unsigned long)s->words_max, (unsigned long)s->overruns, (unsigned long)u->queue_max,
-                 (unsigned long)u->queue_full);
+                 (unsigned long)u->pool_empty);
 }
 
 static void reboot_hook(uint8_t mode) { espiq_platform_reboot(mode); }

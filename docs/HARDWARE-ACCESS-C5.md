@@ -767,6 +767,12 @@ SIGSTOP during a 5 s stream: [HW]
 | **16 KiB internal + spill, 80 MHz** | **91.2 % / 95.3 %** | **profiles 0, 1, 5: none; profile 4: 2 808 / 8 892** |
 
 Profile 4 has too little time left to empty the spill queue; the samples are lost as ring overruns after the pause.
+Since the BitScrambler does part of the filter (8.3) it loses nothing at 300 ms either. [HW]
+
+**Without the copy** (`espiq_transport/src/frame_out.c`, 2026-12-23): the queue links the BLOC buffers the filter wrote
+into, 16 of the default size in internal RAM, then buffers in PSRAM. The load stays the same within 0.3 percentage points
+(the copy was only 0.3 %), 3.7 KB of internal RAM become free, and pauses of 300 ms lose nothing in profiles 0, 4 and
+5. [HW] At stream start the memory is cut into buffers of the frame size in use, so no size wastes any.
 
 156.25 kSa/s ci8 in mode 4 (`STREAM 2 100000 600 1 7 128 <fir> 4`, 60 s): [HW]
 

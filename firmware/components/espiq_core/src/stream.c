@@ -308,7 +308,7 @@ static void run_continuous(espiq_core_t *c, uint8_t sid)
     do {
         const espiq_profile_t *p = espiq_find_profile(&c->caps->streams[sid], c->set[sid].profile);
         e = rx->stream_prepare ? rx->stream_prepare(p) : ESPIQ_OK;
-        c->hooks.stream_enter();
+        c->hooks.stream_enter((uint32_t)c->set[sid].frame_samples * espiq_format_bytes(c->set[sid].format));
         c->run.in_loop = true;
         c->run.restart = false;
         c->hooks.receive();               /* bytes that came in before the switch */

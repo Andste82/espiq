@@ -8,7 +8,7 @@
 #define BLOC_BLOCK_ALIGNMENT 8
 #define BLOC_PAYLOAD_ALIGNMENT 8
 #define BLOC_SIZE_T uint16_t      /* blocks up to 64 KiB */
-#define BLOC_COUNT_T uint8_t
+#define BLOC_COUNT_T uint16_t     /* the spill memory holds more than 255 short frames */
 #define BLOC_REFCOUNT_T uint8_t
 /* Each pool is owned by one context (PLAN.md 6.3); cross-core traffic goes through SPSC rings, not shared pools. */
 #define BLOC_THREAD_SAFE 0

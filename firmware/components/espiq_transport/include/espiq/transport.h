@@ -26,8 +26,7 @@ typedef struct {
     uint32_t frames_out;
     uint32_t bytes_out;
     uint32_t write_timeouts;   /* nobody read for too long; the frame was given up */
-    uint32_t pool_empty;
-    uint32_t queue_full;       /* polled mode: frames refused, DATA and others */
+    uint32_t pool_empty;       /* no buffer was free: DATA in a stream is dropped then */
     uint32_t queue_max;        /* polled mode: most bytes waiting */
     uint32_t alloc_cycles_max; /* BLOC alloc + release, for PLAN.md phase 0 timing */
 } espiq_usj_stats_t;
@@ -39,9 +38,10 @@ espiq_err_t espiq_usj_init(void);
 size_t espiq_usj_read(uint8_t *buf, size_t n, uint32_t timeout_ms);
 
 /* Polled mode. enter() waits for the driver to finish sending and masks interrupts; leave() sends what is queued (at
- * most 0.5 s) and unmasks. In between: espiq_usj_read() never waits, output frames go into a queue in internal RAM, and
- * espiq_usj_service() moves up to one 64-byte packet from it to the FIFO (≈ 30 cycles per byte). */
-void espiq_usj_enter_polled(void);
+ * most 0.5 s) and unmasks. In between: espiq_usj_read() never waits, output frames wait in the buffers they were written
+ * into, cut for DATA payloads of data_payload bytes, and espiq_usj_service() moves up to one 64-byte packet to the FIFO
+ * (≈ 25 cycles per byte). */
+void espiq_usj_enter_polled(uint32_t data_payload);
 void espiq_usj_leave_polled(void);
 void espiq_usj_polled_interrupts(bool on);   /* a window with interrupts on; the driver may receive bytes in it */
 void espiq_usj_service(void);
