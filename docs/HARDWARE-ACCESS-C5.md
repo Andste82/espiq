@@ -1,12 +1,12 @@
 # ESP32-C5: hardware access reference
 
-Chip-specific facts and analysis results for the ESP32-C5. This file covers registers, bring-up, limits and measured
-performance. It does not cover the host protocol (`PROTOCOL.md`) or how the firmware is built (`PLAN.md`). Where a
-fact sets a device capability, it says so in one phrase (→ capability: …).
+How the hardware of the ESP32-C5 has to be used, how ESPIQ uses it, and why. This file covers registers, bring-up,
+limits and measured performance. It does not cover the host protocol (`PROTOCOL.md`) or how the firmware is built
+(`PLAN.md`). Where a fact sets a device capability, it says so in one phrase (→ capability: …).
 
 | Tag | Meaning |
 |---|---|
-| **[HW]** | Measured on the board described in section 0 with the probe firmware `tools/c5-probe/`. |
+| **[HW]** | Measured on the board described in section 0, with the probe firmware `tools/c5-probe/` or with ESPIQ. |
 | **[RE]** | From our own disassembly of Espressif's binary libraries (ESP-IDF v6.1, `components/esp_phy/lib/esp32c5/`). |
 | **[Ref]** | Read in a reference repository (section 0.3). Not verified on the board unless a [HW] line says so. |
 | **[Hyp]** | Hypothesis or inference that has not been tested. |
@@ -48,17 +48,16 @@ the probe firmware and scripts named in this document are not in a clone.
 
 - **Probe firmware** `tools/c5-probe/main/probe.c` (line protocol over the native USB port), `main/txf.h` (TX frame
   receiver, host-tested in `tests/txf_test.c`), `sdkconfig.defaults`, `main/linker.lf`. Every register sequence in this
-  document can be checked against that source.
+  document is in that source.
 - **Vendor libraries** (`librftest.a`, `libphy.a`, `libbttestmode.a` of ESP-IDF v6.1), disassembled with
   `riscv32-esp-elf-objdump` → [RE].
 - **Reference repositories** (facts read, no code copied) → [Ref]:
-  `esp-sdr` (GPL-3.0, RX-only on the C5; its early C5 TX attempt, commit `e605684`, `main/c5_main.c`),
+  `esp-sdr` (GPL-3.0, RX-only on the C5; C5 TX code in commit `e605684`, `main/c5_main.c`),
   `zsdr` (`github.com/cyber-murmel/zsdr`, GPL-3.0, Zephyr; `lib/zsdr/src/zsdr_priv.h`, `zsdr_replay.c`, `zsdr_paced.c`,
   SVD files in `doc/registers/`, among them `esp32c5.svd`), and `../ESP32SDR` (ESP32-S3, no licence file; facts only).
 - `tools/c5-btdump`: a minimal BLE-controller build used only to compare registers (section 11.1).
 
-The probe stream formats used during the analysis (`STREAM`, `TXF`) are probe-only and superseded by
-`PROTOCOL.md`.
+The probe's stream formats (`STREAM`, `TXF`) are not those of `PROTOCOL.md`.
 
 ---
 
@@ -71,9 +70,9 @@ The probe stream formats used during the analysis (`STREAM`, `TXF`) are probe-on
 | Capture memory | two 128 KiB SRAM banks; the engine writes the upper 64 KiB half of each | [HW] |
 | Gap-free RX | bank rotation (owner register ping-pong), CPU harvests the released bank | [HW] |
 | Best continuous input rate | **20 MSa/s** (lower rates alias, section 5) | [HW] |
-| RX DSP | on the CPU: CIC2 at 9.0 cycles/word plus optional halfbands | [HW] |
+| RX DSP | on the CPU: CIC2 plus halfbands; the BitScrambler takes part of the first stage (8.3) | [HW] |
 | Tuning | `phy_set_chanfreq(MHz)` plus an int16 kHz offset in `phy_param+30`, 1 kHz steps, RX and TX | [HW] |
-| TX | looped playback of up to 16 383 IQ words at 80 or 40 MSa/s; CPU-paced writes to a DC register at ≤ 4 MS/s | [HW] / [Ref] (40 MSa/s) |
+| TX | looped playback of up to 16 383 IQ words at 80 or 40 MSa/s; streams by exchanging the banks at 40 MSa/s; CPU-paced writes to a DC register at ≤ 4 MS/s | [HW] |
 | Host link | USB-Serial/JTAG (Full Speed, fixed CDC-ACM): ≈ 0.8 MB/s chip → host, ≈ 0.9 MB/s host → chip | [HW] |
 | Modem register base | `0x600a0000`. Offsets inside the block match the ESP32-S31 block at `0x20100000` | [RE] |
 
@@ -101,17 +100,13 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
 ```
 
 - A reservation up to `0x40860000` aborts the boot ("overlaps with 0x4085f4f8 - 0x40860000"). [HW]
-- **Any write to `0x4085f4f8..0x4085ffff` corrupts ROM heap state.** The crash appears later, at the next `malloc`
-  (load access fault in ROM heap code, e.g. `0x4002d600`, MTVAL = one of our sample words; then CPU_LOCKUP reset). Two
-  ways this happened: an RX ring of `0x8000` words with bank 2 owned, and TX playback patterns of 16 384 words written to
-  `0x40850000`. Rules: an RX ring is at most **15 000 words**; a buffer starting at `0x40850000` holds at most
-  **15 678 words** (`(0x4085f4f8 − 0x40850000) / 4`). [HW]
-
+- **Never write to `0x4085f4f8..0x4085ffff`: it holds the ROM's heap state.** The crash comes later, at the next
+  `malloc` (load access fault in ROM heap code, then CPU_LOCKUP reset). So an RX ring has at most **15 000 words**, and
+  a buffer starting at `0x40850000` at most **15 678 words** (`(0x4085f4f8 − 0x40850000) / 4`). [HW]
 - **The lower halves of the banks are usable only while the CPU owns the bank.** Ownership covers the whole bank, not
-  the half the engine writes. Test: patterns written and checked in both lower halves during a stream. While the engine
-  owned the bank every read was wrong (4.7 of 4.7 million words); in a bank taken for the harvest none was, and the data
-  had survived the engine's turn. So they suit scratch data within one harvest, not a permanent queue. [HW]
-  ESPIQ puts the packed words of the first filter there (8.3).
+  the half the engine writes. While the engine owns it, every read by the CPU is wrong; the contents survive the
+  engine's turn. So the lower halves suit scratch data within one harvest, not a permanent queue. [HW] ESPIQ puts the
+  BitScrambler's output there (8.3).
 
 ### 2.3 Build configuration that works
 
@@ -129,15 +124,13 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
 | `CONFIG_ESP_INT_WDT=n`, `CONFIG_ESP_TASK_WDT_EN=n` | masked hot loops starve both (2.7) | [HW] |
 | `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`, `CONFIG_COMPILER_OPTIMIZATION_PERF=y`, `CONFIG_FREERTOS_HZ=1000` | speed | [HW] |
 | `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | console on UART0 (CH343); the native port carries only data | [HW] |
-| `CONFIG_ESP_SYSTEM_HW_STACK_GUARD=y` (default) | can stay on since 2.4 | [HW] |
+| `CONFIG_ESP_SYSTEM_HW_STACK_GUARD=y` (default) | works with the stacks in HP SRAM (2.4) | [HW] |
 | No Wi-Fi stack | the stack would take ≈ 45 KB of bank 0 and pull heap into bank 2 | [HW] |
 
-### 2.4 The `linker.lf` trick
+### 2.4 Keeping internal RAM free
 
-`librftest.a` holds 44.7 KB of `.bss` (Wi-Fi MAC test buffers: `txbuffer` 23.5 KB, `RX_ampdu_buff0_buf` 16 KB, …)
-that this firmware never uses. In bank 0 they left the internal heap with 1 KiB, so the main task stack landed in LP SRAM
-(`0x50001218..0x50003410`), and spilled locals there cost ≈ 200 cycles per loop iteration. Adding 600 B of static data
-then broke the boot (`vApplicationGetIdleTaskMemory`). The fix: [HW]
+**`.bss` of `librftest.a` goes to PSRAM.** The library holds 44.7 KB of `.bss` (Wi-Fi MAC test buffers: `txbuffer`
+23.5 KB, `RX_ampdu_buff0_buf` 16 KB, …) that is never used here. In bank 0 it leaves only 1 KiB of internal heap. [HW]
 
 ```
 [mapping:rftest_bss]
@@ -146,12 +139,14 @@ entries:
     * (extram_bss)
 ```
 
-Result: bank 0 use drops from 127 633 B to 81 575 B, internal heap ≈ 46 KiB, main stack at `0x408176xx` (HP SRAM). A
-stack switch into a bank for hot loops is no longer needed. [HW]
+In the probe this lowers the use of bank 0 from 127 633 B to 81 575 B. [HW]
 
-**ESPIQ keeps LP SRAM out of the heap** (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n`). All stacks were in HP SRAM,
-but only ≈ 4 KB of it was free after the boot; of the 19 940 bytes `MALLOC_CAP_INTERNAL` reported, 15 944 were LP SRAM.
-The next larger stack would have gone there unnoticed; now its creation fails visibly. [HW]
+**LP SRAM stays out of the heap** (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n`). Otherwise FreeRTOS puts stacks
+there without a warning when HP SRAM is short, and spilled locals on such a stack cost ≈ 200 cycles per loop iteration.
+Without it the creation of the task fails visibly. `MALLOC_CAP_INTERNAL` counts LP SRAM (15 944 bytes) as internal. [HW]
+
+**Cold data goes to PSRAM** (`ESPIQ_COLD`). ≈ 1.2 KB of internal RAM are free when the firmware is ready; nothing is
+allocated afterwards. [HW]
 
 ### 2.5 Boot and bring-up without the Wi-Fi stack
 
@@ -165,18 +160,17 @@ Probe `app_main` (verified order) [HW]:
 6. `modem_clock_module_enable(PERIPH_BT_MODULE)`. **Required:** without the BT modem clock every `adctrig` register
    access waits for a bus timeout. It also clocks the BLE baseband registers (`0x600a1xxx`) enough to read them.
 7. `prepare_rx(2437, 0)` (section 6.1).
-8. `usb_serial_jtag_driver_install()` with RX buffer 8 KiB, TX buffer 4 KiB. Buffers of 32 + 16 KiB hang the boot
-   in `usb_serial_jtag_driver_install` (the ring-buffer code needs internal memory).
+8. `usb_serial_jtag_driver_install()` with RX buffer 8 KiB, TX buffer 4 KiB. Buffers of 32 + 16 KiB hang the boot: the
+   ring-buffer code needs internal memory.
 
 ESPIQ adds one step at the end:
 
 8. Switch the Wi-Fi MAC clock off: clear bit 9 (`MODEM_SYSCON_CLK_WIFIMAC_EN`) of `MODEM_SYSCON_CLK_CONF1`
    (`0x600a9c14`).
-   From `esp_phy_rftest_init()` on, single DMA accesses fail otherwise: a read returns zero, a write is lost.
-   BitScrambler loopback, 614 400 words per run: no error before that call, 14…127 isolated wrong words after it,
-   sometimes a block of 1 024 more or a transfer that never ends. With the clock off 0 errors in 14.3 million words,
-   also after tuning to 5500 and back to 2440 MHz. UART DMA showed the same zeros (≈ 1 of 3 000 bursts of 32 bytes). RX
-   snapshots, streams and tuning work without this clock. [HW] Why the MAC disturbs the DMA is not known. [Open]
+   Otherwise single DMA accesses fail from `esp_phy_rftest_init()` on: a read returns zero, a write is lost (14…127
+   wrong words of 614 400 in a BitScrambler loopback, about 1 of 3 000 bursts of a UART DMA), or a transfer never ends.
+   With the clock off there is no error in 14.3 million words. RX, TX and tuning do not need this clock. [HW] Why the
+   MAC disturbs the DMA is not known. [Open]
 
 `librftest.a` references an application symbol `cmd_parse`. Provide a stub returning −1. [HW]
 
@@ -186,20 +180,18 @@ ESPIQ adds one step at the end:
 |---|---|---|
 | Never touch PSRAM in a hot loop | uncached PSRAM costs ≈ 115–120 cycles per 32-bit write and ≈ 70 per read (256 B write 7 660 cycles, read 4 430; probe: `TXD 2/3`). A PSRAM ring at 1 MS/s pacing never catches up | [HW] |
 | Keep stacks and hot state in HP SRAM | LP SRAM stack cost ≈ 200 cycles per iteration (2.4) | [HW] |
-| Allocate every buffer before the dump engine starts | a `heap_caps_malloc` after start crashed ("Instruction access fault", jump into `.bss`); cause not found [Open]. It may be the ROM overwrite of 2.2, which was still present then [Hyp] | [HW] |
-| Size harvest buffers for a whole ring (15 000 words), not for period × rate | a late harvest can hold up to one ring; the overflow corrupted the heap and crashed at the next `malloc` | [HW] |
+| Allocate every buffer before the dump engine starts | `heap_caps_malloc` while the engine runs can crash ("Instruction access fault"); cause [Open] | [HW] |
+| Size harvest buffers for a whole ring (15 000 words), not for period × rate | a late harvest can hold up to one ring | [HW] |
 | Banks are normal-speed SRAM | reading a released bank costs the same as any SRAM, even while the engine writes the other bank (8.2) | [HW] |
 
 ### 2.7 Watchdogs
 
-- Task WDT and interrupt WDT are off: loops that run with interrupts masked starve them. A task WDT left on fired after
-  5 s and printed a register dump (`MCAUSE 0xdeadc0de`, text about `CONFIG_ESP_SYSTEM_USE_FRAME_POINTER`). The printing
-  blocked the loop further and looked like a crash. [HW]
+- Task WDT and interrupt WDT are off: loops that run with interrupts masked starve them. The task WDT's report (`MCAUSE
+  0xdeadc0de`) looks like a crash, and printing it blocks the loop further. [HW]
 - **The RTC watchdog (RWDT) is the safety net.** It works with interrupts masked and resets the whole chip, which also
   switches a running TX chain off. Probe use: `wdt_hal_init(WDT_RWDT)`, stage 0 = `WDT_STAGE_ACTION_RESET_SYSTEM`,
   ticks = ms × `rtc_clk_slow_freq_get_hz()` / 1000; feed with `wdt_hal_feed` (write-protect off/on around each call).
-  Every radiating command runs under a 15 s RWDT, `TXF` under 1.5 s fed every ≈ 1 ms (feed cost ≈ 350 cycles). Test:
-  probe `WDTTEST 800` (hang with interrupts masked) resets after 0.8 s, `rst:0x9 (RTC_WDT_HPSYS)`. [HW]
+  A feed costs ≈ 350 cycles. Everything that radiates runs under it. The reset shows as `rst:0x9 (RTC_WDT_HPSYS)`. [HW]
 - The uptime counter (`esp_timer`) survives an RWDT reset. Detect resets through the `rst:` line on UART0. [HW]
 
 ---
@@ -208,8 +200,8 @@ ESPIQ adds one step at the end:
 
 ### 3.1 Registers
 
-The block at `0x600a9000` decodes only 5 address bits: it repeats every `0x20` bytes (`0x600a9028` reads as `0x600a9008`).
-Real registers are `+0x00..+0x1c`. [HW]
+The block at `0x600a9000` decodes only 5 address bits: it repeats every `0x20` bytes (`0x600a9028` reads as
+`0x600a9008`). Real registers are `+0x00..+0x1c`. [HW]
 
 | Address | Name | Fields | Writable mask | Tag |
 |---|---|---|---|---|
@@ -223,9 +215,8 @@ Real registers are `+0x00..+0x1c`. [HW]
 | `0x60095004` | `SRAM_OWNER` | which bank half belongs to the engine (3.2) | – | [HW] |
 
 Idle values after RX prepare: `+0x00` 0, `+0x04` 0, `+0x08` `0x007e0000`, `+0x0c..+0x14` 0, `+0x18` `0x016da658`,
-`+0x1c` `0x02202221`. Other idle states seen: `DUMP_CTRL` = `0x00003ffc`, `DUMP_MODE` = `0x00be0000` (leftovers of the
-last capture). **These registers keep their values across a chip reset**, so a "fresh" start can show the previous
-capture's state. [HW]
+`+0x1c` `0x02202221`. **These registers keep their values across a chip reset**, so after a start they can show the
+state of the last capture. [HW]
 
 Vendor code touches the block only in `adctrig` (`+0x4`, `+0x8`, `+0x18`) and reads `0x600a9c04`/`0x600a9c18`.
 `libphy.a` never touches `+0x4`/`+0x8`; no library touches `+0xc`. `set_dump_mode(m)` clears `0x600a08cc[22:19]` and
@@ -257,10 +248,9 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
   ring by hand. [HW]
 - probe: `OWNSNIFF code` samples the owner register from a 20 µs timer ISR while `adctrig` runs → `0x10200`. [HW]
 
-- **ESPIQ firmware** (`chips/esp32c5/rx.c`, profiles 2 and 3, `tests/hw/snapshot.py`): orientation correct after the
-  Q negation, level equal within 0.3 dB between 20 and 80 MSa/s and between ci16 and ci8, both bands. A 1 kHz step of
-  the LO moves the line by 1 kHz within ±200 Hz (one snapshot resolves no better). 16 380 ci16 samples reach the host
-  in ≈ 90 ms including the settings. Wi-Fi bursts saturate single snapshots at 2440 MHz and gain 76. [HW]
+- **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots for profiles 2 and 3 (20 and 80 MSa/s). The level is equal within 0.3
+  dB between the two rates and between ci16 and ci8, in both bands. 16 380 ci16 samples reach the host in ≈ 90 ms
+  including the settings. Wi-Fi bursts can saturate a snapshot at 2440 MHz and gain 76. [HW]
 
 ### 3.4 Starting a ring
 
@@ -276,15 +266,15 @@ probe: `RING ctrl owner setup polls rate skip`, script: `ring2.py`.
 
 ### 3.5 Bank behaviour
 
-- With `0x10600` the engine writes **the same index into both banks** (15 000 words each). It never switches by itself. [HW]
+- With `0x10600` the engine writes **the same index into both banks** (15 000 words each). It never switches by itself.
+  [HW]
 - The bank the CPU does **not** share with the engine is readable during the run. The bank the engine owns returns
   garbage to the CPU (old data or a repeating 4-word pattern). [HW]
-- **Rotation:** switching `0x10600 → 0x10400` mid-run freezes bank 1 at the switch index (example: 436 words written at
-  index 449). It is readable at once and stays unchanged on a second read. Bank 2 continues, and the index runs on
-  without a jump (340, 449, 768, 1264 at four polls). `0x10600 → 0x10200` behaves the same way with the banks swapped.
+- **Rotation:** switching `0x10600 → 0x10400` mid-run freezes bank 1 at the switch index. It is readable at once. Bank 2
+  continues, and the index runs on without a jump. `0x10600 → 0x10200` behaves the same way with the banks swapped.
   probe: `ROT ctrl ownerA ownerB spin`, script: `rot.py` (e.g. `python rot.py "0x23a98 0x10600 0x10400 50"`). [HW]
 
-### 3.6 Gap-free harvest procedure (verified)
+### 3.6 Gap-free harvest procedure
 
 Ring L = 15 000 words, owner `0x10600`, harvest period P (e.g. 600 µs at 20 MSa/s = 12 000 words, 144 000 cycles).
 Per harvest h (probe `LOOP` / `STREAM`) [HW]:
@@ -329,8 +319,7 @@ The same I/Q layout is used for TX playback and the paced DC register (section 1
 ### 4.2 Spectrum mirroring
 
 - **RX is mirrored:** with I = `[9:0]`, Q = `[19:10]`, RF above the LO appears at negative baseband frequency
-  (baseband = LO − RF). Measured: carrier 70 kHz above the nominal LO appeared at −110.1 kHz, 210 kHz above at
-  −250.1 kHz (−40 kHz crystal offset included). **Negate Q (or conjugate) to get the true spectrum.** `esp-sdr`
+  (baseband = LO − RF).  **Negate Q (or conjugate) to get the true spectrum.** `esp-sdr`
   documents the same `(I, −Q)` [Ref]. [HW]
 - **TX is not mirrored:** a positive rotation (I = cos, Q = sin) radiates above the carrier (section 10.4). [HW]
 
@@ -383,9 +372,8 @@ Conclusions:
    be flagged there. → capability: rx continuous input 20 MSa/s; snapshot rates 80…4 MSa/s (unfiltered decimation
    below 20). [HW]
 
-> Corrected belief: an earlier evaluation (before the fold test) concluded that 20 MSa/s brings no filter advantage over
-> 4 MSa/s. That holds only for interferers just outside the band (section 8.8). For interferers at multiples of the
-> hardware rate it is wrong.
+For interferers just outside the band (8.8) the input rate makes no difference; at multiples of the hardware rate it
+decides.
 
 ---
 
@@ -416,8 +404,8 @@ Conclusions [HW]:
    (analog filter), from everything else tested ≥ 49 dB.
 2. The CIC2's near-band weakness is the same in both bands (−7…−13 dB at 1.3–2 × the band edge), so the halfband
    option (section 8) matters equally in both; the halfband chains are fold-tested in both bands in section 8.8.
-3. A line at the calibration position (−12.8 kHz, 24–31 dB over the median) is present even with the HackRF idle;
-   most likely the HackRF's own LO leakage. It sets part of the floor in the table above. [Hyp]
+3. A line at the calibration position (−12.8 kHz, 24–31 dB over the median) is present even with the HackRF idle,
+   probably its own LO leakage. It sets part of the floor in the table above. [Hyp]
 
 ## 6. Tuning
 
@@ -434,10 +422,9 @@ phy_pbus_xpd_rx_on(1);
 phy_set_rxclk_en(1);
 ```
 
-- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz (5 GHz verified: a CW at 5500 MHz appears, the control
-  tune to 5240 MHz shows nothing). Tested RX frequencies: 2437, 2440, 5240, 5500 MHz. The full lock range is [Open]. [HW]
-- Retune time on the chip: ≈ 0.7–1.1 ms per `prepare_rx`, the first call 1.3 ms. A retune after TX playback took 56 ms
-  only while the ROM area was being corrupted (2.2); after the fix it takes 0.9 ms. [HW]
+- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. Tested RX frequencies: 2437, 2440, 5240, 5500 MHz. The full
+  lock range is [Open]. [HW]
+- Retune time on the chip: ≈ 0.7–1.1 ms per `prepare_rx`, the first call 1.3 ms, 0.9 ms after TX playback. [HW]
 - After any TX command, run `prepare_rx` again before receiving. [HW]
 - `phy_pbus_workmode` calls `phy_pbus_force_mode(0)`. `phy_pbus_xpd_tx_off` uses PBUS blocks 9, 10 and 7 and checks
   `phy_param + 0x2a`. [RE]
@@ -452,8 +439,8 @@ Disassembly (`libphy.a`) [RE]:
 - Frequency word = `(MHz << 18) + (offset << 18) / 1000`, so the **offset is in kHz**. `phy_write_rfpll_sdm(buf)` then
   writes 4 bytes of the sigma-delta divider over internal I²C: block `0x63` (99), host 1, registers 2–5.
 - `phy_set_freq(chan, offset)` stores `offset` in `phy_param+30` and calls `phy_chip_set_chan(chan, phy_param[291])`.
-  `phy_chip_set_chan_offset(x)` stores `(x + 2) & ~3` (rounded to 4 kHz) plus `phy_param[146] × 8` if `phy_param[145]` is
-  set (probably a crystal correction [Hyp]). `phy_correct_rfpll_offset` is an empty stub.
+  `phy_chip_set_chan_offset(x)` stores `(x + 2) & ~3` (rounded to 4 kHz) plus `phy_param[146] × 8` if `phy_param[145]`
+  is set (probably a crystal correction [Hyp]). `phy_correct_rfpll_offset` is an empty stub.
 
 **Use:** write the int16 directly, then retune: [HW]
 
@@ -494,8 +481,6 @@ our own SDM values [Open].
 | TX 5240 MHz, IQ playback (`PLAY2 5240 …`) | 0, ±100, +1000 kHz | ±0.3 kHz after linear drift correction (2.66 kHz drift over 20 s) |
 | TX 2437 MHz, PHY test tone (`TXTONE 6 200 1500`) | ±10, ±100, +1000 kHz | up to 2.6 kHz error, caused by the test tone itself (its position varies from call to call), not by the PLL |
 
-(±20 kHz were invalid RX points: out of band or in the DC zone.)
-
 → capability: tuning step 1 kHz on RX and TX, both bands; a channel is selected by tuning the LO to its centre (no DDC
 needed); retune ≈ 1 ms. Validity of DC/gain calibration at large offsets is [Open] (the calibration runs on whole MHz).
 
@@ -504,7 +489,7 @@ needed); retune ≈ 1 ms. Validity of DC/gain calibration at large offsets is [O
 | Item | Value | Tag |
 |---|---|---|
 | Combined offset C5 vs HackRF | ≈ −5…−7 ppm (−40 kHz at 5500 MHz RX; −14.8 kHz at 2437 MHz TX; −28.7 kHz at 5240 MHz TX) | [HW] |
-| Overnight drift | ≈ 2.4 ppm (calibration moved by 13 kHz at 5500 MHz) | [HW] |
+| Overnight drift | ≈ 2.4 ppm (13 kHz at 5500 MHz) | [HW] |
 | Short-term drift | 0.5 ppm in 20 s at 5240 MHz (2.66 kHz); 238 Hz at 5500 MHz over one run | [HW] |
 | Fixed receiver spurs | 5240 MHz: ±167 (−166.8) and ±335 kHz; 5500 MHz: −1333 kHz; decimated streams: ±16 kHz about 20 dB over noise. All belong to the receiver | [HW] |
 
@@ -519,7 +504,7 @@ each precise measurement. [HW]
 
 | Item | Value | Tag |
 |---|---|---|
-| Register | `0x600a702c`; boot value `0x324051e0`, bits `[14:8]` = 81 (reported as the highest calibrated index). Indices 82/83 were nevertheless used and read back (AGC at 5 GHz, `GAIN` tests); whether indices above `[14:8]` are calibrated is [Open] | [HW] |
+| Register | `0x600a702c`; boot value `0x324051e0`, bits `[14:8]` = 81 (reported as the highest calibrated index). The AGC also uses 82 and 83; whether indices above `[14:8]` are calibrated is [Open] | [HW] |
 | Force | `phy_force_rx_gain(1, idx)` sets `[31:24]` = idx and bit 23 = force; the index is then constant in all sample words (tested 70, 76). `phy_force_rx_gain(0, 82)` re-enables the AGC. probe: `GAIN f idx` | [HW]/[RE] |
 | AGC behaviour | the index changes mid-burst on strong signals; data are **not** normalised to the gain | [HW] |
 | Step | ≈ 1 dB per index (noise per component: idx 79 → 71 LSB, 80 → 80, 82 → 102, 83 → 115) | [HW] |
@@ -531,12 +516,12 @@ fixed gain. → capability: rx gain index, ≈ 1 dB steps, manual or AGC.
 
 ### 7.2 Bandwidth
 
-Analog channel filter: adjustable according to the reference [Ref]: two PHY channel modes (`phy_set_chanfreq(mhz, mode)`:
-mode 0 ≈ 11–23 MHz, mode 1 ≈ 24–48 MHz; changing the mode needs a full RX preparation) and a 6-bit capacitor code in
-analog I²C block `0x67`, host 1, registers 6 and 7 bits `[5:0]` (both written alike). **This project has not tested it**:
-all measurements here ran in mode 0 with the PHY's default code [HW]. With that default the filter dampens ±10 MHz by
-≈ 4 dB and ±20 MHz by ≥ 29 dB (section 5.2). The curve of the default setting, measured with 80 MSa/s snapshots, so
-without folding (worst value of both signs and of 2440 and 5500 MHz): [HW]
+Analog channel filter: adjustable according to the reference [Ref]: two PHY channel modes (`phy_set_chanfreq(mhz,
+mode)`: mode 0 ≈ 11–23 MHz, mode 1 ≈ 24–48 MHz; changing the mode needs a full RX preparation) and a 6-bit capacitor
+code in analog I²C block `0x67`, host 1, registers 6 and 7 bits `[5:0]` (both written alike). Not verified on the board:
+ESPIQ uses mode 0 with the PHY's default code. With that default the filter dampens ±10 MHz by ≈ 4 dB and ±20 MHz by ≥
+29 dB (section 5.2). The curve of the default setting, measured with 80 MSa/s snapshots, so without folding (worst value
+of both signs and of 2440 and 5500 MHz): [HW]
 
 | Offset (MHz) | ±4 | ±6 | ±8 | ±10 | ±12 | ±14 | ±16 | ±18 | ±20 | ≥ ±24 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -572,8 +557,7 @@ carrier-to-noise against int16: [HW]
 | 9 | 1.4 dB | 0.5 dB |
 | 10 | 4.8 dB | 1.8 dB |
 
-Stream check (4 MSa/s, 5240 MHz): int16 dr 32 36.1 dB, int8 dr 32 34.7 dB, int8 dr 16 35.9 dB main line over median.
-That is within the ≈ 1 dB run-to-run spread. → capability: int8 output loses ≤ 0.1 dB at shift 7. [HW]
+→ capability: int8 output loses ≤ 0.1 dB at shift 7. [HW]
 
 ---
 
@@ -586,8 +570,8 @@ At 240 MHz the budget for read plus filter is 240 / fs_in cycles per word: 12 at
 
 ### 8.2 Read cost
 
-probe: `RDBENCH n rate` (n = 2048, interrupts masked, best of 3, from internal heap, idle bank 1/2, PSRAM (8 KiB fits the
-cache), bank 1 released while the engine writes bank 2 at 80 MSa/s, and bank 1 owned). [HW]
+probe: `RDBENCH n rate` (n = 2048, interrupts masked, best of 3, from internal heap, idle bank 1/2, PSRAM (8 KiB fits
+the cache), bank 1 released while the engine writes bank 2 at 80 MSa/s, and bank 1 owned). [HW]
 
 | Loop shape | Cycles per word |
 |---|---|
@@ -598,53 +582,42 @@ cache), bank 1 released while the engine writes bank 2 at 80 MSa/s, and bank 1 o
 Identical for all memories, and identical from flash cache and IRAM. The banks are normal SRAM, also while the engine
 runs.
 
-> Corrected belief: the first rotation measurements reported 19–25 cycles/word "read cost" and limited gap-free RX to
-> 10 MSa/s. That time included copying 2 × W check windows per harvest to PSRAM at ≈ 115 cycles/word. With W = 64 the
-> plain read loop runs gap-free at 20 MSa/s (9.1 cycles/word incl. windows, 80 % load); 40 MSa/s fails (155 %, 7 late
-> harvests). Do not copy raw words to PSRAM.
+Do not copy raw words to PSRAM in the harvest loop: ≈ 115 cycles per word are ten times the budget. [HW]
 
-### 8.3 Fast CIC2 kernel (`cic2f_run`, R = 32)
+### 8.3 First stage: pairs and CIC2
 
-Verified in `probe.c` [HW]:
+Code: `espiq_dsp/src/cic2.c` (generic), `chips/esp32c5/pack.c` and `pack.bsasm` (BitScrambler). The core is `rv32imac`
+without Zba/Zbb, SIMD or hardware loops, so the work per word has to shrink, not the instructions.
 
-- Mask gain/status, convert both fields to offset binary in one step: `u = (v & 0xfffff) ^ 0x80200` (I + 512, Q + 512).
-- Integrator pair 1 runs on the whole `u` (P = I + 1024·Q, modulo 2³²), pair 2 on `u & 0x3ff` (I only).
-- Comb at every 32nd word; then `I = xi − 524288`, `Q = ((xp − xi) >> 10) − 524288` (offset 512 · 1024 removed). Exact
-  because I and Q outputs are < 2²⁰ (1023 · 1024), so P never wraps.
-- Blocks of 32 words, inner loop 8× unrolled, no per-word branch, 8 instructions per word. The ring is split into at
-  most two linear pieces before the call (`cic2f_ring`). State (phase, integrators, combs) persists across calls, so
-  pieces of any size work.
-- Output: int32 pairs, gain R² = 1024 (raw × 1024).
-- probe: `CICTEST src n`: 0 mismatches against the plain reference on 12 000 random words and on real bank data
-  (after the first two output pairs, the offset start transient). **9.0 cycles/word** (reference 13.7) from internal
-  SRAM.
+**Both rails in one register.** `u = (v & 0xfffff) ^ 0x80200` masks the gain bits and turns I and Q into offset binary
+(I + 512, Q + 512) in one step. One addition then serves both. Integrator pair 1 runs on the whole `u` (P = I + 1024·Q,
+modulo 2³²), pair 2 on `u & 0x3ff` (I only). The comb recovers `I = xi − 524288`, `Q = ((xp − xi) >> 10) − 524288`. That
+is exact because the outputs are below 2²⁰, so P never wraps. The state persists, so blocks of any size work.
 
-- ESPIQ (`espiq_dsp`): with the loop fully unrolled (32 words, no inner branch) **8.61 cycles/word** instead of 8.93, in
-  the same benchmark, output identical. [HW]
-- The C5 core is `rv32imac` without Zba/Zbb, SIMD or hardware loops, so no instruction shortens the 8 per word further.
-- **Pairs** (`espiq_dsp/src/cic2.c`): neighbouring words are added first (a boxcar of 2), then
-  a CIC2 with R = 16 or 12 pairs follows. Cycles per raw word, output bit-exact with the model: [HW]
+**Pairs.** Neighbouring words are added first (a boxcar of 2), then a CIC2 with R = 16 pairs (R = 12 for profile 6)
+follows. That halves the work of the CIC2. Cycles per raw word, output bit-exact with the model: [HW]
 
-  | Input | Pairs, then CIC2 | One CIC2 with R = 32 |
-  |---|---|---|
-  | raw words, the CPU adds the pairs | 7.62 | 8.61 |
-  | pairs from the BitScrambler, 16 bits per rail in one word | 3.73 (R = 12: 3.70) | 4.8 (I and Q of single words packed) |
+| Input | Pairs, then CIC2 | One CIC2 with R = 32 |
+|---|---|---|
+| raw words, the CPU adds the pairs | 7.62 | 8.61 |
+| pairs from the BitScrambler, 16 bits per rail in one word | 3.73 (R = 12: 3.70) | – |
 
-  The boxcar rejects less than a CIC2 near ±10 MHz: 46.2 instead of 51.1 dB for ±31 kHz, 42.5 instead of 43.2 dB for
-  ±48 kHz (calculated). The weakest fold of every profile lies elsewhere and does not change.
-- **The BitScrambler adds the pairs** (`chips/esp32c5/pack.c`, `pack.bsasm`) in a GDMA loopback, with its two counters:
-  4 instructions per pair, all 10 bits kept. **12.1 cycles per raw word**, also while the CPU reads the same bank, 0
-  wrong. [HW] The program has no instruction left for a jump: after instruction 7 it goes on with 0 (tested, not
-  documented). [HW] The first word it writes is junk. I has to come without sign extension, else its borrows run into Q
-  when the CPU adds whole words.
-- 20 MSa/s leaves 12 cycles per word, so it takes 3/4 of each harvest and the CPU filters the first quarter raw
-  meanwhile. The result goes to the lower half of the bank being read (2.2). Interrupts are masked, so the CPU polls the
-  owner bits of the receive descriptors, 256 pairs each.
-- Other BitScrambler programs measured in the same loopback, 64-byte bursts: packing I and Q of single words with
-  inverted sign bits 13.8 (15.2 with 32-byte bursts, 18.2 with 16), 8-bit I/Q without adding
-  10.3, pairs with 7 bits per rail 10.0 cycles per raw word. The AHB (40 MHz, 6 CPU cycles per clock) is the limit. [HW]
-- A lookup table for the sign bits did not work: its address is taken from output bits 16 upwards (TRM), not from the
-  highest ones as the IDF text says; ours lay on 23…31. Corrected version not tested. [Open]
+The boxcar rejects less than a CIC2 near ±10 MHz: 46.2 instead of 51.1 dB for ±31 kHz, 42.5 instead of 43.2 dB for
+±48 kHz (calculated). The weakest fold of every profile lies elsewhere, so this costs nothing.
+
+**The BitScrambler adds the pairs** in a GDMA loopback, with its two counters: 4 instructions per pair, all 10 bits
+kept, **12.1 cycles per raw word**, also while the CPU reads the same bank. [HW]
+
+- 20 MSa/s leaves 12 cycles per word. So it takes 3/4 of each harvest, and the CPU filters the first quarter raw
+  meanwhile. The result goes to the lower half of the bank being read (2.2).
+- Interrupts are masked, so the CPU polls the owner bits of the receive descriptors, 256 pairs each.
+- The program has no instruction left for a jump: after instruction 7 it goes on with 0 (not documented). [HW]
+- The first word it writes is junk.
+- I has to come without sign extension, else its borrows run into Q when the CPU adds whole words.
+- The limit is the AHB (40 MHz, 6 CPU cycles per clock), not the program. Use bursts of 64 bytes: packing single words
+  takes 13.8 cycles with them, 15.2 with 32 and 18.2 with 16 bytes. [HW]
+- The address of its lookup table is taken from output bits 16 upwards (TRM), not from the highest ones as the IDF text
+  says.
 
 ### 8.4 Second stage and scaling
 
@@ -652,167 +625,71 @@ Verified in `probe.c` [HW]:
 - int16 output = raw × 32: shift by `2·log2(dr) − 5` (`>> 11` at dr 256). Full scale ±512 raw = ±16 384.
 - int8 = int16 >> shift (default 7), rounded (`+ (1 << (shift−1))`) and saturated to −128…127. [HW]
 
-### 8.5 Halfband stages (optional, dr 256)
+### 8.5 Halfband stages and chains
 
-Chain: CIC2 R = 32 (625 kSa/s) → CIC2 R = 2 with `>> 7` (gain 4 · 1024 → raw × 32; 312.5 kSa/s) → `hbw` (156.25 kSa/s)
-→ `hbf` (78.125 kSa/s). Q14 coefficients from scipy `remez`, centre tap 0.5 (`× 8192`), round `+ 8192`, `>> 14`; only
-odd-offset side taps are stored. [HW]
+The last decimations by 2 use halfband filters: the CIC2 alone lets signals from 1.3–2 × the band edge fold in at
+−8…−12 dB (8.7). Q14 coefficients from scipy `remez`, centre tap 0.5 (`× 8192`), round `+ 8192`, `>> 14`; only
+odd-offset side taps are stored. Ripple and stop band are those of the quantised coefficients (calculation).
 
 | Filter | Taps | Pass / stop (of its input rate) | Ripple | Stop band | Q14 side taps |
 |---|---|---|---|---|---|
-| `hbw` (11) | 11 | 0.1 / 0.4 | 0.006 dB | 68.5 dB | `4892, −952, 159` |
-| **`hbw7`** | 7 | 0.1 / 0.4 | 0.073 dB | 47.4 dB | `4755, −694` |
-| `hbf` (31) | 31 | 0.2 / 0.3 | 0.025 dB | 56.8 dB | `5172, −1612, 844, −488, 282, −154, 76, −34` |
-| **`hbf23`** | 23 | 0.2 / 0.3 | 0.097 dB | 45.0 dB | `5161, −1580, 796, −431, 223, −118` |
-| `hbf27` | 27 | 0.2 / 0.3 | 0.048 dB | 51.1 dB | `5167, −1598, 823, −462, 255, −130, 63` |
+| `hbw7` | 7 | 0.1 / 0.4 | 0.073 dB | 47.4 dB | `4755, −694` |
+| `hbf23` | 23 | 0.2 / 0.3 | 0.097 dB | 45.0 dB | `5161, −1580, 796, −431, 223, −118` |
 
-Chain variants (probe `STREAM … fir`, `FIRTEST n dr variant`): **1** = `hbw` + `hbf` (11 + 31), **2** = `hbw7` + `hbf23`,
-**3** = `hbw7` + `hbf27`. Ripple and stop band are those of the quantised Q14 coefficients (calculation). The short
-filters use plain rounding (DC gain off by < 0.05 dB); forcing the exact DC sum costs ≈ 5 dB of stop band.
-**Variant 2 is the chosen default** (lowest load, alias rejection into the usable band equal to variant 1; 8.6, 8.8).
+Longer filters (11, 27 and 31 taps, stop band up to 68 dB) change nothing in the usable band: there the analog filter at
+±20 MHz sets the limit (8.8). Plain rounding is used (DC gain off by < 0.05 dB); forcing the exact DC sum costs ≈ 5 dB
+of stop band.
 
-At 156.25 kSa/s (`dr` 128) two chains were built, both bit-exact against the host model: [HW]
-
-- `fir` 2/3 at `dr` 128: CIC2 32 → `>> 5` → `hbw7` at 625 kSa/s → `hbf23`/`hbf27`. This avoids a total CIC2 R = 64,
-  which folds into ±62.5 kHz at only −25 dB (calculation). Cost 1.97 / 2.07 cycles per input word; in `STREAM` the
-  chain plus output took ≈ 29 000 cycles (max 42 000), the whole harvest ≈ 100 %: **does not fit** (half the
-  harvests late, ring overruns).
-- **`fir` 4**: CIC2 32 → CIC2 2 → `hbf23` → 156.25 kSa/s. 1.52 cycles per input word. The CIC2 R = 64 limits the
-  usable band: it folds into ±48 kHz at ≤ −30.2 dB and into ±50 kHz at −29.6 dB (calculation), so `usable_bw` is
-  96 kHz.
-
-- The total CIC2 R = 64 folds the bands around k × 312.5 kHz into ±31.25 kHz at ≤ −38.5 dB (calculation).
-- probe: `FIRTEST n dr variant`: bit-exact against an integer host model for every chain variant. [HW]
-- Cost per output (first design, 39-tap `hbf`): `hbw` ≈ 76 cycles, `hbf` 170–210; the final 31-tap `hbf` is cheaper. A halfband directly at 625 kSa/s was too expensive,
-  hence the CIC2 R = 2 stage. Chain cost of the final design, measured standalone (`FIRTEST`, input in several pieces): **1.84 cycles per input word, ≈ 22 000 cycles per 12 000-word harvest**. Inside `STREAM` (one call per harvest) the same work plus output formatting measured 18 100 cycles (table below). [HW]
-- Chain cost per input word (`FIRTEST`, standalone, all three variants bit-exact against the host model): variant 1
-  1.79, **variant 2 1.51**, variant 3 1.56 cycles. Variant 2 saves ≈ 3 400 cycles per 12 000-word harvest. [HW]
-
-**Product code** (`firmware/components/espiq_dsp`, measured with a temporary benchmark: 12 000 words in blocks
-of 2048, 200 passes, interrupts masked, words read from bank 1, engine and radio off). Output identical to the host
-build for every chain. Load = share of the 12 cycles per word at 20 MSa/s: [HW]
-
-| Chain | Cycles per word, mean / max | Load |
-|---|---|---|
-| CIC2 R = 32 alone | 8.97 / 8.97 | 74.7 % |
-| CIC2 32 → CIC2 8, ci16 (no halfbands) | 9.74 / 9.75 | 81.2 % |
-| profile 0: CIC2 2 + `hbw7` + `hbf23`, ci16 | 10.54 / 10.55 | 87.8 % |
-| profile 0, ci8 | 10.55 / 10.55 | 87.8 % |
-| profile 1: CIC2 2 + `hbf23`, ci8 | 10.62 / 10.63 | 88.5 % |
-
-From the heap in bank 0 every chain takes 0.1 cycles per word more. The conversion to the wire format is included
-(0.09 cycles per word in profile 0, 0.17 in profile 1). Bank switching, framing and USB are not.
-
-### 8.6 Measured loads
-
-`LOOP` (no USB, 20 harvests per line unless noted): [HW]
-
-| Rate | Processing | Cycles/word | Load (max) | Late harvests |
+| Profile | Chain from 20 MSa/s | Output | Usable band | Why this band |
 |---|---|---|---|---|
-| 20 MSa/s | read only (W = 64) | 9.1 | 80 % | 0 |
-| 20 MSa/s | old per-word CIC2 | 20.3–21.9 | 205–211 % | 17–18 |
-| **20 MSa/s** | **`cic2f`** (20 + 60 + 60 harvests) | **8.9–9.8** | **76–84 %** | **0** (rate 20.0002 MSa/s) |
-| 40 MSa/s | `cic2f` | 10.1 | 188 % | 39 |
+| 0 | pairs → CIC2 16 → CIC2 2 → `hbw7` → `hbf23` | 78.125 kSa/s ci16, ci8 | 62.5 kHz | pass band of `hbf23` |
+| 1, 4 | pairs → CIC2 16 → CIC2 2 → `hbf23` | 156.25 kSa/s ci8 (1), ci16 (4) | 96 kHz | the CIC2 with a total R = 64 folds into ±48 kHz at ≤ −30.2 dB |
+| 5 | pairs → CIC2 16 → `hbf23` | 312.5 kSa/s ci8 | 187.5 kHz | 30 dB |
+| 6 | pairs → CIC2 12 → `hbf23` | 416.667 kSa/s ci8 | 250 kHz | 30 dB |
 
-`STREAM 2 1600 600 fmt shift dr [fir mode]` (20 MSa/s, P = 600 µs = 144 000 cycles, 1600 harvests ≈ 1 s, 5240 MHz),
-driver-mode USB: [HW]
+A halfband directly at 625 kSa/s costs more than a CIC2 there (1.97 instead of 1.52 cycles per input word for the
+chain), so profiles 0, 1 and 4 have the CIC2 with R = 2 in between. All chains are bit-exact with the integer model on
+the host. [HW]
 
-| Format | dr | Output | Host rate | Work mean / max | Late | Lost |
-|---|---|---|---|---|---|---|
-| int16 | 256 | 78.1 kSa/s | 334 kB/s | 85 % / 93 % | 0 | 0 (2 runs) |
-| int8 | 128 | 156 kSa/s | 335 kB/s | 86 % / 93 % | 0 | 0 (2 runs) |
-| int16 | 128 | 156 kSa/s | 647 kB/s | 95 % / 101 % | 0 | 0 (at the limit) |
-| int8 | 64 | 312 kSa/s | 643 kB/s | 98 % / 129 % | 16 | 7 packets |
-| int16 | 32 (4 MSa/s in) | 125 kSa/s | 529 kB/s | 17 % / 21 % | 0 | 0 |
+### 8.6 USB during a stream and the output queue
 
-Profile per harvest (`@PROF`: bookkeeping, CIC2 kernel, second stage/FIR, packet + USB), dr 256, int16, mean (max): [HW]
+**Interrupts are masked and the FIFO is polled** (9.3). With the driver ≈ 15 000 cycles per harvest go to its copy and
+its interrupts, with single bursts of up to 50 000 cycles; then the filter misses its deadlines. Polling costs none of
+that. Chip, PHY and USB-Serial/JTAG run for 10 minutes and more with masked interrupts. [HW]
 
-| Mode | FIR | Kernel | 2nd stage / FIR | USB | Total | Late / lost |
-|---|---|---|---|---|---|---|
-| 0 normal (driver) | off | 112 700 (138 500) | 4 800 | 4 400 (8 300) | 85 % (103 %) | 0 / 0 |
-| 1 IRQs masked in compute (test) | off | 107 300 (109 700) | 4 800 | 4 700 | 81 % | 0 / **339 packets** (driver ISR cannot send) |
-| 3 scheduler suspended | on | 116 300 (168 700) | 18 100 | 4 400 | 96 % (136 %) | 24 / 0 |
-| 0 normal | on | 116 200 (169 200) | 18 100 | 4 400 (11 100) | 96 % (136 %) | 11 / 0 |
-| **4 IRQs masked, polled FIFO** | **on** | 114 200 (119 500) | 18 100 | **290** (350) | **92 % (100–102 %)** | **0 / 0 (5 runs)** |
-| **4** | off | 111 500 (125 800) | 4 700 | 290 | **81 % (93 %)** | 0 / 0 (2 runs) |
+**The FIFO is served between filter blocks of 768 words.** It takes one packet of 64 bytes per call and reports room
+only when the host has fetched all of it, so the distance of the calls limits the data rate. With profile 5 in ci16
+(1.25 MB/s offered, more than USB carries): [HW]
 
-Halfband variants in mode 4 (`STREAM 2 1600 600 0 7 256 <variant> 4`, 3 runs each): [HW]
-
-| Variant | Total mean | Total max | Late / lost |
-|---|---|---|---|
-| 1 (11 + 31) | 92.5 % | 100–107 % | 0 / 0 |
-| **2 (7 + 23)** | **90.4 %** | **96–98 %** | 0 / 0 |
-| 3 (7 + 27) | 91 % | 98.5–100 % | 0 / 0 |
-
-The maxima come from the FIFO pump, not from the CIC2 or the halfbands. With the pump timed separately (`@PROF` field
-`pump`, `@PROF2`, 10-minute run below): CIC2 kernel 108 400 cycles mean, 111 000 max, **≤ 9.10 cycles per word in
-every harvest**, 11 770–12 230 words per harvest; pump 6 000 mean, **16 700 max**. The pump writes the FIFO byte by
-byte (≈ 30 cycles per byte; 200 bytes per harvest at 78 kSa/s ci16 ≈ 6 000 cycles). Its maximum is a catch-up: after
-a host-side pause each of the six pump calls inside the kernel moves a full 64-byte packet. Variant 2 leaves a 2–4 %
-worst-case reserve; a late harvest is absorbed by the ring (L = 15 000 words ≈ 1.25 harvests at P = 600 µs).
-
-**10-minute run** (`scripts/longstream.py --secs 600`: 2440 MHz, gain 76, no carrier, variant 2, mode 4, 1 000 000
-harvests, interrupts masked for the whole 10 minutes): 1 000 000 frames without a gap, 0 late, 0 ring overruns,
-0 queue drops, work 90.6 % mean / 99.4 % max. Noise power 58.4…59.3 dB and DC (I −453…−323, Q +263…+411) stable
-over the run, one 10 s block with a short strong signal (max |v| 15 244, external). The chip, PHY and USB-Serial/JTAG
-survive 10 minutes with masked interrupts. [HW]
-
-Software queue of the polled mode (`sq`) [HW]:
-
-| Queue | Result (30–60 s runs) |
+| Words per block | Payload at the host |
 |---|---|
-| 8 KiB internal (≈ 24 ms) | 70 packets dropped in 30 s: the host side (usbip, WSL) pauses for longer at times |
-| 64 KiB in PSRAM | no drops, but the kernel slowed to up to 30.8 cycles/word: 270 late harvests, 5 ring overruns |
-| **16 KiB internal (≈ 50 ms)** | 0 drops in 30 s and in 10 minutes at 78 kSa/s; 32–318 drops in 60 s runs at 156 kSa/s ci8 (same byte rate), so host pauses > 50 ms occur |
+| 1536 | 757 kB/s |
+| 1024 | 798 kB/s |
+| 768 | 826 kB/s |
+| 512 | 845 kB/s |
 
-32 KiB did not fit the internal heap (≈ 44 KiB free); the queue has to be allocated before the filter buffers
-(fragmentation). PSRAM traffic during the stream slows the kernel's bank reads: hot buffers stay internal. How deep
-the queue must be depends on the host, not the chip; see section 14.
+Profile 6 needs 0.83 MB/s. It is served every 384 words and between the filter stages as well
+(`espiq_rx_chain_cfg_t.idle`); with one call per 768 words 4.6 % of its samples are lost. These calls cost ≈ 7 % load,
+so only profiles above 0.7 MB/s use them. [HW]
 
-**ESPIQ: 16 KiB internal plus a spill queue of 256 KiB in PSRAM**, used only while the internal one is full or the spill
-queue is not yet empty. PSRAM at 80 MHz instead of the 40 MHz of the table above. The host's reader was held with
-SIGSTOP during a 5 s stream: [HW]
+**The queue links buffers, it does not copy** (`espiq_transport/src/frame_out.c`). The filter writes into BLOC buffers
+of the frame size in use, and the queue hands exactly these to the FIFO. There are two kinds: [HW]
 
-| Queue | Load, profile 0 / 4 | Lost with a pause of 100 / 300 ms |
-|---|---|---|
-| 16 KiB internal only | 91 % / 95.5 % | profile 0: 2 816 samples at 100 ms, 10 752 at 200 ms |
-| 256 KiB in PSRAM only, 40 MHz | 95.4 % / overruns | profile 4 loses without any pause |
-| 256 KiB in PSRAM only, 80 MHz | 93.6 % / overruns | profile 0: none at 600 ms; profile 4 loses without any pause |
-| **16 KiB internal + spill, 80 MHz** | **91.2 % / 95.3 %** | **profiles 0, 1, 5: none; profile 4: 2 808 / 8 892** |
+- **16 KiB in internal RAM**, used first. Traffic to PSRAM slows the filter's reads from the banks, so hot buffers stay
+  internal. They cover ≈ 50 ms in profile 0; a host (usbip, WSL) can pause for longer.
+- **256 KiB in PSRAM**, used only while the internal ones are taken. PSRAM has to run at 80 MHz. Pauses of 300 ms cost
+  no sample in profiles 0, 4 and 5.
 
-Profile 4 has too little time left to empty the spill queue; the samples are lost as ring overruns after the pause.
-Since the BitScrambler does part of the filter (8.3) it loses nothing at 300 ms either. [HW]
-
-**Without the copy** (`espiq_transport/src/frame_out.c`): the queue links the BLOC buffers the filter wrote
-into, 16 of the default size in internal RAM, then buffers in PSRAM. The load stays the same within 0.3 percentage
-points (the copy was only 0.3 %), 3.7 KB of internal RAM become free, and pauses of 300 ms lose nothing in profiles 0, 4
-and 5. [HW] At stream start the memory is cut into buffers of the frame size in use, so no size wastes any.
-
-156.25 kSa/s ci8 in mode 4 (`STREAM 2 100000 600 1 7 128 <fir> 4`, 60 s): [HW]
-
-| Chain | Kernel | Chain + output | Total mean / max | Late / overruns |
-|---|---|---|---|---|
-| `fir` 2 (hbw7 at 625 kSa/s + hbf23) | 91 800 | 28 900 (42 500) | ≈ 100 % / 135 % | 49 985 / 12 462 |
-| `fir` 3 (hbw7 + hbf27) | 89 300 | 30 100 (45 500) | ≈ 100 % / 140 % | 43 015 / 14 266 |
-| **`fir` 4 (CIC2 2 + hbf23)** | 108 800 | 17 100 (18 100) | **92 % / 104 %** | **0 / 0** |
-
-In driver mode about 15 000 cycles per harvest go to the driver: the ring-buffer copy (≈ 4 400) and USB interrupts
-during compute (mean 5 000–9 000, spikes up to ≈ 50 000 cycles = 200 µs, also with the scheduler suspended). Mode 4
-removes both. In mode 4 the kernel is fed in 2048-word pieces with a FIFO pump in between. [HW]
-
-→ capability: rx output 78 kSa/s ci16 (CIC2 + halfband variant 2, 2–4 % worst-case reserve, or CIC2 alone) or
-156 kSa/s ci8 (CIC2 + `hbf23`, `fir` 4, or CIC2 alone) from 20 MSa/s; 156 kSa/s ci16 at the limit; 312 kSa/s ci8
-does not fit.
-
-> Trap: a third-order CIC in a plain C per-word loop cost 68.6 cycles/word (twelve state variables, register spills),
-> far more than linear scaling suggests. Boxcar and CIC2 per-word loops are also far slower than `cic2f`.
+After a pause the backlog can only shrink with what USB carries beyond the stream. Profile 6 uses 0.83 of ≈ 0.85 MB/s,
+so its backlog shrinks slowly, and several pauses of the host in a row can fill the queue: samples are lost then. It is
+marked experimental for that reason.
 
 ### 8.7 Signal quality of the decimated stream (HackRF CW, gain 76, 5500 MHz)
 
 script: `hrf20.py inband`, `alias`. [HW]
 
-- **In band** (CW at +20 kHz): line at +19.6 kHz, 36–40 dB over median in all settings. Phase step at 1599 packet
-  boundaries +0.013 ± 0.24 rad (dr 256) and +0.002 ± 0.37 rad (dr 128), the same as at arbitrary points.
+- **In band** (CW at +20 kHz): line at +19.6 kHz, 36–40 dB over median in all settings. The phase is continuous across
+  packets.
 - **Out of band** (strongest output line relative to the in-band carrier):
 
 | Carrier | 4 MSa/s, dr 32 (±62.5 kHz) | 20 MSa/s, dr 256 (±39 kHz) | 20 MSa/s, dr 128 int8 (±78 kHz) |
@@ -823,15 +700,15 @@ script: `hrf20.py inband`, `alias`. [HW]
 | +200 kHz … +6.4 MHz | floor | floor | floor |
 
 "Floor" = no line above the receiver's fixed spurs at ≈ −27 dB (measurement limit). The weak spot of CIC2-only output is
-1.3–2 × the band edge (−8…−12 dB). The halfband chain (8.5) addresses that; see 8.8.
+1.3–2 × the band edge (−8…−12 dB). The halfband chains (8.5) remove it.
 
-### 8.8 Alias rejection of CIC2 alone vs CIC2 + halfbands (HackRF, both bands)
+### 8.8 Alias rejection with and without halfbands
 
-`scripts/hrf20.py --mhz <f> cal firalias`: 20 MSa/s → 78.125 kSa/s ci16, `STREAM 2 300 600 0 7 256 <fir> 4` (polled
-mode), 300 harvests per point, carrier stepped from +20 kHz (reference, in band) outward. Measured is the line power
-**at the position the carrier must fold to** (±400 Hz), relative to the reference. "≤ x (floor)" = no line there
-(< 12 dB over the median); x is then the noise in the window. The pass band of the halfband chains is ±31.25 kHz, their
-stop band starts at ±46.9 kHz (output Nyquist ±39.06 kHz). [HW]
+`scripts/hrf20.py --mhz <f> cal firalias`: 20 MSa/s → 78.125 kSa/s ci16, first stage one CIC2 with R = 32, carrier
+stepped from +20 kHz (reference, in band) outward. Measured is the line power **at the position the carrier must fold
+to** (±400 Hz), relative to the reference. "≤ x (floor)" = no line there (< 12 dB over the median); x is then the noise
+in the window. Variant 2 is the chain of profile 0. The pass band of the halfband chains is ±31.25 kHz, their stop band
+starts at ±46.9 kHz (output Nyquist ±39.06 kHz). [HW]
 
 2440 MHz (reference 50–65 dB over the median):
 
@@ -859,11 +736,7 @@ stop band starts at ±46.9 kHz (output Nyquist ±39.06 kHz). [HW]
 | +120 kHz … ±20 MHz | ≤ −26…−36 (floor) | floor | floor | floor |
 
 At 5500 MHz the C5 itself shows fixed lines near +1.5…2 kHz and +9.5 kHz (18 and 13 dB over the median with no
-carrier at all, `--dry`); the +80 kHz and +400 kHz points fold onto them and are left out of the table. At 2440 MHz a
-fixed line sits at the calibration position (nominal 2440.000 MHz on the HackRF clock, ≈ 9 dB below the reference
-after the HackRF was re-attached); measuring at the fold position instead of the strongest line removes it from the
-result. 96 runs, one with 4 frames missing on the host side (`late` 0, so no chip-side loss; 24 repeat runs of
-variant 2 clean); no late harvest in any run.
+carrier at all, `--dry`); the +80 kHz and +400 kHz points fold onto them and are left out of the table.
 
 Results [HW]:
 
@@ -874,14 +747,11 @@ Results [HW]:
    `usable_bw`: −31 dB (1), −29.5 dB (3), −27 dB (2) at +45 kHz.
 3. Usable band: ±31.25 kHz (−1.2…−1.7 dB at 35 kHz, so ≈ ±35 kHz with ≤ 2 dB droop).
 4. → capability, **profile 0 = CIC2 + HB variant 2** at 78.125 kSa/s: `usable_bw` 62.5 kHz, `alias_cdb` 3850
-   (38.5 dB, analog filter at ±20 MHz), 2–4 % worst-case CPU reserve (8.6). CIC2 alone at 78.125 kSa/s:
-   `alias_cdb` ≈ 1100 (folding from +50 kHz at −11 dB); it stays available as a non-default profile.
-5. **Caveat for 5 GHz:** the 38.5 dB are measured at 2440 MHz only. At 5500 MHz no fold into `usable_bw` was seen, but
-   the floor limits the proof to ≈ 26–36 dB depending on the point (≈ 30 dB at ±20 MHz, section 5.2). That profile 0
-   reaches 38.5 dB, or at every point the 30 dB required by `PLAN.md` 1, in the 5 GHz band is therefore not shown
-   by these runs. Section 8.9 closes most of this gap.
+   (38.5 dB, analog filter at ±20 MHz). CIC2 alone would have `alias_cdb` ≈ 1100 (folding from +50 kHz at −11 dB).
+5. At 5500 MHz the floor limits the proof to ≈ 26–36 dB depending on the point. Section 8.9 shows the 38.5 dB there by
+   way of the analog filter.
 
-156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz (8.5): [HW]
+156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz (`fir` 4 is the chain of profiles 1 and 4): [HW]
 
 | Carrier → folds to | CIC2 R = 128 | **CIC2 2 + `hbf23` (`fir` 4)** |
 |---|---|---|
@@ -904,118 +774,57 @@ without a carrier as well (`--dry`: 15.3 and 12.6 dB over the median, 0.1–0.4 
 near DC, not aliases. CIC2 alone: +110 / +120 kHz fold at −16.7 / −20.3 dB, as at 2440 MHz. 5500 MHz confirms the
 CIC2 result but cannot resolve 30 dB; the `alias_cdb` of `fir` 4 rests on the 2440 MHz run and the calculation. [HW]
 
+### 8.9 Continuous RX in ESPIQ
 
-### 8.9 ESPIQ firmware: continuous RX
+`chips/esp32c5/rx.c`, `espiq_core/src/stream.c`. A harvest starts as soon as 8192 words are there, not on a fixed
+period: that leaves 45 % of the ring for delays. Host commands are executed between harvests. Lost ring passes are found
+by the clock (3.6) and advance the sample index, so a gap is visible to the host.
 
-`chips/esp32c5/rx.c` and `espiq_core/src/stream.c`. Differences from the probe's `STREAM`: a
-harvest starts as soon as 8192 words are there, not on a fixed period (45 % of the ring stays free for delays); host
-commands are executed between harvests; lost ring passes are found by the clock (3.6) and advance the sample index.
-
-| Profile | Load, mean | One CIC2, CPU alone | Longest harvest with commands and retunes (full ring: 180 000 cycles) |
-|---|---|---|---|
-| 0 (78.125 kSa/s ci16) | 67.5 % | 91.3 % | 100 000 (without) |
-| 1 (156.25 kSa/s ci8) | 68.0 % | 92.0 % | 138 000 |
-| 4 (156.25 kSa/s ci16, experimental) | 70.3 % | 95.5 % | 128 000 |
-| 5 (312.5 kSa/s ci8, with halfband, experimental) | 76 % | impossible | 153 000 |
-| 6 (416.667 kSa/s ci8, with halfband, experimental) | 91.5 % | impossible | 129 000 |
+| Profile | Load, mean | Longest harvest with commands and retunes (full ring: 180 000 cycles) |
+|---|---|---|
+| 0 (78.125 kSa/s ci16) | 67.5 % | 100 000 (without) |
+| 1 (156.25 kSa/s ci8) | 68.0 % | 138 000 |
+| 4 (156.25 kSa/s ci16, experimental) | 70.3 % | 128 000 |
+| 5 (312.5 kSa/s ci8, experimental) | 76 % | 153 000 |
+| 6 (416.667 kSa/s ci8, experimental) | 91.5 % | 129 000 |
 
 All [HW]. The load is the CPU time from a harvest's start to its end without the waiting for the BitScrambler, during
 which the transport is served. In profile 6 the FIFO is filled mostly inside that time, in the others mostly outside.
+`DATA_CRC` adds ≈ 2 percentage points in profiles 0 and 1.
 
-The load includes filter, framing, FIFO and command polling, without `DATA_CRC`. `DATA_CRC` added 2.2 percentage points
-in profiles 0 and 1 (measured with one CIC2 on the CPU alone: 93.1 → 95.3 % and 93.8 → 96.0 %, no loss in runs of 10 s).
-[HW]
-
-**Block size.** The USB FIFO takes one 64-byte packet per call and is served once per filter block, so the block limits
-the data rate. ESPIQ uses 768 words. With one CIC2 on the CPU alone, profile 4 loses samples at 2048 words per block
-(98.3 % load without loss at 1536, 99.0 % at 1280, 99.9 % at 1024), and 312.5 kSa/s with a halfband loses 8…18 % at
-every size. [HW]
-
-**USB limit under full filter load**, with the BitScrambler packing single words: profile 5 forced to ci16 (1.25 MB/s
-offered, lab firmware without spill queue), payload that reached the host in 7 s: [HW]
-
-| Words per block | Payload at the host | Load |
-|---|---|---|
-| 1536 | 757 kB/s | 73.6 % |
-| 1024 | 798 kB/s | 75.2 % |
-| 768 | 826 kB/s | 78.0 % |
-| 512 | 845 kB/s | 83.1 % |
-
-Writing the FIFO costs ≈ 1 620 cycles per 64-byte packet (25 per byte, 8 % load at 760 kB/s): it takes one register
-write per byte. The copy of each frame into the queue costs 0.92 cycles per byte (0.3 % load). [HW]
-
-The FIFO reports room only when the host has fetched all 64 bytes, so every cycle until the next service is lost.
-Profile 6 needs 0.84 MB/s: with one call per 768 words 4.6 % of the samples were lost, with a call every 384 words and
-between the filter stages none, and at most 7 KB waited. [HW] These calls cost ≈ 7 % load, so only profiles above 0.7
-MB/s use them (`espiq_rx_chain_cfg_t.idle`). After a pause of the host the backlog shrinks slowly: a pause of 250 ms
-lost nothing, but several in a row can.
-
-- **Counting:** 74 612 294 words in 895 346 631 cycles, which is 12.0000 cycles per word: no word lost over 8 896 bank
-  hand-offs. [HW]
-- **Boundaries (T4):** temporary diagnostic firmware kept 16 raw words on each side of 177 hand-offs, carrier 2 MHz off
-  centre (one sample = 0.62 rad). In the 145 with an undisturbed carrier the step was −0.005 samples in the mean,
-  sd 0.13, never above 0.5: nothing lost or doubled. In 7 the HackRF carrier was missing, in 25 it was disturbed. [HW]
-- **Quality** (`tests/hw/stream_quality.py`, amplitude 20): orientation correct, 1 kHz steps within ±200 Hz, gain
-  0.9…1.2 dB per index step from 40 to 76. [HW]
+- **No sample is lost or doubled at the bank hand-offs:** 12.0000 cycles per word over 74.6 million words, and the phase
+  of a carrier steps by less than 0.5 samples at every hand-off (mean −0.005, sd 0.13). Runs of 10 minutes keep every
+  deadline. [HW]
+- **Tuning and gain:** 1 kHz steps are exact within ±200 Hz, the gain changes by 0.9…1.2 dB per index step from 40 to
+  76. [HW]
 
 | Worst fold into `usable_bw` | 2440 MHz | 5500, 5600 MHz |
 |---|---|---|
 | Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
 | Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s; at the fold itself HackRF spurs (−13…−17 dB) hide it |
-| Profile 1 | −30.7…−33.5 dB (±270 kHz) | −32.6 dB (−270 kHz, amplitude 40) |
-| Profile 4 | −31.2…−32.6 dB (±270 kHz) | −31.4, −31.5 dB (+270 kHz, amplitude 40) |
-| 312.5 kSa/s without halfband (not used) | −17.6…−18.7 dB (±220 kHz) at amplitude 40 | −17.1…−17.7 dB at amplitude 40 |
-| Profile 5 with halfband, amplitude 40 | −31.3 dB (−540 kHz) at 2494 MHz | −33.0, −30.9 dB (−300 kHz) |
-| Profile 6, amplitude 40 | −32.1 dB (+715 kHz) at 2494 MHz | −31.7, −30.9 dB (−715 kHz) |
+| Profile 1 | −30.7…−33.5 dB (±270 kHz) | −32.6 dB (−270 kHz) |
+| Profile 4 | −31.2…−32.6 dB (±270 kHz) | −31.4, −31.5 dB (+270 kHz) |
+| Profile 5 | −31.3 dB (−540 kHz) at 2494 MHz | −33.0, −30.9 dB (−300 kHz) |
+| Profile 6 | −32.1 dB (+715 kHz) at 2494 MHz | −31.7, −30.9 dB (−715 kHz) |
 
-  So at 5 GHz the limiting mechanism of profile 0, the analog filter, reaches the 38.5 dB as well, and the 30 dB
-  required by `PLAN.md` 1 hold at every point measured. [HW]
-- **Wi-Fi in the wide profiles:** at 2440 and 2450 MHz the level of the carrier jumped by up to 9 dB between single
-  captures of profiles 5 and 6 (20…26 ms long), and with it the worst fold (−29.7 dB). At 2494 MHz, above the Wi-Fi
-  channels, and at 5 GHz it stayed within ±0.2 dB. So strong Wi-Fi bursts disturb the analog input there. [HW]
-- **Foreign signals:** Wi-Fi devices nearby disturb single measurements (once a foreign line was taken for the carrier).
-  Repeat a doubtful one with `--amp 40`: a real fold keeps its distance to the carrier, everything else moves away. At
-  5500 MHz amplitude 20 is not always enough to prove 30 dB (noise −28…−32 dB), amplitude 40 is (−35…−37 dB). [HW]
+  At 5 GHz the analog filter, which limits profile 0, reaches the 38.5 dB as well, and the 30 dB required by `PLAN.md` 1
+  hold at every point measured. A halfband is needed in profile 5 too: without one 312.5 kSa/s reaches only 17 dB. [HW]
+- **Strong Wi-Fi bursts disturb the analog input:** inside the Wi-Fi channels the level of a carrier varies by up to 9
+  dB from one 20 ms window to the next; at 2494 MHz and at 5 GHz it stays within ±0.2 dB. [HW]
 - **8 bits and weak signals:** the noise can be far smaller than one ci8 step (128 of ci16): sd 43 at gain 70 and 81 at
-  gain 76 in profile 4 at 2440 MHz, 23 in quiet moments. ci8 then shows up to 309 equal samples in a row; ci16 data
-  rounded to 8 bits on the host does the same, so the receiver is alive. In profile 5 at
-  5500 MHz a line of −54 dBFS at gain 60 shows at −62 dBFS or not at all; profile 0 in ci16 shows it correctly. [HW]
+  gain 76 at 2440 MHz. ci8 then shows hundreds of equal samples in a row, and a line of −54 dBFS can vanish. For weak
+  signals raise the gain or use ci16. [HW]
 - The C5's own lines at ±8.1 kHz reach −31…−35 dB relative to the test carrier at 5500 MHz. [HW]
 - **Commands during a stream:** `PING` round trip mean 1.6 ms, max 5.3 ms. A live `FREQ` costs ≈ 2 ms of samples in the
   mean, 3.3 ms at most (waiting samples, ring stop, tune, restart). [HW]
-
-**Endurance (T6)**, 10 minutes per output format, every sample index checked by the host (`tests/hw/rx_stream.c`): [HW]
-
-| Run | Samples | Dropped |
-|---|---|---|
-| Profile 0, ci16, 2440 MHz | 46 874 368 | 0 |
-| Profile 5, ci8, 5500 MHz | 187 494 400 | 0 |
-| Profile 6, ci8, 5500 MHz | 249 997 312 | 0 |
-| Profile 6, ci8, 2440 MHz | 249 993 216 | **6 656** (16 ms) |
-| Profile 6, ci8, 2440 MHz, PC otherwise idle | 249 992 704 | 0 |
-
-No run missed a deadline. Profiles 1 and 4 and profile 0 in ci8 ran for 10 minutes only with one CIC2 instead of the
-pairs (8.3), without loss.
-
-Profile 6 needs 0.83 MB/s of the ≈ 0.85 MB/s that USB-Serial/JTAG carries. After a host pause the queue therefore
-empties only slowly, and several pauses add up until the queue is full. That fits the loss above, but it was not
-observed directly [Hyp]. Profile 6 is experimental. A queue of 16 KB alone is not enough: a host that reads nothing for
-about 50 ms fills it even in profile 0. The spill queue (8.6) covers that. [HW]
 
 > Trap: `adctrig` prints through stdio. With interrupts masked the stdio lock calls `abort()`. Call it before masking.
 
 > Trap: `phy_set_chanfreq` while the ring runs hangs the chip, with interrupts masked or not. Stop the ring first
 > (`DUMP_CTRL = 0`), tune, start it again. [HW]
 
-> Trap: FreeRTOS catches up on every tick missed while interrupts were masked, ≈ 0.53 µs each at 1000 Hz. The first
-> retune after 240 s of streaming lost 122 ms that way. Its counter (systimer counter 1) therefore stands still while
-> interrupts are masked; the gap is then 1.1 ms after 1…32 s alike. [HW]
-
-> Trap in the test setup: under WSL2 `CLOCK_MONOTONIC` ran 7.4 % fast for hours while the system time was being
-> corrected, which looked like 6.5 % missing samples. Measure rates against `CLOCK_MONOTONIC_RAW`.
-
-One unexplained event: a single capture at 5600 MHz contained almost constant samples. It did not come back
-in more than 1 500 captures; the tests now report and keep such a capture. [Open]
+> Trap: FreeRTOS catches up on every tick missed while interrupts were masked, ≈ 0.53 µs each at 1000 Hz. After 240 s of
+> streaming that is 122 ms. So stop its counter (systimer counter 1) while interrupts are masked. [HW]
 
 ---
 
@@ -1046,35 +855,33 @@ Host → chip, probe `SINK n` (600 000 B; chip reads blocking with `usb_serial_j
 | 4096 B | 457 kB/s |
 | 16 384 B | **502 kB/s** |
 
-`vTaskDelay(1)` polling instead of a blocking read: at most 460 kB/s.
-
 The limit is the driver, not the port: reading the FIFO directly gives 900–928 kB/s (10.9). [HW]
 
 → capability: chip → host ≈ 0.8 MB/s, host → chip ≈ 0.5 MB/s with the driver, ≈ 0.9 MB/s without.
 
 ### 9.3 Polled mode (interrupts masked)
 
-Used by `STREAM` mode 4 (RX) and `TXF` (TX). [HW]
+ESPIQ polls the port in every stream. In RX all interrupts are masked; in TX only the port's own is off, because the
+output runs in a timer interrupt (10.9). [HW]
 
-- Mask interrupts for the whole stream (`portSET_INTERRUPT_MASK_FROM_ISR()` … `portCLEAR_INTERRUPT_MASK_FROM_ISR()`).
-- TX direction: queue packets in an internal-RAM software queue (probe: 8 KiB, allocated before the engine starts). Pump
+- RX: mask interrupts for the whole stream (`portSET_INTERRUPT_MASK_FROM_ISR()` …
+  `portCLEAR_INTERRUPT_MASK_FROM_ISR()`).
+- TX direction: queue packets in an internal-RAM software queue (allocated before the engine starts). Pump
   it from the loop: if `usb_serial_jtag_ll_txfifo_writable()`, `usb_serial_jtag_ll_write_txfifo(p, ≤ 64)`, then
-  `usb_serial_jtag_ll_txfifo_flush()`. Pump between 2048-word kernel pieces and while waiting for the next harvest.
-  Cost per harvest ≈ 290 cycles (driver: ≈ 4 400 plus interrupts). After the stream, drain the queue (probe: ≤ 0.5 s),
-  then unmask.
+  `usb_serial_jtag_ll_txfifo_flush()`. Pump between the filter's blocks and while waiting for the next harvest (8.6).
+  After the stream, drain the queue, then unmask.
 - `usb_serial_jtag_ll_write_txfifo` reads the status register before every byte: ≈ 56 cycles per byte including the
-  caller. Writing `USB_SERIAL_JTAG.ep1.val` directly, up to 64 bytes after one `txfifo_writable()`, brought the load of
-  the whole receiver from 96 to 93 %. It is safe if every write ends with a flush: the FIFO then reports room only after
-  the host fetched all of it. [HW]
+  caller. So write `USB_SERIAL_JTAG.ep1.val` directly, up to 64 bytes after one `txfifo_writable()`: ≈ 25 cycles per
+  byte. It is safe if every write ends with a flush: the FIFO then reports room only after the host fetched all of it.
+  [HW]
 - RX direction: `usb_serial_jtag_ll_read_rxfifo(buf, n)`. **Reading 64 bytes at once costs ≈ 5 500 cycles (≈ 86 cycles
   per byte)**, which at 1 MS/s pacing delays 23 output slots. Read **1 byte per output slot** (≈ 86 of ≈ 210 spare
   cycles). An empty poll costs ≈ 28 cycles.
 - A 32-byte status write costs ≈ 2 300 cycles on average (max ≈ 7 000).
 - Before entering the masked loop: `usb_serial_jtag_wait_tx_done()` and drain the driver's RX buffer. After leaving it:
   drain the hardware RX FIFO (`usb_serial_jtag_ll_rxfifo_data_available`).
-- **Never touch the FIFOs while the driver ISR is active.** Probe `TPUT 1` (direct FIFO writes with the driver installed
-  and interrupts enabled) hung the chip until a reset over the UART bridge.
-- Masking interrupts while still using the driver loses packets (mode 1: 339 lost).
+- **Never touch the FIFOs while the driver ISR is active.** The chip then hangs until a reset over the UART bridge.
+- Masking interrupts while still using the driver loses packets.
 
 ### 9.4 Other measured costs
 
@@ -1084,11 +891,8 @@ Used by `STREAM` mode 4 (RX) and `TXF` (TX). [HW]
 | driver `usb_serial_jtag_write_bytes` of a 32-byte status from a hot loop | up to 18 000 cycles, plus long after-effects: unusable in a paced loop | [HW] |
 | ESPIQ firmware, BLOC `bloc_alloc` + `bloc_set_len` + `bloc_add_header` + `bloc_release` (1036-byte blocks, code in flash) | mean 87, max 836 cycles (first call: cache miss); ≈ 400 bytes of code for the functions used | [HW] |
 | ESPIQ frame header (`espiq_frame_finish`, CRC-8) | ≈ 100 cycles | [HW] |
-| ESPIQ CRC-32 over 1024 bytes (4-bit table, 64 bytes) | 16 500 cycles ≈ 16 cycles/byte: too slow for `DATA_CRC` at stream rates; a 1 KiB table or the ROM CRC is to be measured (phase 1) | [HW] |
+| ESPIQ CRC-32 over 1024 bytes (4-bit table, 64 bytes) | 16 500 cycles ≈ 16 cycles/byte: too slow for `DATA_CRC` in the fast profiles | [HW] |
 | ESPIQ `PING` round trip, host → C5 → host (driver mode, Linux over usbip) | mean 0.77 ms, max 1.35 ms (200 pings) | [HW] |
-
-> Corrected belief: a "71 ms stall in the USB read" during the first TX stream test was not USB. It was the PSRAM ring
-> (each 256-B PSRAM write ≈ 32 µs against a 16 µs budget) plus the task watchdog printing.
 
 ---
 
@@ -1102,7 +906,8 @@ Used by `STREAM` mode 4 (RX) and `TXF` (TX). [HW]
   `test_tx_frame`, `set_tx_pwr_index`, `phy_dumptone_test`, `phy_dac_rate_set`, `phy_dac_scale_set`. [RE]
 - `phy_set_txclk_en(en)` / `phy_set_rxclk_en(en)`: `0x600a0890` bits `[17:16]` / `[15:14]` = `en ? 3 : 0`. [RE]
 - `phy_force_rx_gain`: `0x600a702c` `[31:24]` index, bit 23 force. [RE]
-- `phy_pbus_force_test(blk, mode, val)`: `0x600a0884 = (v & ~0x1fffc) | (mode << 15) | (val << 6) | (blk << 2) | 2`. [RE]
+- `phy_pbus_force_test(blk, mode, val)`: `0x600a0884 = (v & ~0x1fffc) | (mode << 15) | (val << 6) | (blk << 2) | 2`.
+  [RE]
 - `phy_dac_rate_set` on the C5 ignores its argument: an I²C write to analog block 102 (field value 0) and clears bits 3
   and 2 of `0x600a0448` (S31: `0x20100448[1:0]` from `v & 1`). [RE]
 - `phy_start_tx_tone_step` clears `0x600a040c[1:0]` (test signal instead of the data path) and sets tone parameters in
@@ -1130,12 +935,10 @@ esp_phy_test_start_stop(0);
 /* then prepare_rx() before receiving again */
 ```
 
-- Chain-on takes ≈ 100 ms. Do it before the host starts streaming; with the driver active, bytes arriving during that
-  time were lost. [HW]
+- Chain-on takes ≈ 100 ms. Do it before the host starts streaming: bytes arriving meanwhile can be lost. [HW]
 - **After chain-on the backoff argument has no effect** on the level (160/200/240 within ±1 dB at amplitudes 25, 50,
   100 and 400). Only the digital amplitude sets the level. [HW]
 - Playback does **not** radiate while the tone is still running (tone not stopped). [HW]
-- The earlier variant (`tone(0)` after 100 ms plus `0x600a0890[11:8] = 0xe`) also radiates but is not needed. [HW]
 - The PLL offset (6.2) applies to the chain. [HW]
 
 Register changes between RX and tone-on (probe `TXDIFF chan backoff`): only modem registers change; the dump block and
@@ -1203,9 +1006,8 @@ Bank selection (probe `PLAY3`, tone A in bank 1, tone B in bank 2, 80 MSa/s) [HW
   (410 µs at 40 MSa/s). [HW]
 - Rate: the line offset follows exactly 80 MSa/s / period (periods 32, 64, 128 → +2.500, +1.250, +0.625 MHz), and
   reversing the rotation gives −1.250 MHz. **Playback rate 80 MSa/s, not mirrored.** [HW]
-- **Owner switch during playback** (`0x10200 → 0x10400` after 400 ms, same tone and phase in both banks): phase step per
-  205 µs block rms 0.033 rad (0.029 without the switch), max 0.138 rad, no outlier above 0.25 rad (≈ 2.5 samples). Grossly
-  phase-continuous when the new bank holds the continuation; single-sample resolution not reached. [HW]
+- **Owner switch during playback** (`0x10200 → 0x10400`): the output goes on at the same index of the other bank,
+  without a phase step if that bank holds the continuation. [HW]
 - Streaming at 80 MSa/s would need 3 cycles per word for read, write and loop: not practical. At 40 MSa/s with
   interpolation on the CPU it works (10.9). [HW]
 
@@ -1221,8 +1023,8 @@ Level curve (probe `PLAY2`, backoff 200, HackRF LNA 0 / VGA 0): [HW]
 | Step vs previous (expected 12.0 dB for ×4) | | +11.8 | +14.1 | **+5.5** |
 | 5th harmonic at carrier + 6.25 MHz | – | – | – | −22 dB |
 
-Linear within ≈ 2 dB from 6 to 100; saturation and harmonics at 400. **Linear range: amplitude below ≈ 150 (≈ 30 % of the
-10-bit range).** Probe TX commands cap the amplitude at 200 (paced paths clamp to ±200). [HW]
+Linear within ≈ 2 dB from 6 to 100; saturation and harmonics at 400. **Linear range: amplitude below ≈ 150 (≈ 30 % of
+the 10-bit range).** Probe TX commands cap the amplitude at 200 (paced paths clamp to ±200). [HW]
 
 Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [HW]
 
@@ -1250,9 +1052,8 @@ centre (expected −3.000), 76 dB over median, HackRF clipped at close range. [H
 - Line at LO + 1.25 MHz; reversed rotation → LO − 1.25 MHz (same orientation as 2.4 GHz). Frequency offset
   −28.7 kHz (≈ −5.5 ppm).
 - HackRF LNA 16 / VGA 16: main line 56.7 dB over median, LO leakage −30 dBc, image −35…−40 dBc, line at LO + 2.5 MHz
-  −36 dBc, nothing else above −34 dBc. At LNA 0 / VGA 0 the HackRF's own image was only 3.6 dB below the main line.
-- The probe allows only 5180, 5200 and 5240 MHz on 5 GHz (5150–5250 MHz; EU indoor only), amplitude ≤ 200,
-  duration ≤ 1.5 s. Only 5240 MHz was transmitted. DFS (5500 MHz) and 5745–5825 MHz were never transmitted.
+  −36 dBc, nothing else above −34 dBc.
+- Verified at 5240 MHz only. DFS channels (5500 MHz) and 5745–5825 MHz are not used for transmitting (10.10).
 
 → capability: tx on 2.4 and 5 GHz (5 GHz verified at 5240 MHz).
 
@@ -1275,111 +1076,82 @@ sgn`) [HW]:
 | 4 MS/s | 60 | 81.8 dB | 3.7 % | 5.9 µs | ≈ −28 dBc |
 
 Sample counts exactly time × rate. The late writes (interrupts enabled in `PACED`) cause short timing jitter. probe
-`TXB`: one loop iteration (linear interpolation + register write) costs 27 cycles in isolation, with or without the chain
-on. [HW]
+`TXB`: one loop iteration (linear interpolation + register write) costs 27 cycles in isolation, with or without the
+chain on. [HW]
 
 → capability: tx continuous paced output up to 4 MS/s (hold images −25…−31 dBc without further interpolation).
 
-### 10.8 Streamed TX from the host
+### 10.8 Rules for a stream from the host
 
-Findings from `TXS` and `TXF` (framed, credit-controlled stream; probe-only format;
-host client `scripts/txf_host.py`) [HW]:
+- **The device reports credit, the host obeys.** Without it a full ring stops reading and bytes are lost; a host cannot
+  pace evenly enough by its own clock. (`PROTOCOL.md` 10) [HW]
+- **The samples for the output lie in SRAM, not in PSRAM.** With owner = 0 a bank is fast SRAM (342 cycles to write 256
+  B, 289 to read); PSRAM cannot keep up (2.6). [HW]
+- **Reading USB must not delay the output.** Reading 64 bytes takes ≈ 5 500 cycles with the vendor function (9.3). In a
+  CPU-paced output (10.7) that breaks the phase, so read 1 byte per slot there; the playback engine (10.9) does not have
+  this problem. [HW]
+- **Neither the radio nor the output slows USB down.** [HW]
+- **Every TX path needs a dead-man timeout plus the RWDT.** A sender without data otherwise radiates until a reset. [HW]
 
-- **Ring in a bank, not in PSRAM:** with owner = 0, bank 1 (`0x40820000`, 128 KiB = 32 768 ci16 samples) is fast SRAM
-  and free during paced TX. Bank-RAM writes (342 cycles per 256 B) and reads (289) are uncritical. A PSRAM ring cannot
-  keep up (2.6).
-- **Neither the radio nor the DC writes slow down USB reading** (`TXD 7`: 505–510 kB/s with the chain on or off).
-- **Without flow control the host stream is lost:** a full ring stops reading, the driver buffer overflows (70–90 % of
-  bytes arrived at 400 kB/s). Host pacing from Python/WSL is too uneven. Credit-based flow control (chip reports its
-  fill level) is required.
-- **Pre-buffered bursts** (`TXS … pre=1`, up to 250 000 samples in PSRAM, then play): 62.5 kSa/s × 16 = 1 MS/s, 3 s,
-  0 underruns, 2 999 985 of 3 000 000 outputs, duration 3.0000 s, carrier phase step rms 0.047 rad per 205 µs block, no
-  outlier except at the start.
-- **`TXF` loop** (interrupts masked, FIFOs polled, linear interpolation ×`interp`, output clamp ±200, status every 5 ms,
-  RWDT fed every 1024 outputs): frames and credit verified with `under=0 lost=0 late=0 crc_err=0` at 62.5 kSa/s ×16
-  (ci16) and 62.5/125 kSa/s ×16/×8 (ci8, ×256 on the chip). **250 kSa/s ci8 (500 kB/s) fails: host → chip is at its
-  limit**, so ≈ 200 kSa/s ci8 is the practical bound. 125 kSa/s ci16 is untested [Open].
-- **Phase quality:** the 64-byte FIFO read was the cause of phase errors (step rms 0.37–0.47 rad, 78 % of outputs on
-  time). With 1 byte per slot: 16 bit 98.6 % on time, 146 outliers > 0.25 rad in 14 466 blocks, step rms 0.087 rad;
-  8 bit 98.7 %, 99 outliers, 0.072 rad. Without any USB service (ring prefilled): robust spread 0.020 rad. The remaining
-  late outputs (status ≈ 9.5 µs every 5 ms, frame ends) are not broken down yet [Open]. script: `phase2.py`.
-- **Fault injection** at the chip (3 s, 733 frames): every 50th frame dropped → `lost` = 14 × 256, timing exact; every
-  40th duplicated → `late` = 18 × 256, data unchanged; one flipped bit in every 60th → `crc_err=12`, those frames zeroed;
-  host stall 100 ms → no underrun (190 ms lead); host stall 400 ms → dead-man stop after 200 ms without a frame, chain
-  off. Host-side receiver test: `tests/txf_test.c`.
-- Without a time limit, a sender with missing data ran on indefinitely (line 92 dB over noise until reset). Every TX path
-  needs a dead-man timeout plus the RWDT.
-- Reserve at 1 MS/s output: ≈ 14 %. [HW]
+### 10.9 Streamed TX through the playback engine
 
-→ capability: tx stream from the host ≤ ≈ 100 kSa/s ci16 or ≈ 200 kSa/s ci8 input, interpolated to ≤ 1 MS/s (verified
-at 1 MS/s output).
+ESPIQ streams this way: `chips/esp32c5/tx.c`, `espiq_dsp/src/tx_interp.c`. The engine keeps the sample clock, so
+interrupts and USB cannot disturb the phase as they do in 10.7, and at 40 MSa/s the images lie far away. All values [HW]
+at 240 MHz unless tagged.
 
-### 10.9 Streamed TX through the playback engine (firmware)
+**Ring.** A ring of 15 360 words runs through both banks at 40 MSa/s (`HALF`). The engine plays one bank while the CPU
+fills the other. Both hold the same 768 words around the hand-off, so the owner register may be written anywhere in
+there: ± 600 words leave no phase step.
 
-The firmware does not pace the DC register (10.7). It plays a ring of 15 360 words through both banks at 40 MSa/s
-(`HALF`); code: `chips/esp32c5/tx.c`, `espiq_dsp/src/tx_interp.c`. All values [HW] at 240 MHz unless tagged.
+**Timer.** A gptimer times the hand-off. Use a free-running counter with absolute alarms: automatic reload loses 2.4
+ticks per period, and the hand-off drifts out of the overlap. The smallest margin is then ≈ 180 words.
 
-**Ring.** The engine plays one bank while the CPU fills the other. Both hold the same 768 words around the hand-off
-(overlap), so the owner may change anywhere in there: a shift of ± 600 words left no phase step. A tone whose period
-fits the ring hides stale samples, so the test tone has 7 samples per period.
+**Interpolation.** Two halfbands, then linear ramps to 40 MSa/s. The CPU writes the ramps: the BitScrambler would need
+44.4 M words/s, the AHB carries at most 40 M. [HW-derived] A ramp has 16, 8 or 4 steps of 8
+words; in profile 6 there is time for 2 steps of 12 words only.
 
-**Timer.** The hand-off is timed by a gptimer. With automatic reload it loses 2.4 ticks per period and drifts out of the
-overlap. With a free-running counter and absolute alarms: late 0, smallest margin
-192–252 words.
+**USB.** The FIFO holds one packet of 64 bytes, and the host can send the next one only when it is empty. At 833 kB/s a
+packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps. Read the
+packet's length from the length register instead of asking before each byte: 24 instead of 42 cycles per byte. The port
+then receives up to 928 kB/s.
 
-**Interpolation.** Two halfbands, then linear ramps to 40 MSa/s. Cycles per input sample: 280 for ci16, 197 for ci8
-(upper bounds: measured with I and Q in separate registers); ramps per point: 242 (16 steps of 8 words), 132 (8 × 8), 67
-(4 × 8). The BitScrambler cannot write the ramps: the AHB carries at most 40 M words/s, 44.4 M would be needed.
-[HW-derived]
+**No copy.** Payload goes from the FIFO into BLOC blocks, and the interpolation reads it there.
 
-**USB.** The FIFO holds one packet of 64 bytes, and the host can only send the next one when it is empty. At 833 kB/s a
-packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps. Reading the
-packet length from the length register instead of asking before each byte: 24 instead of 42 cycles per byte. A receive
-loop without a transmitter reaches 928 kB/s without a wrong byte.
+| Profile | Load of the output interrupt |
+|---|---|
+| 0: 78.125 kSa/s ci16 | 53–60 % |
+| 1: 156.25 kSa/s ci8, 4: ci16 | 72–73 % |
+| 5: 312.5 kSa/s ci8 | 75–76 % |
+| 6: 416.7 kSa/s ci8 | 83 % |
 
-| Profile | Load of the output interrupt | 2440 MHz | 5240 MHz |
-|---|---|---|---|
-| 0: 78.125 kSa/s ci16 | 53–60 % | pass | pass |
-| 1: 156.25 kSa/s ci8, 4: ci16 | 72–73 % | pass | pass |
-| 5: 312.5 kSa/s ci8 | 75–76 % | pass | pass |
-| 6: 416.7 kSa/s ci8 | 83 % | pass (with large writes, below) | pass |
-| 2: loop 20 MSa/s, 3: loop 80 MSa/s | – | pass | pass |
+Profiles 2 (20 MSa/s) and 3 (80 MSa/s) are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played at
+40 MSa/s, because the engine has no lower rate.
 
-"Pass" is `tests/hw/tx_signal.py` with 7 s per streamed profile at −14 dB: frequency, unbroken phase, no lost sample,
-carrier gone afterwards. The level follows `DIG_GAIN` (two steps of 6 dB: 5.5–6.8 dB at 2440 MHz, 5.1 and 6.3 dB at
-5240 MHz). When the host process is killed, the carrier is gone within 0.8 s.
-
-| Relative to the tone | 2440 MHz | 5240 MHz |
+| Relative to a tone at −14 dB | 2440 MHz | 5240 MHz |
 |---|---|---|
 | Carrier | −26…−50 dBc | −24…−30 dBc |
-| Mirror image (HackRF included, 10.5) | −31…−33 dBc | −34…−38 dBc |
+| Mirror image (receiver included, 10.5) | −31…−33 dBc | −34…−38 dBc |
 | Strongest image at a multiple of the rate, within ± 1 MHz | ≤ −45 dBc | ≤ −45 dBc |
 
-Profile 6 has ramps of only two steps, 12 words each, so there are further images at ± 3.333 MHz. Tone at 160 kHz (the
-band edge is 166.7 kHz), 2440 MHz: −27.2 dBc below and −36.2 dBc above the carrier (measured once; the calculation gives
-−26 dBc for both). `alias_cdb` of this profile is therefore 2600. For the other streamed profiles it is calculated
-(3100), not measured at the band edge [Open].
+The level follows `DIG_GAIN` within ≈ 1 dB per 6 dB step.
 
-**Write size on the host.** Every `write()` ends with a USB packet that is not full. Profile 6 needs 833 kB/s; with one
-frame of 2 KiB per write only ≈ 409 of 416.7 kSa/s arrive, and the reserve of 63 488 samples is used up every 6–8 s.
-With 4 or 8 frames per write it stays above 47 000 samples. The library puts 8 into one write, so an application has to
-hand over at least 16 KiB at a time. Profile 5 keeps its reserve with single frames too. To see such a slow loss a test
-has to run for more than 10 s.
+**Images of profile 6.** Its short ramps leave images at ± 3.333 MHz: −27 dBc for a tone at 160 kHz (band edge 166.7
+kHz), −26 dBc calculated. `alias_cdb` is therefore 2600. For the other streams it is calculated (3100) [Open].
 
-**Pauses.** After an underrun the library leaves a gap and builds a new reserve. A pause of 0.3 s in profile 6 costs
-≈ 80 000 samples of underrun and ≈ 24 000 discarded; then the stream goes on.
+**The host has to write at least 16 KiB at a time in profile 6.** Every `write()` ends with a USB packet that is not
+full. With 2 KiB per write only ≈ 409 of 416.7 kSa/s arrive and the device runs dry after 6–8 s; from 8 KiB on its
+reserve stays above 47 000 of 63 488 samples. `libespiq` puts 8 frames of 2 KiB into one write. Profile 5 does not
+depend on it.
 
-**Watchdog.** Without feeding, the RTC watchdog resets the chip during a loop (`RTC_WDT_HPSYS`). That the carrier ends
-with the reset is measured for the probe only (2.7).
+**After an underrun the host leaves a gap.** Profile 6 uses ≈ 90 % of the port, so it cannot catch up. `libespiq` jumps
+ahead by half a reserve, and the device plays zeros meanwhile.
 
-**Memory.** ≈ 1.2 KB of internal RAM are free when the firmware is ready. Nothing is allocated afterwards.
-
-**Endurance**, 10 minutes, 2440 MHz: profile 6 with 250 000 000 and profile 5 with 187 500 000 samples, 0 lost, 0
-discarded. Profiles 0, 1 and 4 ran for up to 15 s.
+**Switching off.** The transmitter goes off on stop, on a fault, when nothing comes from the host (`PROTOCOL.md` 10.4;
+the carrier is gone within 0.8 s after the host process dies) and by the RWDT, which also ends a loop.
 
 → capability: tx stream from the host up to 416.7 kSa/s ci8 or 156.25 kSa/s ci16, output at 40 MSa/s.
 
-### 10.10 TX safety rules (as practised)
+### 10.10 TX safety rules
 
 Minimum level, short bursts, HackRF as the receiver at close range, never into an antenna at power. Every radiating
 command under the RWDT (2.7), argument limits in firmware (amplitude ≤ 200, duration limits, 5 GHz frequency whitelist),
@@ -1401,15 +1173,15 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
   patterns: type 0 `0x55`, 1 `0x0F`, 4 `0xFF`, 2 PRBS9, otherwise ascending. [RE]; values confirmed after `ble_tx_init`
   (e.g. AA `0x71764129`, `0x600a1554` = `0x66` on channel 38, `0x600a1830` = `0x00014014`). [HW]
 - Results: without chain-on nothing radiates. After a BLE tone start/stop (`esp_phy_bt_tx_tone(1, ch, 255)`,
-  `phy_stop_tx_tone(1)`) the baseband keys the carrier in packet rhythm (287 µs bursts every 746 µs), but **unmodulated**:
-  payloads PRBS9, `0xFF` and `0x0F` all sit at the same frequency (±50 kHz, no ±250 kHz GFSK). `esp_btbb_enable()` does
-  not change that. Replaying the Nimble controller init (`modem_clock_module_mac_reset`, `esp_phy_modem_init`,
-  `esp_phy_enable(PHY_MODEM_BT)`) stops even the bursts. The baseband reports every packet as sent (`ok=N bad=0`). probe:
-  `BLETX`, `BLEPKT`, `BTTONE`; scripts: `bletx.py`, `blepkt.py`, `bletrain.py`, `bledec.py`. [HW]
+  `phy_stop_tx_tone(1)`) the baseband keys the carrier in packet rhythm (287 µs bursts every 746 µs), but
+  **unmodulated**: payloads PRBS9, `0xFF` and `0x0F` all sit at the same frequency (±50 kHz, no ±250 kHz GFSK).
+  `esp_btbb_enable()` does not change that. Replaying the Nimble controller init (`modem_clock_module_mac_reset`,
+  `esp_phy_modem_init`, `esp_phy_enable(PHY_MODEM_BT)`) stops even the bursts. The baseband reports every packet as sent
+  (`ok=N bad=0`). probe: `BLETX`, `BLEPKT`, `BTTONE`; scripts: `bletx.py`, `blepkt.py`, `bletrain.py`, `bledec.py`. [HW]
 - The real BLE controller (`tools/c5-btdump`) produces real GFSK (68 own advertising packets decoded, AA `0x8E89BED6`,
-  whitening `0x66`; script `bleadv.py`). It uses a different engine in `0x600a1800..0x600a1b00` with RAM descriptors. The
-  PHY registers `0x600a0400..0x600a0b00` match the probe's idle state except for calibration values. Copying the
-  controller's configuration words into the probe did not enable modulation. [HW]
+  whitening `0x66`; script `bleadv.py`). It uses a different engine in `0x600a1800..0x600a1b00` with RAM descriptors.
+  The PHY registers `0x600a0400..0x600a0b00` match the probe's idle state except for calibration values. Its
+  configuration words alone do not enable modulation. [HW]
 - `esp_phy_bt_tx_tone` (`bt_zb_tx_tone`: `phy_set_freq`, `force_txon_mode`, `phy_start_tx_tone_step`) works: line
   86 dB over median at 2441.990 MHz. It bypasses the BLE baseband. [HW]
 
@@ -1421,7 +1193,7 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 |---|---|---|
 | Direct USB FIFO access while the driver ISR runs | chip hangs (9.3) | [HW] |
 | 4/8/10 MSa/s as continuous input | unfiltered decimation, folds (5.2) | [HW] |
-| 40 MSa/s gap-free with filtering | `cic2f` needs ≤ 6 cycles/word; measured 10.1 (188 % load) | [HW] |
+| 40 MSa/s gap-free with filtering | 6 cycles per word are too few for any filter (8.3) | [HW] |
 | Raw stream to the host | 20 MSa/s × 4 B = 80 MB/s against 0.8 MB/s; on-chip decimation is mandatory | [HW] |
 | TX playback on the ESP32-S3 | reported as not radiating although the engine signals "done" (`../ESP32SDR`); on the C5 it radiates | [Ref] / [HW] |
 | Vendor IQ playback API | none (`dactrig` stub, empty `fedump_*_txmem`) | [RE] |
@@ -1440,7 +1212,7 @@ and a dead-man stop on streams. After a forced RWDT reset the carrier is gone. [
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); 10 minutes gap-free in polled mode; up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable; 16 ms lost in one of three 10-minute runs); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
+| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
@@ -1482,13 +1254,13 @@ shown to lie below the noise at −34.8 dB or better.
 | Topic | Finding | Tag |
 |---|---|---|
 | Two sockets | CH343 (UART0, VID `1a86`): console, crash logs and **reliable flashing** (`idf.py -p /dev/ttyACMx flash`). Native USB-Serial/JTAG (VID `303a`): probe/data protocol | [HW] |
-| Native only | unreliable as a console: after crashes the port stayed silent and logs came only after re-plugging | [HW] |
+| Native only | unreliable as a console: after a crash the port stays silent until it is plugged in again | [HW] |
 | Port numbers | `ttyACM0`/`ttyACM1` can swap after an usbipd re-attach. Find ports by vendor id: `/sys/class/tty/ttyACMn/device/../idVendor` (all scripts use `probe_port()`) | [HW] |
 | WSL2 / usbipd | the device detaches at every reset: run `usbipd attach --wsl --busid <ID> --auto-attach` on Windows for both sockets. Error "VBoxUSBMon": rename a leftover `VBoxUSBMon.sys` and reboot | [HW] |
 | HackRF over usbipd | `hackrf_transfer` sometimes delivers nothing ("Couldn't transfer any bytes for one second"). Check that every capture is complete before evaluating | [HW] |
 | DTR/RTS | toggling them from pyserial boots the chip into ROM download mode (`boot:0x49`). Reset with `esptool --after hard-reset read-mac` or through the CH343 bridge | [HW] |
 | Register state | dump/modem registers survive a reset (3.1) | [HW] |
-| Probe parser | arguments go through `strtoul(…, 0)`: addresses **need the `0x` prefix**. `RD 600a1000` read decimal address 600 and reset the chip. The parser takes at most 16 tokens (an earlier limit of 10 silently truncated `PLAY2`) | [HW] |
+| Probe parser | arguments go through `strtoul(…, 0)`: addresses **need the `0x` prefix**. The parser takes at most 16 tokens | [HW] |
 | Quiet log | the probe sets `esp_log_level_set("*", NONE)` after `@READY`; silence on UART is not a hang | [HW] |
 | Evaluation | Python with numpy and pyserial in a dedicated virtual environment | [HW] |
 
@@ -1509,13 +1281,12 @@ shown to lie below the noise at −34.8 dB or better.
 
 ### 13.3 HackRF test method
 
-- **Source mode** (C5 receives): `hackrf_transfer -c <amp> -f <Hz> -s <sr> -x <txvga>`, CW, amplitude 20 (127 for the raw
-  boundary test), TX VGA 0 dB, RF amp off, a few seconds at most, ≈ 1 m distance. C5 gain fixed at 76. script:
+- **Source mode** (C5 receives): `hackrf_transfer -c <amp> -f <Hz> -s <sr> -x <txvga>`, CW, amplitude 20 (127 for the
+  raw boundary test), TX VGA 0 dB, RF amp off, a few seconds at most, ≈ 1 m distance. C5 gain fixed at 76. script:
   `scripts/hrf20.py [--mhz] [--amp] [--txvga] [--gain] part…` with parts `off` (noise and spurs), `cal`, `inband`,
   `boundary`, `alias`, `fold`, `fold20`, `fold10`, `pll`; `--dry` runs without transmitting.
 - **Calibrate every session** (`cal`): CW at the nominal frequency, measure the combined crystal offset, and correct all
-  later carrier positions (offsets seen: −40, −38.3 kHz at 5500 MHz; later sessions +25.1/+27.8 kHz; +10.7 kHz at
-  2440 MHz, in the respective script convention).
+  later carrier positions (it differs by tens of kHz at 5500 MHz).
 - **Receiver mode** (C5 transmits): `hackrf_transfer -r`, 10 MSa/s, 2–3 MHz beside the C5 LO so that carrier, tone and
   image fall at distinct frequencies; LNA/VGA 0/0 at 2.4 GHz, 16/16 at 5 GHz. Strongest line with ≈ 9.5 Hz bins
   (`txoff.py`).
@@ -1523,6 +1294,11 @@ shown to lie below the noise at −34.8 dB or better.
   against equally spaced pairs inside contiguous data. A lost sample shows as a step of 2π f / fs (e.g. 0.63 rad at
   −2 MHz, 20 MSa/s). For TX, phase steps per 205 µs HackRF block (rms, robust MAD, outliers > 0.25 rad; `phase2.py`).
 - **Fold test:** carrier at k × fs_in + 20 kHz (section 5.2).
+- **Foreign signals:** Wi-Fi devices nearby disturb single measurements. Repeat a doubtful one with a stronger carrier
+  (`--amp 40`): a real fold keeps its distance to it. At 5500 MHz amplitude 20 is not always enough to prove 30 dB.
+- **TX ring tests** need a tone whose period does not divide the ring (7 samples), else stale samples go unnoticed. To
+  see a data rate that is slightly too low, a stream has to run for more than 10 s.
+- **Clock:** measure rates against `CLOCK_MONOTONIC_RAW`. Under WSL2 `CLOCK_MONOTONIC` can run several percent fast.
 
 ---
 
@@ -1530,20 +1306,17 @@ shown to lie below the noise at −34.8 dB or better.
 
 1. Meaning of sample bits `[31:28]`. (4.1)
 2. Ring and playback in the lower 64 KiB halves; use of the full 128 KiB per bank for RX. (3.2)
-3. (answered: the 20 MSa/s divider skips samples, 7.2)
-4. PLL lock range on both bands; sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
+3. PLL lock range on both bands; sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
    calibration validity at large offsets. (6)
-5. Sensitivity and absolute RX level; absolute TX power in dBm. (7.3, 10.5)
-6. Worst-case CPU reserve of the default halfband chain (variant 2): 7 % in the mean with the cheaper FIFO write. (8.9)
-7. Queue depth the host needs (usbip on WSL pauses > 50 ms; native Linux/Windows untested). The single capture of
-   constant samples. Channel and gain changes and commands during a stream are answered. (8.6, 8.9)
-8. Cause of the `malloc`-after-engine-start crash (possibly the ROM overwrite). (2.6)
-9. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks
-   (and whether the level tables taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`;
-   meaning of the scale register at small amplitudes; bit 25 (I/Q swap per [Ref]) being set in the default
-   `0x600a0c08` state. (10.3, 10.4)
-10. TX image rejection of the C5 alone (needs a better receiver than the HackRF). (10.5)
-11. `TXF`: remaining late outputs (status write), upper rate limit, 125 kSa/s ci16, runs > 10 s. (10.8)
-12. Full duplex: RX capture while the TX chain is on. (12)
-13. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
-14. TX at other 5 GHz frequencies (regulatory constraints apply). (10.6)
+4. Sensitivity and absolute RX level; absolute TX power in dBm. (7.3, 10.5)
+5. Narrower analog filter settings, which could make lower input rates usable. (7.2)
+6. Whether `malloc` is safe while the dump engine runs. (2.6)
+7. Why the Wi-Fi MAC clock disturbs DMA. (2.5)
+8. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks (and whether the level tables
+   taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`; meaning of the scale register at
+   small amplitudes; bit 25 (I/Q swap per [Ref]) being set in the default `0x600a0c08` state. (10.3, 10.4)
+9. TX image rejection of the C5 alone (needs a better receiver than the HackRF). (10.5)
+10. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
+11. Full duplex: RX capture while the TX chain is on. (12)
+12. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
+13. TX at other 5 GHz frequencies (regulatory constraints apply). (10.6)

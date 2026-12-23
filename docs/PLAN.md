@@ -437,7 +437,7 @@ then profiles one by one as their tests pass.
 
 | Risk | Effect | Mitigation |
 |---|---|---|
-| CPU budget on single cores (C5 §8.6: CIC2 + short halfbands leave only 2–4 % worst-case reserve) | missed deadlines with the default filter | polled USB during streams; per-phase counters; ring headroom; CIC2-only fallback profile |
+| CPU budget on single cores (C5 §8.9: 68 % load in profile 0, 92 % in the fastest profile) | missed deadlines with the default filter | polled USB during streams; per-phase counters; ring headroom; CIC2-only fallback profile |
 | Private PHY ABI changes with IDF; missing PHY libraries in some IDF releases | wrong calibration, crashes, no build | IDF pinned per chip; private declarations in one file per chip; version check at configure |
 | Undocumented hardware differs between chips | wrong assumptions | chip document first, tags per fact, hardware tests before profiles |
 | Memory traps (ROM-reserved areas, allocation during capture) | silent corruption, later crashes | reservations and linker guards per chip; no allocation during streams; fill limits in the chip layer |
