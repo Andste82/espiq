@@ -286,7 +286,7 @@ All without gaps in the chip [HW]:
 | **UART2, FT232R at 3 Mbaud** | **142.9 kSa/s**, 125 kSa/s | 71.4 kSa/s, 62.5 kSa/s |
 
 **Every frame needs a sequence number and a CRC-32.** The line to the host has no flow control for received streams and
-damages or loses single frames: 0.02 % at 3 Mbaud. script: `ten.py` [HW]
+damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW]
 
 ### 8.4 Alias rejection (filter code 127)
 
