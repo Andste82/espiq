@@ -186,7 +186,8 @@ ESPIQ adds one step at the end:
 - Task WDT and interrupt WDT are off: loops that run with interrupts masked starve them. The task WDT's report (`MCAUSE
   0xdeadc0de`) looks like a crash, and printing it blocks the loop further. [HW]
 - **The RTC watchdog (RWDT) is the safety net.** It works with interrupts masked and resets the whole chip, which also
-  switches a running TX chain off. Probe use: `wdt_hal_init(WDT_RWDT)`, stage 0 = `WDT_STAGE_ACTION_RESET_SYSTEM`,
+  ends the transmitted signal. The bare LO leakage (≥ 25 dB below a tone at −14 dB) stays until the firmware has
+  started again, ≈ 1.4 s. Probe use: `wdt_hal_init(WDT_RWDT)`, stage 0 = `WDT_STAGE_ACTION_RESET_SYSTEM`,
   ticks = ms × `rtc_clk_slow_freq_get_hz()` / 1000; feed with `wdt_hal_feed` (write-protect off/on around each call).
   A feed costs ≈ 350 cycles. Everything that radiates runs under it. The reset shows as `rst:0x9 (RTC_WDT_HPSYS)`. [HW]
 - The uptime counter (`esp_timer`) survives an RWDT reset. Detect resets through the `rst:` line on UART0. [HW]
