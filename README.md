@@ -82,7 +82,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 
-GPL-3.0-or-later, with an [exception](LICENSE-EXCEPTION.md) for Espressif's binary radio libraries.
+GPL-3.0-or-later, with an [exception](LICENSE-EXCEPTION.md) for Espressif's binary radio libraries. The protocol
+test vectors in [`tests/vectors`](tests/vectors) are free of any conditions (CC0-1.0).
 
 ## Thanks
 

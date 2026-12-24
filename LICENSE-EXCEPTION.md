@@ -17,11 +17,12 @@ that of the covered work, but need not include the source code of those Espressi
 This permission applies only to the code whose copyright holders have granted it. Code added by others under plain
 GPL-3.0 is not covered unless they grant the same permission.
 
-## Third-party parts
+## Parts under other licences
 
 | Part | Licence | Note |
 |---|---|---|
 | BLOC (`https://github.com/Andste82/bloc`), when included | MIT | keeps its own licence notice; MIT is compatible with GPL-3.0 |
+| Protocol test vectors, `tests/vectors/` | CC0-1.0 | own work, free for every implementation |
 | ESP-IDF (Espressif) | Apache-2.0 | compatible with GPL-3.0 |
 | Espressif PHY/RF binary libraries | Apache-2.0, object form only | covered by the additional permission above |
 

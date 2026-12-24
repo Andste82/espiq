@@ -672,4 +672,5 @@ STREAM_STOP sid1 ─────────────────────
 
 A device conforms if it implements sections 2–10 for every stream it reports. A host conforms if it learns
 everything through 6.1 and makes no chip-specific assumptions. Golden byte sequences for frames, items, CRC check
-values and the sequences of section 11 are kept in `tests/vectors/`; they are the reference for both sides.
+values and the sequences of section 11 are kept in `tests/vectors/`; they are the reference for both sides
+and free to use in any implementation (CC0-1.0).

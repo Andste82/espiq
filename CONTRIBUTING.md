@@ -116,9 +116,10 @@ The rules are in [`PLAN.md`, section 7](docs/PLAN.md#7-rules-for-code). The shor
 - One topic per pull request.
 - The unit tests pass. If you touched the firmware, say which board you tried it on.
 - Commit messages look like `rx: what changed`, followed by the reason if it isn't obvious.
-- New files start with the same SPDX line as the others.
+- New files start with the same SPDX line as the others. In `tests/vectors/` that is `CC0-1.0`.
 - Don't copy code from projects with an incompatible license. Facts such as register addresses are fine; name the
   source.
 
 By contributing you agree that your work is released under the project's [license](LICENSE), including the
-[exception](LICENSE-EXCEPTION.md) for Espressif's libraries.
+[exception](LICENSE-EXCEPTION.md) for Espressif's libraries, and for `tests/vectors/` under
+[CC0 1.0](tests/vectors/LICENSE).

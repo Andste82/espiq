@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# SPDX-License-Identifier: CC0-1.0
 """Golden frames for PROTOCOL.md 3 and 4, written by an implementation independent of the firmware's C code
 (zlib's CRC-32, a bitwise CRC-8 here). Output: frames.txt, one frame per line: <name> <hex>.
 Run: python3 gen_frames.py > frames.txt"""
