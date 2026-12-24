@@ -73,7 +73,8 @@ def tuning_and_filter(err, ref):
         d, after = line(step), line(0)
         dev.append((step, d - (before + after) / 2))
         before = after
-    check(max(abs(d[1]) for d in dev) < 300, "tuning: deviation per step "
+    # The PLL of the ESP32 has a grid of its own, the reported frequency is up to 0.5 kHz off.
+    check(max(abs(d[1]) for d in dev) < (600 if hwlib.caps().chip == "ESP32" else 300), "tuning: deviation per step "
           + ", ".join("%+g kHz %+.0f Hz" % (d[0] / 1e3, d[1]) for d in dev))
 
     # the analog filter, seen without folding at 80 MSa/s

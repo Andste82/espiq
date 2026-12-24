@@ -23,7 +23,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Transmit** | stream, loop | stream, loop |
 | **Stream rate** | 78 / 156 / 312 / 417 kSa/s | 21 / 36 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ also 125 kSa/s |
 | **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ up to 116 and 119 kHz |
-| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 12–32 MHz bandwidth; loop 1 / 4 MSa/s |
+| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 10–32 MHz bandwidth; loop 1 / 4 MSa/s |
 | **Snapshot length** | 16,380 samples | 16,380 samples |
 | **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 80 MSa/s | 8,192 samples |
 | **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |

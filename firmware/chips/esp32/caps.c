@@ -42,7 +42,7 @@ static const espiq_band_t rx_bands[] = {
 #define RX_SNAPSHOTS                                                                                                   \
     RX_SNAPSHOT(3, 80000000, 32000000, 3400, "80 MSa/s snapshot"),                                                     \
     RX_SNAPSHOT(4, 40000000, 20000000, 2700, "40 MSa/s snapshot"),                                                     \
-    RX_SNAPSHOT(5, 16000000, 12000000, 3200, "16 MSa/s snapshot")
+    RX_SNAPSHOT(5, 16000000, 10000000, 3200, "16 MSa/s snapshot")
 
 #define BOTH CI16 | CI8, ESPIQ_FMT_CI16
 #define ONLY8 CI8, ESPIQ_FMT_CI8

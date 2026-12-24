@@ -483,6 +483,28 @@ Transmitting tests run at minimum level, at short range or into a load, with a H
 Each new chip starts with its `HARDWARE-ACCESS-<CHIP>.md` (facts with tags, open questions), then its chip directory,
 then profiles one by one as their tests pass.
 
+### 10.1 Backlog
+
+Ideas without a phase. None of them is needed for the phases above.
+
+- **Packed 12-bit format** (`PROTOCOL.md` 7.5, a later minor version). 3 bytes per IQ sample instead of 4 in `ci16`: a
+  third more samples on the same link, with about 74 dB between full scale and quantisation noise instead of 50 dB in
+  `ci8`. It widens no profile, `ci8` stays the narrowest format. Useful where `ci16` does not fit, such as 250 kSa/s on
+  the C5 (750 kB/s) or 83.3 kSa/s on the ESP32 at 3 Mbaud (250 kB/s). Costs: packing time on the chip, unpacking in
+  libespiq and SoapySDR.
+- **Faster UART with an FT232H**, for every chip whose UART goes beyond 3 Mbaud, above all those without USB:
+  - Per chip: the highest rate without loss in both directions, for 10 minutes and with commands during the stream.
+    The UART of the ESP32 itself does 10 Mbaud (ESP32 §9).
+  - Then profiles for the rates that hold: 250 kSa/s in `ci8` on the ESP32 needs at least 5 Mbaud. To be shown: a clean
+    filter within the time core 1 has.
+  - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
+  - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
+- **`espiq calibrate`: LO leakage of the transmitter.** The leakage is a constant offset at the converter, different on
+  every board (ESP32 §10.4). A second receiver (another ESPIQ device or a HackRF) measures it at a few offsets, the host
+  computes the best one, stores it per serial number and adds it to the TX samples. The firmware does not change.
+  To be shown: that the offset of a board holds over weeks and temperature. Without a calibration, a signal placed a few
+  kHz beside the centre avoids the leakage.
+
 ---
 
 ## 11. Risks

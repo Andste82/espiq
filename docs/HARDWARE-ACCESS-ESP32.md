@@ -267,7 +267,8 @@ value is code 80. Level in dB against the offset from the centre [HW]:
 | 32 | | | | | −3 | −17 | −34 |
 
 Use code 127 at 16 MSa/s, for streams and snapshots, 64 at 40 MSa/s and 32 at 80 MSa/s. Code 0 is flat over this range.
-→ capability: snapshots with 12, 20 and 32 MHz of usable bandwidth and 32, 27 and 34 dB of alias rejection.
+The attenuation differs between boards: at 10 MHz with code 127 it is 28 dB on another one, and 35 dB at 11 MHz. [HW]
+→ capability: snapshots with 10, 20 and 32 MHz of usable bandwidth and 32, 27 and 34 dB of alias rejection.
 
 ---
 
