@@ -431,6 +431,7 @@ Narrowband use needs a running frequency correction against a reference. [HW]
 |---|---|---|
 | Register | `0x600a702c`; boot value `0x324051e0`, bits `[14:8]` = 81 (reported as the highest calibrated index). The AGC also uses 82 and 83; whether indices above `[14:8]` are calibrated is [Open] | [HW] |
 | Force | `phy_force_rx_gain(1, idx)` sets `[31:24]` = idx and bit 23 = force; the index is then constant in all sample words (tested 70, 76). `phy_force_rx_gain(0, 82)` re-enables the AGC. probe: `GAIN f idx` | [HW]/[RE] |
+| Tuning | `prepare_rx` (6.1) ends the forcing: force the index again after every retune | [HW] |
 | AGC behaviour | the index changes mid-burst on strong signals; data are **not** normalised to the gain | [HW] |
 | Step | ≈ 1 dB per index (noise per component: idx 79 → 71 LSB, 80 → 80, 82 → 102, 83 → 115) | [HW] |
 | Typical values | 2.4 GHz with Wi-Fi traffic: AGC down to 75 at 2437 MHz; 5 GHz quiet: at the stop (82) | [HW] |

@@ -64,6 +64,11 @@ uint32_t c5_set_lo(uint64_t hz, uint64_t *actual_hz)
     return (uint32_t)mhz;
 }
 
+static int gain_index = C5_GAIN_AGC_INDEX;
+static bool gain_forced;
+
+static void apply_gain(void) { phy_force_rx_gain(gain_forced, gain_index); }
+
 espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
     (void)sid;
@@ -71,6 +76,7 @@ espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual
     const uint32_t mhz = c5_set_lo(hz, actual_hz);
     const bool streaming = c5_ring_pause();
     prepare_rx(mhz);
+    apply_gain();     /* tuning gives the gain back to the AGC (§7.1) */
     if (streaming) c5_ring_resume();
     return ESPIQ_OK;
 }
@@ -81,8 +87,9 @@ espiq_err_t c5_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actua
     (void)sid;
     int idx = (cdb + 50) / 100;
     if (idx < 0 || idx > C5_GAIN_INDEX_MAX) return ESPIQ_ERR_RANGE;
-    if (automatic) phy_force_rx_gain(0, C5_GAIN_AGC_INDEX);
-    else phy_force_rx_gain(1, idx);
+    gain_forced = !automatic;
+    gain_index = automatic ? C5_GAIN_AGC_INDEX : idx;
+    apply_gain();
     *actual_cdb = idx * 100;
     return ESPIQ_OK;
 }
