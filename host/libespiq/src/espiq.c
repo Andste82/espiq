@@ -496,6 +496,19 @@ int espiq_get_caps(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
     return ESPIQ_E_PROTO;
 }
 
+/* What espiq_tx_write() has to know of the effective settings. */
+static void tx_settings(espiq_dev_t *d, uint8_t sid, const uint8_t *items, size_t len)
+{
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, items, len);
+    while (espiq_ir_next(&ir, &it)) {
+        if (it.scope != sid || it.len < 1) continue;
+        if (it.key == ESPIQ_KEY_FORMAT) d->tx_st.format = it.value[0];
+        if (it.key == ESPIQ_KEY_DATA_CRC) d->tx_crc = it.value[0] != 0;
+    }
+}
+
 int espiq_set(espiq_dev_t *d, uint8_t flags, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap,
               size_t *len, uint16_t *status)
 {
@@ -503,7 +516,10 @@ int espiq_set(espiq_dev_t *d, uint8_t flags, const uint8_t *set_items, size_t n,
     if (n + 1 > sizeof a - 2) return ESPIQ_E_SPACE;
     a[0] = flags;
     memcpy(a + 1, set_items, n);
-    return espiq_command(d, ESPIQ_OP_SET, a, n + 1, items, cap, len, status);
+    const int r = espiq_command(d, ESPIQ_OP_SET, a, n + 1, items, cap, len, status);
+    /* a restart can give a running TX stream another format */
+    if (!r && *status == ESPIQ_ST_OK && (d->tx_armed || d->tx_open)) tx_settings(d, d->tx_sid, items, *len);
+    return r;
 }
 
 int espiq_rx_start(espiq_dev_t *d, uint8_t sid, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status)
@@ -574,13 +590,7 @@ int espiq_tx_start(espiq_dev_t *d, uint8_t sid, const espiq_tx_start_t *start, u
     int r = espiq_command(d, ESPIQ_OP_GET, a, 6, rsp, sizeof rsp, &len, status);
     if (r || *status != ESPIQ_ST_OK) return r;
     memset(&d->tx_st, 0, sizeof d->tx_st);
-    espiq_ir_t ir;
-    espiq_item_t it;
-    espiq_ir_init(&ir, rsp, len);
-    while (espiq_ir_next(&ir, &it)) {
-        if (it.key == ESPIQ_KEY_FORMAT) d->tx_st.format = it.value[0];
-        if (it.key == ESPIQ_KEY_DATA_CRC) d->tx_crc = it.value[0] != 0;
-    }
+    tx_settings(d, sid, rsp, len);
     a[0] = sid;
     espiq_iw_t w;
     espiq_iw_init(&w, a + 1, sizeof a - 1);

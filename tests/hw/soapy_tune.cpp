@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * Tuning while a stream runs, through SoapySDR: the frequency correction, and that a retune changes neither the gain nor
- * anything else. Needs an unmodulated carrier at minimum level that lasts 40 s, for example from a HackRF:
+ * Tuning while a stream runs, through SoapySDR: the frequency correction, the AGC, and that a retune does not
+ * change the gain. Needs an unmodulated carrier at minimum level that lasts 40 s, for example from a HackRF:
  *   hackrf_transfer -c 40 -f 2441300000 -s 2300000 -x 0 -a 0 -n 92000000
  *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_tune PORT 2441300000 [gain dB]
  * The carrier should arrive with -40 to -15 dBFS: 20 dB below that the spurs of the receiver are stronger. A crystal
@@ -111,6 +111,16 @@ int main(int argc, char **argv)
         check(wrong < 0.4e-6 * carrier, "gain %.0f dB: frequency within %.0f Hz", dev->getGain(SOAPY_SDR_RX, 0), wrong);
     }
     check(std::fabs(level[0] - level[1] - 10) < 3, "10 dB less gain: %.1f dB less", level[0] - level[1], 0);
+    if (dev->hasGainMode(SOAPY_SDR_RX, 0)) {
+        dev->setGainMode(SOAPY_SDR_RX, 0, true);
+        const Line l = measure();
+        check(dev->getGainMode(SOAPY_SDR_RX, 0) && std::fabs(error(l)) < 0.4e-6 * carrier,
+              "AGC on: carrier %.1f dBFS, %+.0f Hz off", l.db, error(l));
+        dev->setGainMode(SOAPY_SDR_RX, 0, false);
+        const double again = measure().db;
+        check(!dev->getGainMode(SOAPY_SDR_RX, 0) && std::fabs(again - level[1]) < 3,
+              "AGC off: carrier %.1f dBFS, before %.1f", again, level[1]);
+    }
     dev->setFrequencyCorrection(SOAPY_SDR_RX, 0, ppm + 5);          /* the correction itself, live */
     const double moved = measure().hz + (dev->getFrequency(SOAPY_SDR_RX, 0) - carrier);
     check(std::fabs(moved / carrier * 1e6 - 5) < 0.3, "5 ppm more: %+.2f ppm", moved / carrier * 1e6, 0);

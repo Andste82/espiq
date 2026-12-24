@@ -340,6 +340,10 @@ static void test_usb(void)
         const espiq_tx_start_t start = {.count = 78125};
         CHECK_EQ(espiq_tx_start(d, 1, &start, &st), ESPIQ_E_OK);
         const espiq_tx_status_t *q = espiq_tx_status(d);
+        set(d, 1, 0, ESPIQ_FMT_CI8);                     /* while it runs */
+        CHECK_EQ(q->format, ESPIQ_FMT_CI8);
+        set(d, 1, 0, ESPIQ_FMT_CI16);
+        CHECK_EQ(q->format, ESPIQ_FMT_CI16);
         static uint8_t block[8192 * 4];
         while (espiq_tx_active(d) && q->sent < start.count) {
             uint32_t n = 8192;

@@ -398,12 +398,12 @@ public:
         const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout_us);
         const size_t n = std::min(count, TX_MTU);
         uint8_t raw[4 * TX_MTU];
-        size_t done = 0;
+        size_t done = 0, converted = 0;             /* bytes per sample in raw: a new rate can change them */
         for (;;) {
             Lock lock(*this);
             const espiq_tx_status_t *s = espiq_tx_status(dev_);
             const size_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
-            if (!done) to_device(d, buffs[0], n, bytes, raw);
+            if (bytes != converted) to_device(d, buffs[0], n, converted = bytes, raw);
             const long k = espiq_tx_write(dev_, raw + done * bytes, static_cast<uint32_t>(n - done), 2);
             if (k < 0) return SOAPY_SDR_STREAM_ERROR;
             done += static_cast<size_t>(k);
@@ -551,16 +551,31 @@ private:
     {
         const uint8_t usable = p.formats & wanted_ ? p.formats & wanted_ : p.formats;
         const uint8_t format = usable & (1u << ESPIQ_FMT_CI16) ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
-        set(Items(d.sid).u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format), flags, p.name.c_str());
+        const Items items = Items(d.sid).u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format);
+        Lock lock(*this);
+        const bool sending = &d == &side_[SOAPY_SDR_TX] && active_ == &d && espiq_tx_active(dev_);
+        if (sending) {       /* its reserve has to fit the new rate; the other threads wait for dev_mutex_ meanwhile */
+            uint16_t st;
+            espiq_tx_stop(dev_, d.sid, &st);
+            espiq_tx_poll(dev_, END_MS);
+        }
+        apply(items, flags, p.name.c_str());
+        if (sending && !begin_tx()) throw std::runtime_error("ESPIQ: the transmit stream did not start again");
     }
 
     /* SET with the effective values kept. A setting that needs a restart gets one: the application asked for it. */
     void set(const Items &items, uint8_t flags, const char *what, bool retune = false)
     {
+        Lock lock(*this);
+        apply(items, flags, what, retune);
+    }
+
+    /* dev_mutex_ held */
+    void apply(const Items &items, uint8_t flags, const char *what, bool retune = false)
+    {
         uint8_t out[1024];
         size_t n = 0;
         uint16_t st = 0;
-        Lock lock(*this);
         /* Before SET: samples from after the gap can arrive while it waits for the reply. */
         if (retune) retune_until_ = std::chrono::steady_clock::now() + RETUNE_WINDOW;
         int r = espiq_set(dev_, flags, items.data(), items.size(), out, sizeof out, &n, &st);
@@ -646,20 +661,24 @@ private:
             if (espiq_tx_write(dev_, zeros, static_cast<uint32_t>(sizeof zeros / bytes), 100) <= 0) return;
     }
 
-    int start_tx()
+    /* dev_mutex_ held */
+    bool begin_tx()
     {
         uint16_t st = 0;
-        Lock lock(*this);
         espiq_tx_start_t start = {};
         start.fill = start.prebuf = prebuf_ = static_cast<uint32_t>(
             profile(side_[SOAPY_SDR_TX]).rate * (espiq_baud(dev_) ? TX_SECONDS_UART : TX_SECONDS));
+        const int r = espiq_tx_start(dev_, side_[SOAPY_SDR_TX].sid, &start, &st);
+        if (r || st) SoapySDR::logf(SOAPY_SDR_ERROR, "ESPIQ: start failed: %d, %s", r, espiq_status_name(st));
+        return !r && !st;
+    }
+
+    int start_tx()
+    {
+        Lock lock(*this);
         failed_ = false;
         underrun_ = false;
-        const int r = espiq_tx_start(dev_, side_[SOAPY_SDR_TX].sid, &start, &st);
-        if (r || st) {
-            SoapySDR::logf(SOAPY_SDR_ERROR, "ESPIQ: start failed: %d, %s", r, espiq_status_name(st));
-            return SOAPY_SDR_STREAM_ERROR;
-        }
+        if (!begin_tx()) return SOAPY_SDR_STREAM_ERROR;
         running_ = true;
         reader_ = std::thread([this] { report_loop(); });
         return 0;
