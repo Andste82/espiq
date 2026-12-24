@@ -15,6 +15,7 @@ typedef struct {
     uint32_t baud;           /* 0: USB, any rate, no limit */
     uint32_t fastest;        /* LINK_BAUD up to this one; 0: not supported */
     uint32_t deaf_at, flaky_at;     /* rates at which the line passes nothing, or loses every fifth RSP */
+    uint32_t short_at;       /* a rate at which only frames of up to 256 bytes arrive */
     int boot_ms;             /* > 0: the first byte finds the chip in reset; it prints ROM text and boots this long */
     bool mute;               /* no ESPIQ device: reads and never answers */
     int lose_rsp;            /* every n-th RSP is lost on the line; 0: none */

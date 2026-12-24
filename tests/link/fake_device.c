@@ -399,7 +399,8 @@ static void on_frame(void *ctx, const espiq_frame_t *q)
     espiq_put_u16(out, op);
     espiq_put_u16(out + 2, st);
     const int lose = f->baud && f->baud == f->cfg.flaky_at ? 5 : f->cfg.lose_rsp;
-    if (!lose || ++f->rsps % lose)
+    const bool torn = f->baud && f->baud == f->cfg.short_at && w.len > 256;
+    if ((!lose || ++f->rsps % lose) && !torn)
         put(&f->urgent, ESPIQ_KIND_RSP, 0, q->aux, out, (uint16_t)(4 + w.len), true);
     if (begin >= 0) enter(f, begin, begin == TX_SID ? ESPIQ_STATE_PREBUF : ESPIQ_STATE_RUNNING, 0);
     if (restart && !st) {

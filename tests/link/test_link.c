@@ -122,6 +122,8 @@ static void test_raise(void)
         {{.baud = 921600, .fastest = 3000000, .boot_ms = 900}, "55d4", "", ESPIQ_E_OK, 3000000},
         {{.baud = 921600, .fastest = 3000000, .deaf_at = 3000000}, "55d4", "", ESPIQ_E_OK, 2000000},
         {{.baud = 921600, .fastest = 3000000, .flaky_at = 3000000}, "55d4", "", ESPIQ_E_OK, 2000000},
+        {{.baud = 921600, .fastest = 3000000, .short_at = 3000000}, "55d4", "", ESPIQ_E_OK, 2000000},
+        {{.baud = 921600, .fastest = 2000000, .short_at = 2000000}, "7523", "", ESPIQ_E_OK, 921600},
         {{.baud = 921600, .fastest = 3000000, .deaf_at = 3000000}, "55d4", ":3000000", ESPIQ_E_BAUD, 921600},
         {{.baud = 921600, .fastest = 3000000, .lose_rsp = 3}, "55d4", ":921600", ESPIQ_E_OK, 921600},
     };

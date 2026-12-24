@@ -77,7 +77,8 @@ The host knows which bridge it talks to, so it proposes the rate:
 1. The host makes sure that its own port can do the new rate. While no stream runs it sends `LINK_BAUD` (4.3).
 2. The device answers at the old rate: `OUT_OF_RANGE` if it cannot do the rate, `NOT_SUPPORTED` or `UNKNOWN_OPCODE` if
    its rate is fixed, `STATE` while a stream runs. After `OK` it changes as soon as the response has left.
-3. The host changes its port, waits 30 ms and checks the line with several `PING`s of 64 bytes.
+3. The host changes its port, waits 30 ms and checks the line with several `PING`s of 64 bytes and,
+   without repeats, several `GET_CAPS`: some drivers and USB tunnels lose bytes only of long frames.
 4. **The device returns to 921 600 baud** if no valid frame arrives within 500 ms after the change. If the host finds
    the line unreliable, it sends `LINK_BAUD` with the old rate, waits 700 ms and looks for the device again.
 

@@ -34,6 +34,7 @@
 #define UART_SWITCH_MS   30      /* until the device has changed its rate */
 #define UART_BACK_MS     700     /* until a device that hears nothing at a new rate is back at the old one */
 #define UART_CHECKS      16      /* PINGs without a fault that make a new rate good */
+#define UART_LONG_CHECKS 40      /* and answers of up to 1 KB, 0.1 s to 0.2 s in all */
 #define TX_PING_MS       150     /* the device gives up after 500 ms of silence (10.4) */
 
 struct espiq_dev {
@@ -325,7 +326,8 @@ static void pause_ms(int ms)
     select(0, NULL, NULL, NULL, &tv);
 }
 
-/* The line at its new rate: the longest PINGs, none repeated. */
+/* The line at its new rate: the longest PINGs, then the longest answers a device gives, none repeated. Drivers and USB
+ * tunnels with little room lose bytes only of long frames. */
 static bool line_is_good(espiq_dev_t *d)
 {
     uint8_t pl[2 + ESPIQ_PING_MAX], fr[ESPIQ_HDR_LEN + sizeof pl + ESPIQ_PCRC_LEN];
@@ -337,6 +339,17 @@ static bool line_is_good(espiq_dev_t *d)
         const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, sizeof pl, true);
         if (send_all(d, fr, m) || receive(d, UART_PING_MS, rsp_arrived) || d->got_len != ESPIQ_PING_MAX ||
             memcmp(d->got_payload, pl + 2, ESPIQ_PING_MAX)) return false;
+    }
+    espiq_put_u16(pl, ESPIQ_OP_GET_CAPS);
+    uint16_t page = 0;
+    for (int i = 0; i < UART_LONG_CHECKS; i++) {
+        espiq_put_u16(pl + 2, page);
+        d->want_seq = ++d->seq;
+        d->got = false;
+        const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, 4, true);
+        if (send_all(d, fr, m) || receive(d, UART_PING_MS, rsp_arrived) || d->got_status != ESPIQ_ST_OK ||
+            d->got_len < 2) return false;
+        page = espiq_get_u16(d->got_payload);             /* the next one, 0 after the last */
     }
     return true;
 }

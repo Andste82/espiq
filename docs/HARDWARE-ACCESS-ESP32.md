@@ -367,6 +367,7 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 |---|---|---|
 | **UART0 through the CP2102, ordinary Linux driver** | **921 600 baud, 92 kB/s**; the driver caps every higher request | [HW] |
 | UART0 through the CP2102, vendor request | 1.5 Mbaud, 150 kB/s in either direction | [HW] |
+| UART0 through a CH340C | 2 Mbaud. To the host 168 kB/s without loss; **to the chip at most 153 kB/s**, 84 kB/s at 921 600 baud: the bridge leaves gaps between the bytes | [HW] |
 | UART2 through an FT232R, ordinary driver | 3 Mbaud, 300 kB/s in both directions at once; the FT232R has no higher rate | [HW] |
 | UART of the ESP32, internal loopback, polled | 10 Mbaud, 1000 kB/s. probe: `ULOOP` | [HW] |
 
@@ -376,6 +377,11 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 - A stream and its commands share one UART: the line has one wire for each direction.
 - 1.5 Mbaud on the CP2102 needs the vendor request `SET_BAUDRATE` (`0x1E`), sent to the bridge directly after every baud
   rate change through the driver. script: `cprate.py` [HW]
+- **TX through a CH340C at 2 Mbaud ends at 125 kB/s of samples**: 62.5 kSa/s in ci8, 20.8 kSa/s in ci16. 83.3 kSa/s in
+  ci8 and 41.7 kSa/s in ci16 underrun. [HW]
+- **A CH340 behind a USB tunnel (usbip, WSL) loses bytes from 921 600 baud** with the Linux driver, about 0.15 % of the
+  samples: the bridge has packets of 32 bytes and little memory, and the driver keeps too few reads open for the delay
+  of the tunnel. With 256 open reads nothing is lost at 2 Mbaud. [HW]
 - **One interrupt of level 3 on core 0 moves all bytes**, without DMA. It takes 0.5 to 0.6 % of the core at 921 600 baud
   and 0.7 to 2.4 % at 3 Mbaud, and the FIFO never overflows, also with a full line and a tune every 15 ms. [HW]
 - Take the fill level from `uart_ll_get_rxfifo_len()`: the count register is not reliable [RE]. Never use
