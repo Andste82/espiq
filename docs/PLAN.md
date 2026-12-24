@@ -214,7 +214,7 @@ espiq/
 ├── host/
 │   ├── libespiq/                 C library: discovery, sessions, streams, index extension, TX pacing
 │   ├── soapy/                    SoapySDR module (C++), thin layer over libespiq
-│   └── cli/                      espiq: info / caps / rx / tx / bench
+│   └── cli/                      espiq: info / caps / rx / tx / bench / sweep
 ├── tests/
 │   ├── host/                     CMake project: unit tests of espiq_proto, espiq_dsp, espiq_core (fake chip)
 │   ├── link/                     libespiq against a simulated device on a pseudo terminal (built by host/)
@@ -425,6 +425,9 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
   - Per step: tune, one short snapshot, FFT on the host. Step width and usable range come from the snapshot profile's
     `usable_bw_hz` in the caps, so it works on every chip with snapshots.
   - Steps overlap: the band edges and the bins around DC are taken from the neighbouring step.
+  - Of the snapshot profiles it takes the widest, then the one with the best alias rejection.
+  - Speed, 2400 to 2483.5 MHz in bins of 78 kHz with one FFT per step: 17 sweeps/s on the C5, 10 on the ESP32 at
+    2 Mbaud. [HW]
   - Output: one line per sweep with time stamp, start and stop frequency, bin width and levels in dBFS, as CSV that
     waterfall tools can read (like `hackrf_sweep`).
   - The steps are taken one after another: short signals can be missed, and the result cannot be demodulated.

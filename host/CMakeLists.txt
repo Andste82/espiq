@@ -18,13 +18,17 @@ add_library(espiq STATIC libespiq/src/espiq.c libespiq/src/serial.c)
 target_include_directories(espiq PUBLIC libespiq/include)
 target_link_libraries(espiq PUBLIC espiq_proto)
 
-add_executable(espiq_cli cli/espiq_cli.c)
+add_executable(espiq_cli cli/espiq_cli.c cli/sweep.c cli/spectrum.c)
 set_target_properties(espiq_cli PROPERTIES OUTPUT_NAME espiq)
-target_link_libraries(espiq_cli espiq)
+target_link_libraries(espiq_cli espiq m)
+
+enable_testing()
+add_executable(test_spectrum ${CMAKE_CURRENT_SOURCE_DIR}/../tests/cli/test_spectrum.c cli/spectrum.c)
+target_link_libraries(test_spectrum m)
+add_test(NAME spectrum COMMAND test_spectrum)
 
 # libespiq against a simulated device on a pseudo terminal
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    enable_testing()
     find_package(Threads REQUIRED)
     set(LINK_TEST ${CMAKE_CURRENT_SOURCE_DIR}/../tests/link)
     add_executable(fake_device ${LINK_TEST}/fake_device.c ${LINK_TEST}/fake_main.c)

@@ -58,6 +58,9 @@ ninja -C build/hostside
 # one second at 2440 MHz
 build/hostside/espiq info
 build/hostside/espiq rx -P 0 -f 2440e6 -n 78125 -o capture.iq
+
+# spectrum of 2400 to 2483.5 MHz, one line per sweep in the format of hackrf_sweep
+build/hostside/espiq sweep -f 2400:2483.5 -N 100 -o sweep.csv
 ```
 
 To use the SoapySDR driver without installing it:

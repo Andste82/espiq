@@ -4,11 +4,14 @@
  *   espiq [-p PORT] info | caps | ping [count] | bench [seconds]
  *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
  *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]
+ *   espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-N SWEEPS] [-a BLOCKS] [-P PROFILE] [-o FILE]
  * PORT is a path, for a UART also path:baud; without -p the ports of known USB ids are searched.
  * bench receives with every continuous profile and format in turn (default: 5 s each) and shows what arrives.
  * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
  * format; missing samples are written as zeros, so time stays right. tx sends a file of the same form (- is the
  * standard input); -l lowers the level (0 = full), -r repeats a loop profile (default: until Ctrl-C).
+ * sweep shows a span wider than one profile, as lines like those of hackrf_sweep: -f in MHz (default: the whole band),
+ * -w widest bin (default 100000), -a spectra averaged per step (default 4), without -N until Ctrl-C.
  */
 #include <inttypes.h>
 #include <signal.h>
@@ -19,6 +22,7 @@
 
 #include "espiq/espiq.h"
 #include "espiq/items.h"
+#include "sweep.h"
 
 /* The end of a stream comes behind all samples the device still holds: up to 0.9 s on a UART at 921600 baud. */
 #define END_MS 2000
@@ -437,7 +441,8 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
 static void on_event(void *ctx, const uint8_t *p, size_t n)
 {
     (void)ctx;
-    if (n >= 2 && espiq_get_u16(p) == ESPIQ_EVT_LOG && n >= 3) printf("[log %u] %.*s\n", p[2], (int)(n - 3), (const char *)p + 3);
+    if (n >= 2 && espiq_get_u16(p) == ESPIQ_EVT_LOG && n >= 3)
+        fprintf(stderr, "[log %u] %.*s\n", p[2], (int)(n - 3), (const char *)p + 3);
 }
 
 int main(int argc, char **argv)
@@ -449,6 +454,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count] | bench [seconds]\n"
                         "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n"
                         "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]\n"
+                        "       espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-N SWEEPS] [-a BLOCKS] [-P PROFILE]"
+                        " [-o FILE]\n"
                         "PORT: a path, for a UART also path:baud. Without -p known USB ports are searched.\n");
         return 2;
     }
@@ -465,6 +472,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[i], "bench")) rc = cmd_bench(d, i + 1 < argc ? atof(argv[i + 1]) : 5);
     else if (!strcmp(argv[i], "rx")) rc = cmd_rx(d, argc - i - 1, argv + i + 1);
     else if (!strcmp(argv[i], "tx")) rc = cmd_tx(d, argc - i - 1, argv + i + 1);
+    else if (!strcmp(argv[i], "sweep")) rc = cmd_sweep(d, argc - i - 1, argv + i + 1);
     else { fprintf(stderr, "unknown command %s\n", argv[i]); rc = 2; }
     espiq_close(d);
     return rc;
