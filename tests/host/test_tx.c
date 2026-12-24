@@ -7,6 +7,7 @@
 #include "espiq/items.h"
 #include "frame_in.h"
 #include "frame_out.h"
+#include "sequence.h"
 #include "test.h"
 
 #define RING    16384u
@@ -98,7 +99,8 @@ static void (*step)(void);
 static struct { uint8_t state; uint64_t play, contig, credit, underrun, lost, discarded, crc_err; uint32_t epoch, n;
     } st;
 static struct { uint8_t state; uint16_t reason; int n; } evt;
-static uint16_t rsp_status;
+static uint16_t rsp_status, rsp_op;
+static uint32_t rsp_seq;
 static uint8_t outbuf[2][1100];
 static struct { uint64_t sent, target; uint32_t frame; uint8_t bytes; bool crc, stop_at_end; } host;
 
@@ -106,7 +108,7 @@ static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap) { (void)ctx; *cap 
     return outbuf[kind == ESPIQ_KIND_DATA]; }
 static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
 {
-    (void)ctx; (void)aux; (void)pcrc;
+    (void)ctx; (void)pcrc;
     const uint8_t *p = outbuf[0];
     if (kind == ESPIQ_KIND_TXSTAT) {
         CHECK_EQ(sid, 1); CHECK_EQ(len, 72);
@@ -117,7 +119,7 @@ static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_
         CHECK_EQ(espiq_get_u32(p + 64), 77);
         CHECK(st.contig >= st.play);
     } else if (kind == ESPIQ_KIND_EVT) { evt.state = p[3]; evt.reason = espiq_get_u16(p + 4); evt.n++; }
-    else if (kind == ESPIQ_KIND_RSP) rsp_status = espiq_get_u16(p + 2);
+    else if (kind == ESPIQ_KIND_RSP) { rsp_op = espiq_get_u16(p); rsp_status = espiq_get_u16(p + 2); rsp_seq = aux; }
     return true;
 }
 void espiq_fi_deliver_frame(void *c, const espiq_frame_t *f) { espiq_core_on_frame(c, f); }
@@ -514,6 +516,22 @@ static void test_memory(void)
     }
 }
 
+static answer_t send(const uint8_t *b, size_t n)
+{
+    memcpy(link_ + link_w, b, n);
+    link_w += (uint32_t)n;
+    run_cmd();
+    return (answer_t){rsp_seq, rsp_op, rsp_status};
+}
+static void test_sequence(void)
+{
+    setup();
+    play_sequence(VECTORS "/sequence_tx.txt", "get_caps_1", send);     /* one page is enough for this device */
+    CHECK_EQ(chip.ons, 1);
+    CHECK_EQ(chip.hz, 2441000000u);
+    CHECK(!chip.on);
+}
+
 int main(void)
 {
     RUN(test_stream);
@@ -524,6 +542,7 @@ int main(void)
     RUN(test_reboot);
     RUN(test_loop);
     RUN(test_memory);
+    RUN(test_sequence);
     by_span = true;
     RUN(test_stream);
     RUN(test_faults);

@@ -6,6 +6,7 @@
 #include "espiq/core.h"
 #include "espiq/items.h"
 #include "fake_chip.h"
+#include "sequence.h"
 #include "test.h"
 
 /* ---------- output capture: every committed frame is encoded like the transport would ---------- */
@@ -764,6 +765,25 @@ static void test_reboot(void)
     CHECK_EQ(reboots, 1);
 }
 
+static answer_t send(const uint8_t *b, size_t n)
+{
+    espiq_rx_t rx;
+    const int before = n_out;
+    espiq_rx_init(&rx, rxbuf, sizeof rxbuf, 4096);
+    espiq_rx_feed(&rx, b, n, espiq_core_on_frame, &core);
+    CHECK(n_out > before);
+    const out_t *o = &log_[before % 16];
+    CHECK_EQ(o->kind, ESPIQ_KIND_RSP);
+    return (answer_t){o->aux, espiq_get_u16(o->p), espiq_get_u16(o->p + 2)};
+}
+static void test_sequence(void)
+{
+    setup();
+    play_sequence(VECTORS "/sequence_rx.txt", "stream_stop_1", send);     /* this device has one stream */
+    CHECK_EQ(fake_calls.last_tune_hz, 2441000000u);
+    CHECK_EQ(fake_calls.last_gain, 6000);
+}
+
 int main(void)
 {
     RUN(test_init_defaults);
@@ -783,5 +803,6 @@ int main(void)
     RUN(test_continuous_faults);
     RUN(test_corrections);
     RUN(test_reboot);
+    RUN(test_sequence);
     return test_summary();
 }

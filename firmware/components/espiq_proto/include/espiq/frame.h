@@ -38,6 +38,12 @@ typedef struct {
 /* Whether kind k must carry a pcrc (3.2): every kind except DATA. */
 static inline bool espiq_kind_needs_pcrc(uint8_t k) { return k != ESPIQ_KIND_DATA; }
 
+/* 7.3: the 64-bit index with the low 24 bits aux that is nearest to the expected one. */
+static inline uint64_t espiq_index_near(uint64_t expected, uint32_t aux)
+{
+    return expected + (uint64_t)(int64_t)((int32_t)((aux - (uint32_t)expected) << 8) >> 8);
+}
+
 /* Write the 8-byte header. sid must be 0 for kinds without a stream; aux is truncated to 24 bits. */
 void espiq_hdr_write(uint8_t hdr[ESPIQ_HDR_LEN], uint8_t kind, uint8_t sid, bool pcrc, uint16_t len, uint32_t aux);
 

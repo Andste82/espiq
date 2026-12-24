@@ -147,12 +147,10 @@ static void on_data(espiq_dev_t *d, const espiq_frame_t *f)
     if (!d->rx_open || f->sid != d->rx_sid) return;
     espiq_rx_status_t *s = &d->rx_st;
     const uint32_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
-    /* 7.3: the 64-bit index with these low 24 bits that is nearest to the expected one */
-    const int32_t delta = (int32_t)((f->aux - (uint32_t)s->next) << 8) >> 8;
-    if (delta < 0 || f->len % bytes) { s->bad_frames++; return; }
+    const uint64_t index = espiq_index_near(s->next, f->aux);
+    if ((int64_t)(index - s->next) < 0 || f->len % bytes) { s->bad_frames++; return; }
     const uint32_t n = f->len / bytes;
-    const uint64_t index = s->next + (uint32_t)delta;
-    s->gaps += (uint32_t)delta;
+    s->gaps += index - s->next;
     s->received += n;
     s->next = index + n;
     if (d->on_samples) d->on_samples(d->samples_ctx, index, f->payload, n);

@@ -29,14 +29,21 @@ target_include_directories(espiq_dsp PUBLIC ${FW}/espiq_dsp/include ${FW}/espiq_
 target_link_libraries(espiq_dsp PUBLIC espiq_proto m)
 
 enable_testing()
+set(VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/../vectors)
 
 add_executable(test_proto test_proto.c)
 target_link_libraries(test_proto espiq_proto)
-target_compile_definitions(test_proto PRIVATE VECTORS_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../vectors/frames.txt")
+target_compile_definitions(test_proto PRIVATE VECTORS_FILE="${VECTORS}/frames.txt")
 add_test(NAME proto COMMAND test_proto)
+
+add_executable(test_vectors test_vectors.c)
+target_link_libraries(test_vectors espiq_proto)
+target_compile_definitions(test_vectors PRIVATE VECTORS="${VECTORS}")
+add_test(NAME vectors COMMAND test_vectors)
 
 add_executable(test_core test_core.c fake_chip.c)
 target_link_libraries(test_core espiq_core)
+target_compile_definitions(test_core PRIVATE VECTORS="${VECTORS}")
 add_test(NAME core COMMAND test_core)
 
 add_executable(test_dsp test_dsp.c)
@@ -58,7 +65,7 @@ add_executable(test_tx test_tx.c ${FW}/espiq_transport/src/frame_in.c ${FW}/espi
                ${FW}/bloc/upstream/bloc.c)
 target_include_directories(test_tx PRIVATE ${FW}/espiq_transport/src ${FW}/bloc/upstream/include
                            ${FW}/bloc/config ${FW}/espiq_platform/include)
-target_compile_definitions(test_tx PRIVATE BLOC_CONFIG_HEADER="espiq_bloc_config.h")
+target_compile_definitions(test_tx PRIVATE BLOC_CONFIG_HEADER="espiq_bloc_config.h" VECTORS="${VECTORS}")
 target_link_libraries(test_tx espiq_core)
 add_test(NAME tx COMMAND test_tx)
 

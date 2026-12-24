@@ -1,0 +1,46 @@
+INFO_PROTO 0100ff020100 key:u16=0x0001 scope:u8=255 len:u8=2 major:u8=1 minor:u8=0
+INFO_CHIP 0200ff0417006400 key:u16=0x0002 scope:u8=255 len:u8=4 chip:u16=23 revision:u16=100
+INFO_FW 0300ff05302e312e30 key:u16=0x0003 scope:u8=255 len:u8=5 text:str=0.1.0
+INFO_BUILD 0400ff076578616d706c65 key:u16=0x0004 scope:u8=255 len:u8=7 text:str=example
+INFO_SERIAL 0500ff1130303a31313a32323a33333a34343a3535 key:u16=0x0005 scope:u8=255 len:u8=17 text:str=00:11:22:33:44:55
+INFO_REF_CLOCK 0600ff04006cdc02 key:u16=0x0006 scope:u8=255 len:u8=4 hz:u32=48000000
+INFO_MAX_PAYLOAD 0700ff020010 key:u16=0x0007 scope:u8=255 len:u8=2 bytes:u16=4096
+INFO_TRANSPORT 0800ff050000000000 key:u16=0x0008 scope:u8=255 len:u8=5 transport:u8=0 baud:u32=0
+INFO_FLAGS 0900ff0406000000 key:u16=0x0009 scope:u8=255 len:u8=4 flags:u32=6
+INFO_BOOT_ID 0a00ff0467452301 key:u16=0x000a scope:u8=255 len:u8=4 boot_id:u32=0x1234567
+ERR_DETAIL ff00000400010200 key:u16=0x00ff scope:u8=0 len:u8=4 key:u16=0x0100 reason:u16=2
+CAP_STREAM 40000003007278 key:u16=0x0040 scope:u8=0 len:u8=3 dir:u8=0 name:str=rx
+CAP_FREQ_RANGE 4100001d00180d8f0000000000f902950000000000726f9100000000e803000001 key:u16=0x0041 scope:u8=0 len:u8=29 min:u64=2400000000 max:u64=2500000000 default:u64=2440000000 step:u32=1000 verified:u8=1
+CAP_PROFILE 4200002f00002d3101000100000024f400000a0f01000300100001000000000001000000002d310101000000bc02010037386b key:u16=0x0042 scope:u8=0 len:u8=47 id:u16=0 rate_num:u32=78125 rate_den:u32=1 usable_bw:u32=62500 alias_cdb:u16=3850 flags:u16=1 formats:u8=3 default_format:u8=0 frame_default:u16=16 frame_multiple:u16=1 max_samples:u32=0 length_multiple:u32=1 native_num:u32=20000000 native_den:u32=1 load_permille:u16=700 bands:u16=1 name:str=78k
+CAP_GAIN 43000012ff00000000a41f000064000000b01d000002 key:u16=0x0043 scope:u8=0 len:u8=18 band:u8=255 min:i32=0 max:i32=8100 step:i32=100 default:i32=7600 kind:u8=2
+CAP_BW_RANGE 4400000c404b4c00002d310140420f00 key:u16=0x0044 scope:u8=0 len:u8=12 min:u32=5000000 max:u32=20000000 step:u32=1000000
+CAP_BW_VALUE 45000004002d3101 key:u16=0x0045 scope:u8=0 len:u8=4 hz:u32=20000000
+CAP_LIVE_KEYS 460000020001 key:u16=0x0046 scope:u8=0 len:u8=2 key:u16=0x0100
+CAP_AGC 4700000101 key:u16=0x0047 scope:u8=0 len:u8=1 flags:u8=1
+CAP_TUNE_TIME 4800000814050000ac0d0000 key:u16=0x0048 scope:u8=0 len:u8=8 tune_us:u32=1300 band_change_us:u32=3500
+CAP_ANTENNA 49000008696e7465726e616c key:u16=0x0049 scope:u8=0 len:u8=8 name:str=internal
+CAP_TX_BUFFER 4a0001080002000080000000 key:u16=0x004a scope:u8=1 len:u8=8 ring:u32=512 reserve:u32=128
+CAP_LEVEL 4b000006ff0000400000 key:u16=0x004b scope:u8=0 len:u8=6 band:u8=255 format:u8=0 full_scale:i32=16384
+CAP_CORR 4c000003030300 key:u16=0x004c scope:u8=0 len:u8=3 dc_modes:u8=3 iq_modes:u8=3 calibrate:u8=0
+CAP_DUPLEX 6000ff0500e8030000 key:u16=0x0060 scope:u8=255 len:u8=5 full:u8=0 switch_us:u32=1000
+CAP_SENSORS 6100ff022001 key:u16=0x0061 scope:u8=255 len:u8=2 key:u16=0x0120
+CAP_THROUGHPUT 6200ff0800350c0020a10700 key:u16=0x0062 scope:u8=255 len:u8=8 up:u32=800000 down:u32=500000
+FREQ 000100080057d34701000000 key:u16=0x0100 scope:u8=0 len:u8=8 hz:u64=5500000000
+FREQ_CORR 0101ff043cf6ffff key:u16=0x0101 scope:u8=255 len:u8=4 ppb:i32=-2500
+PROFILE 020100020000 key:u16=0x0102 scope:u8=0 len:u8=2 id:u16=0
+FORMAT 0301000101 key:u16=0x0103 scope:u8=0 len:u8=1 format:u8=1
+BANDWIDTH 0401000400000000 key:u16=0x0104 scope:u8=0 len:u8=4 hz:u32=0
+GAIN_MODE 0501000100 key:u16=0x0105 scope:u8=0 len:u8=1 mode:u8=0
+GAIN 06010004b01d0000 key:u16=0x0106 scope:u8=0 len:u8=4 cdb:i32=7600
+DIG_GAIN 07010104a8fdffff key:u16=0x0107 scope:u8=1 len:u8=4 cdb:i32=-600
+LO_OFFSET 08010004702ffcff key:u16=0x0108 scope:u8=0 len:u8=4 hz:i32=-250000
+DC_CORR 0901000101 key:u16=0x0109 scope:u8=0 len:u8=1 mode:u8=1
+IQ_CORR 0a01000101 key:u16=0x010a scope:u8=0 len:u8=1 mode:u8=1
+ANTENNA 0b01000100 key:u16=0x010b scope:u8=0 len:u8=1 index:u8=0
+FRAME_SAMPLES 100100020001 key:u16=0x0110 scope:u8=0 len:u8=2 samples:u16=256
+DATA_CRC 1101000101 key:u16=0x0111 scope:u8=0 len:u8=1 on:u8=1
+SINFO_PERIOD 120100026400 key:u16=0x0112 scope:u8=0 len:u8=2 ms:u16=100
+TEMP 2001ff02dafd key:u16=0x0120 scope:u8=255 len:u8=2 centi_c:i16=-550
+START_COUNT 000200088967452301000000 key:u16=0x0200 scope:u8=0 len:u8=8 samples:u64=0x123456789
+TX_PREBUF 0202010400010000 key:u16=0x0202 scope:u8=1 len:u8=4 samples:u32=256
+TX_REPEAT 040201040a000000 key:u16=0x0204 scope:u8=1 len:u8=4 times:u32=10

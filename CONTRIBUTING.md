@@ -34,7 +34,7 @@ host/
 tests/
   host/               unit tests, no hardware needed
   link/               libespiq with a simulated device, no hardware needed
-  vectors/            reference frames for the protocol
+  vectors/            reference data for the protocol
   hw/                 tests with a device, most of them with a HackRF
 ```
 

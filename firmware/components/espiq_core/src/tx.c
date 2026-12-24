@@ -117,8 +117,7 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
     if (!t->loop) catch_up(t);
     uint64_t end = credit(c, f->sid);
     if (t->count && end > t->count) end = t->count;
-    /* 10.2: the index with these low 24 bits that is nearest to contig */
-    uint64_t index = t->contig + (uint64_t)(int64_t)((int32_t)((f->aux - (uint32_t)t->contig) << 8) >> 8);
+    uint64_t index = espiq_index_near(t->contig, f->aux);     /* 10.2 */
     while (list) {
         espiq_block_t *b = list;
         list = b->next;
