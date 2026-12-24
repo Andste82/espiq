@@ -93,10 +93,14 @@ def capture(profile, lo, n, gain=76, fmt="ci16"):
     # A receiver always shows noise. Many equal samples in a row mean that it, or the capture engine, stood still. In
     # ci8 the noise can be below one step, then some hundred equal samples happen by chance: 2048 are needed, and
     # enough gain.
+    # A strong packet of somebody else drives the converter to its end: equal samples there are no standstill.
     run = 128 if fmt == "ci16" else 4096
+    ends = [(min(v[c::2]), max(v[c::2])) for c in (0, 1)]
     loud = gain + 20 * math.log10(full / 128)
     for k in range(0, 2 * n - run + 1, run) if fmt == "ci16" or loud >= 60 else ():
-        if len(set(v[k:k + run:2])) == 1 and len(set(v[k + 1:k + run:2])) == 1:
+        if (len(set(v[k:k + run:2])) == 1 and len(set(v[k + 1:k + run:2])) == 1
+                and not (max(abs(c) for c in v[k:k + 2]) > full / 4 and v[k] in ends[0] and v[k + 1] in ends[1]
+                         and all(low < high for low, high in ends))):
             keep = os.path.join(tempfile.gettempdir(), "espiq-constant-%d.iq" % time.time())
             shutil.copy(path, keep)
             check(False, "constant samples from index %d, profile %d, LO %.6f MHz; kept as %s"

@@ -505,9 +505,10 @@ QPSK, roll-off 0.35 [HW]:
 
 - **Amplitude 60 to 100** is the useful range: below, the LO leakage counts, above, the distortion (−21 dBc at 400).
   → capability: full scale is 100.
-- **The LO leakage is a constant offset at the converter**, on this board ≈ (+0.2, −1.8) steps, the same from 2417 to
-  2472 MHz and within ±0.3 from boot to boot. Adding the opposite to I and Q brings it from −33.5 to −44 dBc. Other
-  boards are not measured, so the firmware does not do it; the host can. [HW]
+- **The LO leakage is a constant offset at the converter, different on every board**: ≈ (+0.2, −1.8) steps on one,
+  ≈ (+4.5, +0.7) on another. On one board it is the same from 2417 to 2472 MHz and within ±0.3 from boot to boot. Adding
+  the opposite to I and Q brings it from −33.5 to −44 dBc and from −29 to −54 dBc; the value of the other board makes it
+  worse. So the firmware has no fixed correction; the host can add one per board. [HW]
 
 ### 10.5 Playback engine `0x60033d98`
 
