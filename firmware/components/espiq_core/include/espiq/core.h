@@ -72,7 +72,8 @@ typedef struct {
 
 /* Effective settings of one stream (PROTOCOL.md 5.5). */
 typedef struct {
-    uint64_t freq_hz;
+    uint64_t freq_hz;        /* what the hardware reached */
+    uint64_t wanted_hz;      /* what to tune to: corrections one after another must not add up their rounding */
     uint8_t band;
     uint16_t profile;
     uint8_t format;

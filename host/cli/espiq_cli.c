@@ -2,9 +2,10 @@
  *
  * espiq: command line tool (PLAN.md 8).
  *   espiq [-p PORT] info | caps | ping [count] | bench [seconds]
- *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
- *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]
- *   espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-N SWEEPS] [-a BLOCKS] [-P PROFILE] [-o FILE]
+ *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F ci16|ci8] [-o FILE]
+ *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F ci16|ci8]
+ *   espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-c PPM] [-N SWEEPS] [-a BLOCKS] [-P PROFILE]
+ *         [-o FILE]
  * PORT is a path, for a UART also path:baud; without -p the ports of known USB ids are searched.
  * bench receives with every continuous profile and format in turn (default: 5 s each) and shows what arrives.
  * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
@@ -12,8 +13,11 @@
  * standard input); -l lowers the level (0 = full), -r repeats a loop profile (default: until Ctrl-C).
  * sweep shows a span wider than one profile, as lines like those of hackrf_sweep: -f in MHz (default: the whole band),
  * -w widest bin (default 100000), -a spectra averaged per step (default 4), without -N until Ctrl-C.
+ * -c corrects the crystal of the device: its error in ppm, positive if it is fast, as in other SDR programs. The device
+ * keeps the value until it restarts or gets another one.
  */
 #include <inttypes.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -258,11 +262,20 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
 static volatile sig_atomic_t interrupted;
 static void on_sigint(int s) { (void)s; interrupted = 1; }
 
+/* ppm: error of the crystal, NAN = leave the device's setting. FREQ_CORR counts the other way round. */
+void put_correction(espiq_iw_t *w, double ppm)
+{
+    if (isnan(ppm)) return;
+    espiq_iw_begin(w, ESPIQ_KEY_FREQ_CORR, ESPIQ_SCOPE_DEVICE);
+    espiq_iw_i32(w, (int32_t)lround(-1000 * ppm));
+    espiq_iw_end(w);
+}
+
 static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
 {
     long profile = -1;
     unsigned long long count = 0, hz = 0;
-    double gain = -1;
+    double gain = -1, ppm = NAN;
     int format = -1;
     const char *path = NULL;
     for (int i = 0; i < argc; i += 2) {
@@ -272,6 +285,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
         else if (!strcmp(o, "-n")) count = strtoull(v, NULL, 0);
         else if (!strcmp(o, "-f")) hz = (unsigned long long)strtod(v, NULL);
         else if (!strcmp(o, "-g")) gain = atof(v);
+        else if (!strcmp(o, "-c")) ppm = atof(v);
         else if (!strcmp(o, "-o")) path = v;
         else if (!strcmp(o, "-F") && !strcmp(v, "ci16")) format = ESPIQ_FMT_CI16;
         else if (!strcmp(o, "-F") && !strcmp(v, "ci8")) format = ESPIQ_FMT_CI8;
@@ -292,6 +306,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     if (hz) { espiq_iw_begin(&w, ESPIQ_KEY_FREQ, 0); espiq_iw_u64(&w, hz); espiq_iw_end(&w); }
     if (gain >= 0) { espiq_iw_begin(&w, ESPIQ_KEY_GAIN, 0); espiq_iw_i32(&w, (int32_t)(gain * 100)); espiq_iw_end(&w); }
     if (format >= 0) { espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, 0); espiq_iw_u8(&w, (uint8_t)format); espiq_iw_end(&w); }
+    put_correction(&w, ppm);
     r = espiq_set(d, 0, buf, w.len, items, sizeof items, &n, &st);
     if (r || st) { fprintf(stderr, "SET failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
     espiq_ir_t ir;
@@ -330,7 +345,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
 {
     long profile = -1;
     unsigned long long hz = 0;
-    double level = 0;
+    double level = 0, ppm = NAN;
     int format = -1;
     const char *path = NULL;
     espiq_tx_start_t start = {0};
@@ -340,6 +355,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
         if (!strcmp(o, "-P")) profile = atol(v);
         else if (!strcmp(o, "-f")) hz = (unsigned long long)strtod(v, NULL);
         else if (!strcmp(o, "-l")) level = atof(v);
+        else if (!strcmp(o, "-c")) ppm = atof(v);
         else if (!strcmp(o, "-r")) start.repeat = (uint32_t)strtoul(v, NULL, 0);
         else if (!strcmp(o, "-i")) path = v;
         else if (!strcmp(o, "-F") && !strcmp(v, "ci16")) format = ESPIQ_FMT_CI16;
@@ -380,6 +396,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
         espiq_iw_u8(&w, (uint8_t)format);
         espiq_iw_end(&w);
     }
+    put_correction(&w, ppm);
     r = espiq_set(d, 0, buf, w.len, items, sizeof items, &n, &st);
     if (r || st) { fprintf(stderr, "SET failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
     espiq_ir_init(&ir, items, n);
@@ -452,10 +469,10 @@ int main(int argc, char **argv)
     if (i + 1 < argc && !strcmp(argv[i], "-p")) { port = argv[i + 1]; i += 2; }
     if (i >= argc) {
         fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count] | bench [seconds]\n"
-                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n"
-                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]\n"
-                        "       espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-N SWEEPS] [-a BLOCKS] [-P PROFILE]"
-                        " [-o FILE]\n"
+                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F ci16|ci8] [-o FILE]\n"
+                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F ci16|ci8]\n"
+                        "       espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-c PPM] [-N SWEEPS] [-a BLOCKS]"
+                        " [-P PROFILE] [-o FILE]\n"
                         "PORT: a path, for a UART also path:baud. Without -p known USB ports are searched.\n");
         return 2;
     }

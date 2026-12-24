@@ -304,7 +304,7 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t p
     __asm__ volatile("" ::: "memory");
     release_all(c);                   /* the engine is off */
     if (c->hooks.tx_prepare) c->hooks.tx_prepare();
-    espiq_err_t e = tx->on(p, st->freq_hz, c->freq_corr_ppb, &st->freq_hz);
+    espiq_err_t e = tx->on(p, st->wanted_hz, c->freq_corr_ppb, &st->freq_hz);
     if (e != ESPIQ_OK) {
         espiq_tx_stop(c);
         return espiq_status_of(e);
@@ -337,7 +337,7 @@ void espiq_tx_stop(espiq_core_t *c)
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
         espiq_stream_settings_t *st = &c->set[sid];
         if (caps_of(c, sid)->dir != 0) continue;
-        if (c->chip->tune) c->chip->tune(sid, st->freq_hz, c->freq_corr_ppb, &st->freq_hz);
+        if (c->chip->tune) c->chip->tune(sid, st->wanted_hz, c->freq_corr_ppb, &st->freq_hz);
         if (c->chip->set_gain) c->chip->set_gain(sid, st->gain_cdb, st->gain_mode != 0, &st->gain_cdb);
     }
 }

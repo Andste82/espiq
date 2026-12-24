@@ -54,14 +54,14 @@ espiq_err_t c5_init(void)
 
 /* §6.2: the LO is a whole MHz plus an int16 kHz offset in the PHY's state, honoured by every retune. The nearest
  * MHz is used, so the offset stays within ±500 kHz, where the calibration (done on whole MHz) is known to hold. */
-uint32_t c5_set_lo(uint64_t hz, uint64_t *actual_hz)
+uint32_t c5_set_lo(uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
-    const uint64_t mhz = (hz + 500000u) / 1000000u;
-    const int64_t off_hz = (int64_t)hz - (int64_t)(mhz * 1000000u);
-    const int16_t off_khz = (int16_t)((off_hz >= 0 ? off_hz + 500 : off_hz - 500) / 1000);
-    *(volatile int16_t *)(phy_param + C5_PHY_PARAM_PLL_OFFSET_KHZ) = off_khz;
-    *actual_hz = mhz * 1000000u + (uint64_t)((int64_t)off_khz * 1000);
-    return (uint32_t)mhz;
+    const uint64_t billion = 1000000000u, scale = (uint64_t)((int64_t)billion + corr_ppb);
+    const uint32_t khz = (uint32_t)((hz * scale / billion + 500u) / 1000u);
+    const uint32_t mhz = (khz + 500u) / 1000u;
+    *(volatile int16_t *)(phy_param + C5_PHY_PARAM_PLL_OFFSET_KHZ) = (int16_t)((int32_t)khz - (int32_t)(mhz * 1000u));
+    *actual_hz = (khz * 1000ull * billion + scale / 2) / scale;
+    return mhz;
 }
 
 static int gain_index = C5_GAIN_AGC_INDEX;
@@ -72,8 +72,7 @@ static void apply_gain(void) { phy_force_rx_gain(gain_forced, gain_index); }
 espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
     (void)sid;
-    (void)corr_ppb;   /* DF_FREQ_CORR is not offered yet */
-    const uint32_t mhz = c5_set_lo(hz, actual_hz);
+    const uint32_t mhz = c5_set_lo(hz, corr_ppb, actual_hz);
     const bool streaming = c5_ring_pause();
     prepare_rx(mhz);
     apply_gain();     /* tuning gives the gain back to the AGC (§7.1) */

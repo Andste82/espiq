@@ -419,7 +419,8 @@ needed); retune ≈ 1 ms. Validity of DC/gain calibration at large offsets is [O
 | Drift | 0.5 ppm in 20 s while transmitting (2.7 kHz at 5240 MHz), ≈ 2.4 ppm over hours | [HW] |
 | Fixed receiver spurs | 5240 MHz: ±167 (−166.8) and ±335 kHz; 5500 MHz: −1333 kHz; decimated streams: ±16 kHz about 20 dB over noise. All belong to the receiver | [HW] |
 
-Narrowband use needs a running frequency correction against a reference. [HW]
+Narrowband use needs a running frequency correction against a reference. [HW] → capability: `FREQ_CORR`; the LO stays on
+its 1 kHz grid (6.2), and the frequency reported is the one reached.
 
 ---
 

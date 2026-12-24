@@ -728,6 +728,7 @@ static void test_corrections(void)
     CHECK_EQ(corr_dc, 2);
     CHECK_EQ(set_corr(2, -25000), ESPIQ_ST_OK);
     CHECK_EQ(fake_calls.last_corr, -25000);
+    CHECK_EQ(fake_calls.last_tune_hz, core.set[0].wanted_hz);
     CHECK_EQ(set_corr(3, 100001), ESPIQ_ST_OUT_OF_RANGE);
     CHECK_EQ(set_corr(4, -100001), ESPIQ_ST_OUT_OF_RANGE);
     CHECK_EQ(core.freq_corr_ppb, -25000);

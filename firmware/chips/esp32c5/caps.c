@@ -136,6 +136,7 @@ static const espiq_caps_t caps_usj = {
     .streams = streams, .n_streams = 2,
     .full_duplex = 0, .switch_us = 110000,
     .throughput_up = 840000, .throughput_down = 830000,   /* up §8.9, down §10.9 */
+    .device_flags = ESPIQ_DF_FREQ_CORR,
 };
 
 const espiq_caps_t *c5_caps(uint8_t transport, uint32_t baud)

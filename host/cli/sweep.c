@@ -24,7 +24,7 @@
 
 typedef struct {
     double start, stop, bin;     /* Hz; 0: not given */
-    double gain;                 /* dB; NAN: as the device has it */
+    double gain, ppm;            /* dB, crystal error; NAN: as the device has it */
     long profile, sweeps, blocks;
     const char *path;
 } options_t;
@@ -51,7 +51,7 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
 
 static int parse(int argc, char **argv, options_t *o)
 {
-    *o = (options_t){.bin = 100e3, .gain = NAN, .profile = -1, .blocks = 4};
+    *o = (options_t){.bin = 100e3, .gain = NAN, .ppm = NAN, .profile = -1, .blocks = 4};
     for (int i = 0; i < argc; i += 2) {
         const char *k = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         char *end = NULL;
@@ -63,6 +63,7 @@ static int parse(int argc, char **argv, options_t *o)
             if (!(o->start > 0 && o->stop > o->start)) end = NULL;
         } else if (!strcmp(k, "-w")) { o->bin = strtod(v, &end); if (!(o->bin > 0)) end = NULL; }
         else if (!strcmp(k, "-g")) o->gain = strtod(v, &end);
+        else if (!strcmp(k, "-c")) o->ppm = strtod(v, &end);
         else if (!strcmp(k, "-P")) o->profile = strtol(v, &end, 10);
         else if (!strcmp(k, "-N")) { o->sweeps = strtol(v, &end, 10); if (o->sweeps < 1) end = NULL; }
         else if (!strcmp(k, "-a")) { o->blocks = strtol(v, &end, 10); if (o->blocks < 1) end = NULL; }
@@ -157,6 +158,7 @@ static int configure(espiq_dev_t *d, const options_t *o, const device_t *dev)
         espiq_iw_i32(&w, (int32_t)lround(o->gain * 100));
         espiq_iw_end(&w);
     }
+    put_correction(&w, o->ppm);
     return set(d, &w, buf);
 }
 

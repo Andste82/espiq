@@ -97,10 +97,9 @@ static void c5_tx_off(void)
 static espiq_err_t c5_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
     (void)p;
-    (void)corr_ppb;
     c5_tx_off();
     espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_SYSTEM);
-    chain_mhz = c5_set_lo(hz, actual_hz);
+    chain_mhz = c5_set_lo(hz, corr_ppb, actual_hz);
     mode_before = reg_read(C5_DUMP_MODE_REG);
     scale_before = reg_read(C5_TX_SCALE_REG);
     chain_on = true;

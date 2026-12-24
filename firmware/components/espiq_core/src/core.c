@@ -87,7 +87,7 @@ static void defaults(espiq_core_t *c, uint8_t sid)
     const espiq_stream_caps_t *s = &c->caps->streams[sid];
     espiq_stream_settings_t *st = &c->set[sid];
     memset(st, 0, sizeof *st);
-    st->freq_hz = s->n_bands ? s->bands[0].default_hz : 0;
+    st->freq_hz = st->wanted_hz = s->n_bands ? s->bands[0].default_hz : 0;
     st->band = 0;
     const espiq_profile_t *p = espiq_find_profile(s, 0);
     st->profile = 0;
@@ -137,7 +137,7 @@ espiq_err_t espiq_core_link(espiq_core_t *c, uint32_t baud)
         espiq_stream_settings_t *st = &c->set[sid];
         if (c->caps->streams[sid].dir != 0) continue;   /* TX streams are tuned when they start */
         espiq_err_t e = ESPIQ_OK;
-        if (chip->tune) e = chip->tune(sid, st->freq_hz, 0, &st->freq_hz);
+        if (chip->tune) e = chip->tune(sid, st->wanted_hz, 0, &st->freq_hz);
         if (e == ESPIQ_OK && chip->set_gain) e = chip->set_gain(sid, st->gain_cdb, st->gain_mode != 0, &st->gain_cdb);
         if (e == ESPIQ_OK && chip->set_corrections) e = chip->set_corrections(sid, st->dc_corr, st->iq_corr);
         if (e != ESPIQ_OK && first == ESPIQ_OK) first = e;
@@ -329,7 +329,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
                 if (hz > bd->max_hz) hz -= bd->step_hz;
             }
             if ((uint8_t)b != t->band) { ch[sid] |= CH_BAND | CH_GAIN; nonlive[sid] = true; }
-            t->freq_hz = hz;
+            t->freq_hz = t->wanted_hz = hz;
             t->band = (uint8_t)b;
             ch[sid] |= CH_TUNE;
             break;
@@ -484,7 +484,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
             const espiq_rx_frames_t *frames = c->run.in_loop && c->run.continuous ? chip->rx->frames : NULL;
             if (unmask) c->hooks.stream_interrupts(true);
             if (frames) frames->hold(true);
-            e = chip->tune(sid, t->freq_hz, corr, &actual);
+            e = chip->tune(sid, t->wanted_hz, corr, &actual);
             if (frames) c->run.frames.newest = frames->hold(false);
             if (unmask) c->hooks.stream_interrupts(false);
             t->freq_hz = actual;
