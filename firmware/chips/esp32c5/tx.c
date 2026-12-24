@@ -44,7 +44,9 @@ static uint32_t bank;                /* the one the engine reads */
 static espiq_tx_stats_t tx_stats;
 
 static struct {
-    espiq_tx_source_t source;
+    void (*pull)(void *ctx, uint32_t n, int32_t *out);     /* of espiq_tx_source_t */
+    void (*relay)(void);
+    void *ctx;
     uint32_t ramp, hold, steps_log2; /* words per filtered sample = hold << steps_log2 */
     uint32_t cycles_per_word;
     uint32_t next;                   /* ring position behind the words written so far */
@@ -97,7 +99,7 @@ static espiq_err_t c5_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_
     (void)p;
     (void)corr_ppb;
     c5_tx_off();
-    espiq_watchdog_start(WATCHDOG_MS);
+    espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_SYSTEM);
     chain_mhz = c5_set_lo(hz, actual_hz);
     mode_before = reg_read(C5_DUMP_MODE_REG);
     scale_before = reg_read(C5_TX_SCALE_REG);
@@ -157,7 +159,7 @@ static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t r
         const espiq_err_t et = timer_at(ticks);
         if (et != ESPIQ_OK) return et;
     }
-    st.source.pull = NULL;           /* the timer ends the loop */
+    st.pull = NULL;           /* the timer ends the loop */
     set_owner(owner_of(bank));
     reg_write(C5_PLAY_REG, 0);
     const uint32_t state = espiq_irq_mask();
@@ -181,9 +183,9 @@ static void ESPIQ_HOT write_segment(uint32_t b, uint32_t overlap)
     while (have < need) {
         uint32_t n = (need - have + ESPIQ_TX_UP - 1) / ESPIQ_TX_UP;
         if (n > RELAY_SAMPLES) n = RELAY_SAMPLES;
-        st.source.pull(st.source.ctx, n, points + have);
+        st.pull(st.ctx, n, points + have);
         have += n * ESPIQ_TX_UP;
-        if (st.source.relay) st.source.relay();
+        if (st.relay) st.relay();
     }
     const uint32_t from = (st.next + RING_WORDS - overlap) % RING_WORDS;
     for (uint32_t done = 0, at = from, n; done < ramps; done += n) {
@@ -193,7 +195,7 @@ static void ESPIQ_HOT write_segment(uint32_t b, uint32_t overlap)
         espiq_tx_ramps(points + done, n, st.steps_log2, st.hold, ring + at);
         at += n * st.ramp;
         if (at == RING_WORDS) at = 0;
-        if (st.source.relay) st.source.relay();
+        if (st.relay) st.relay();
     }
     st.next = (from + ramps * st.ramp) % RING_WORDS;
 
@@ -205,7 +207,7 @@ static void ESPIQ_HOT write_segment(uint32_t b, uint32_t overlap)
 static bool ESPIQ_HOT timer_event(gptimer_handle_t t, const gptimer_alarm_event_data_t *e, void *ctx)
 {
     (void)e; (void)ctx;
-    if (!st.source.pull) {
+    if (!st.pull) {
         reg_write(C5_PLAY_REG, 0);
         loop_over = true;
         return false;
@@ -245,7 +247,9 @@ static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     st.steps_log2 = 1;
     while (st.ramp >> st.steps_log2 > 12) st.steps_log2++;
     st.hold = st.ramp >> st.steps_log2;
-    st.source = *source;
+    st.pull = source->pull;
+    st.relay = source->relay;
+    st.ctx = source->ctx;
     st.cycles_per_word = esp_rom_get_cpu_ticks_per_us() * 1000000u / native;
     st.next = st.kept_n = 0;
     bank = 0;

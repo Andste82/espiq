@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * libespiq: host access to ESPIQ devices (PLAN.md 8). Serial transports (USB CDC, UART), discovery,
- * commands with retries (PROTOCOL.md 4.2), device information, capabilities, settings and RX streams. TX streams follow
- * in phase 3.
+ * commands with retries (PROTOCOL.md 4.2), device information, capabilities, settings, RX and TX streams.
  * Uses the firmware's espiq_proto unchanged. One espiq_dev_t per device, used from one thread.
  */
 #ifndef LIBESPIQ_H
@@ -30,17 +29,26 @@ enum {
     ESPIQ_E_VERSION = -5,   /* another protocol major version */
     ESPIQ_E_SPACE = -6,     /* a caller buffer was too small */
     ESPIQ_E_BUSY = -7,      /* the port is in use by another ESPIQ program */
+    ESPIQ_E_BAUD = -8,      /* the named baud rate is impossible: the port, the line or the device cannot do it */
 };
 
-/* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 6.1 step 1). port NULL: try the
- * USB ports of known chip families (Espressif VID 0x303a) in order. */
+/* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 6.1 step 1).
+ * port: path or path:baud. A UART device is found at 921600, 2000000 or 3000000 baud, and then both ends change to the
+ * highest rate the bridge and the line can do, or to the named one (PROTOCOL.md 2.4; it resets the settings of the
+ * device). On the chip's own USB (VID 303a) the rate has no meaning. Opening a UART port can reset the
+ * board; its boot is waited for (2.5 s).
+ * port NULL: search the ports of espiq_list_ports() in order; one that stays silent costs less than a second. */
 int espiq_open(espiq_dev_t **dev, const char *port);
 void espiq_close(espiq_dev_t *dev);
 
-/* USB ports of known chip families, without opening them. Returns the number written to paths. */
+/* Ports that may have an ESPIQ device, without opening them: Espressif's own USB (303a) first, then the bridges CP210x
+ * (10c4:ea60), WCH (1a86) and FT232R (0403:6001). Returns the number written to paths. */
 #define ESPIQ_PORT_LEN 64
 int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max);
+/* The open port, as espiq_open() takes it: with the baud rate if it is a UART. */
 const char *espiq_port(const espiq_dev_t *dev);
+/* Baud rate of a UART, 0 on USB. */
+uint32_t espiq_baud(const espiq_dev_t *dev);
 
 /* One command with retries. rsp receives the result bytes (after opcode and status); *status the device status. */
 int espiq_command(espiq_dev_t *dev, uint16_t opcode, const void *args, size_t n, uint8_t *rsp, size_t cap,

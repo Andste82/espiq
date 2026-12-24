@@ -16,26 +16,31 @@ Espressif doesn't document this part of the chip. How it works is written down i
 
 ## Supported chips
 
-| | ESP32-C5 |
-|---|---|
-| **Bands** | 2.4 GHz, 5 GHz |
-| **Receive** | stream, snapshot |
-| **Transmit** | stream, loop |
-| **Stream rate** | 78 / 156 / 312 / 417 kSa/s |
-| **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz |
-| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth |
-| **Snapshot length** | 16,380 samples |
-| **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 80 MSa/s |
-| **Format** | 8 or 16 bit IQ (10 bit ADC) |
-| **Tuning step** | 1 kHz |
-| **Duplex** | half |
-| **Interface** | USB (Full Speed, built into the chip) |
-| **Throughput** | about 0.8 MB/s each way |
-| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) |
+| | ESP32-C5 | ESP32 |
+|---|---|---|
+| **Bands** | 2.4 GHz, 5 GHz | 2.4 GHz |
+| **Receive** | stream, snapshot | stream, snapshot |
+| **Transmit** | stream, loop | stream, loop |
+| **Stream rate** | 78 / 156 / 312 / 417 kSa/s | 21 / 36 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ also 125 kSa/s |
+| **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ up to 116 and 119 kHz |
+| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 12–32 MHz bandwidth; loop 1 / 4 MSa/s |
+| **Snapshot length** | 16,380 samples | 16,380 samples |
+| **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 80 MSa/s | 8,192 samples |
+| **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
+| **Tuning step** | 1 kHz | 1 kHz |
+| **Duplex** | half | half |
+| **Interface** | USB (Full Speed, built into the chip) | UART through the USB bridge of the board |
+| **Throughput** | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹ |
+| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
+
+¹ Depends on the USB bridge of the board: a CP2102 does 921,600 baud, a CH340 2 Mbaud, a CH9102 or an FT232R 3 Mbaud.
+The host tools pick the highest rate that works. On a board with a slow bridge you can connect a faster one, at 3.3 V:
+its RX to GPIO17, its TX to GPIO16, and GND. The same firmware uses whichever one you open.
 
 ## Quick start
 
-You need ESP-IDF 6.1, CMake and Ninja, and `libsoapysdr-dev` if you want the SoapySDR driver.
+You need ESP-IDF 6.1, CMake and Ninja, and `libsoapysdr-dev` if you want the SoapySDR driver. The example is for the
+ESP32-C5. For the ESP32 use the preset `esp32`, usually with `ESPPORT=/dev/ttyUSB0`.
 
 ```sh
 # firmware
@@ -62,8 +67,8 @@ SOAPY_SDR_PLUGIN_PATH=$PWD/build/hostside/soapy SoapySDRUtil --find="driver=espi
 
 ## Status
 
-Early, but working. Receive and transmit are tested on real hardware on both bands, against a HackRF. Levels are
-relative, not calibrated in dBm.
+Early, but working. Receive and transmit are tested on real hardware on all bands of these chips, against a HackRF.
+Levels are relative, not calibrated in dBm.
 
 ## Before you transmit
 

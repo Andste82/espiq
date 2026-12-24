@@ -5,8 +5,9 @@
  *   raw words -> pairs added -> CIC2 R = 12 or 16 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2)
  *   -> ci16 / ci8
  *
- * Raw word (all chips with the common dump layout): I in bits 9..0, Q in bits 19..10, both 10-bit two's complement;
- * the bits above are ignored.
+ * Raw word: I in bits 9..0, Q in bits 19..10, both 10-bit two's complement; the bits above are ignored. Where a chip
+ * has them the other way round (receive dump of the ESP32), mirrored = true puts the spectrum right; the samples are
+ * then turned by a constant 90 degrees, which no receiver can tell from the phase of its LO.
  *
  * Context: every function may run in a masked hot loop. All state belongs to the caller and must be in internal SRAM.
  */

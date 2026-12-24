@@ -17,6 +17,6 @@ extern const espiq_rx_engine_t c5_rx_engine;
 /* A retune while the ring runs hangs the chip (§6.1): pause returns whether it ran, then resume it afterwards. */
 bool c5_ring_pause(void);
 void c5_ring_resume(void);
-const espiq_caps_t *c5_caps(uint8_t transport);
+const espiq_caps_t *c5_caps(uint8_t transport, uint32_t baud);
 
 #endif

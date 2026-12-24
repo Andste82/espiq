@@ -22,7 +22,7 @@ firmware/
     espiq_proto/      frames and items of the protocol
     espiq_core/       commands, settings, streams
     espiq_dsp/        filters and format conversion
-    espiq_transport/  USB
+    espiq_transport/  USB, UART
     espiq_platform/   memory placement, watchdog, cycle counter
     espiq_hal/        the interface every chip implements
     bloc/             buffer pools (third party, don't edit)
@@ -33,12 +33,14 @@ host/
   soapy/              SoapySDR driver
 tests/
   host/               unit tests, no hardware needed
+  link/               libespiq with a simulated device, no hardware needed
   vectors/            reference frames for the protocol
   hw/                 tests with a device, most of them with a HackRF
 ```
 
-Code in `components/` never touches a register and never asks which chip it runs on. Everything chip-specific belongs in
-`chips/<chip>/`.
+Code in `components/` never touches a register and never asks which chip it runs on: no code for one chip, no `#ifdef`
+per chip. Everything chip-specific belongs in `chips/<chip>/`, drivers for its peripherals included. There is one
+firmware per chip. What differs between boards, such as the USB bridge, is found out at run time.
 
 ## Documents
 
@@ -51,7 +53,7 @@ Each document has one job:
 | [`PROTOCOL.md`](docs/PROTOCOL.md) | defines how host and device talk to each other. Never mentions a chip |
 | [`PLAN.md`](docs/PLAN.md) | how the firmware and host side are built and why: architecture, code rules, tests, roadmap |
 | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | how to use the radio of the ESP32-C5, how ESPIQ uses it and why |
-| [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) | the same for the classic ESP32 (measured with a probe, no ESPIQ firmware yet) |
+| [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) | the same for the classic ESP32 |
 | [`HARDWARE-ACCESS-ESP32S31.md`](docs/HARDWARE-ACCESS-ESP32S31.md) | the same for the ESP32-S31 (from references, not verified yet) |
 
 **None of them is a changelog.** They record no history at all, with or without dates. They describe how things are now.
@@ -85,6 +87,8 @@ cmake -S tests/host -B build/host -G Ninja
 ninja -C build/host
 ctest --test-dir build/host
 ```
+
+The test of the host library is part of the host build: `ctest --test-dir build/hostside`.
 
 The scripts in `tests/hw` need a device, and most of them a HackRF. How to run each one is written at its top. Some of
 them transmit: use the lowest level that works, over a short distance or into a load.

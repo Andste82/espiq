@@ -11,6 +11,7 @@ endif()
 set(PROJECT_VER "0.1.0-phase1")
 include("${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_pre.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+idf_build_set_property(ESPIQ_TRANSPORT "${ESPIQ_TRANSPORT}")   # from chip_pre.cmake, for components/espiq_transport
 idf_build_set_property(MINIMAL_BUILD ON)   # only main and what it needs, not every IDF component
 project(espiq)
 include("${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_post.cmake")

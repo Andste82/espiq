@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * SoapyESPIQ on hardware, used like an SDR application does. The transmit direction: soapy_tx.cpp.
- *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_rx [seconds]
+ *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_rx [seconds] [port] [number of rates] [MHz]
+ * The number of rates is that of the device's continuous profiles (espiq caps): 4 on the ESP32-C5 (default), 3 on the
+ * ESP32 at 921600 baud, 5 at 2 Mbaud, 8 at 3 Mbaud. A UART line can damage single frames: one
+ * overflow per 20 s is allowed there.
  */
 #include <SoapySDR/Device.hpp>
 #include <SoapySDR/Errors.hpp>
@@ -56,6 +59,7 @@ static Result receive(SoapySDR::Device *d, SoapySDR::Stream *s, double seconds)
     return r;
 }
 
+static bool uart;
 static void judge(const char *name, const Result &r, double rate, double tolerance = 0.02)
 {
     char t[200];
@@ -63,38 +67,48 @@ static void judge(const char *name, const Result &r, double rate, double toleran
     const double level = 10 * std::log10(r.power / static_cast<double>(r.samples + 1) + 1e-12);
     std::snprintf(t, sizeof t, "%s: %.0f Sa/s of %.0f, overflows %d, timeouts %d, errors %d, level %.1f dBFS", name,
                   got, rate, r.overflows, r.timeouts, r.errors, level);
-    check(std::fabs(got / rate - 1) < tolerance && !r.overflows && !r.timeouts && !r.errors, t);
+    check(std::fabs(got / rate - 1) < tolerance && r.overflows <= (uart ? 1 + static_cast<int>(r.seconds / 20) : 0) &&
+              !r.timeouts && !r.errors, t);
 }
 
 int main(int argc, char **argv)
 try {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 5;
-    const auto found = SoapySDR::Device::enumerate("driver=espiq");
+    const std::string which = "driver=espiq" + (argc > 2 ? ",port=" + std::string(argv[2]) : std::string());
+    const size_t n_rates = argc > 3 ? static_cast<size_t>(std::atoi(argv[3])) : 4;
+    const double base = argc > 4 ? std::atof(argv[4]) * 1e6 : 2440e6;
+    const auto found = SoapySDR::Device::enumerate(which);
     check(found.size() == 1, "one device found: " + (found.empty() ? std::string("-") : found[0].at("label")));
     if (found.empty()) return 1;
     SoapySDR::Device *d = SoapySDR::Device::make(found[0]);
-    check(SoapySDR::Device::enumerate("driver=espiq").size() == 1, "still found while it is open");
+    check(SoapySDR::Device::enumerate(which).size() == 1, "still found while it is open");
     const auto rates = d->listSampleRates(SOAPY_SDR_RX, 0);
-    check(rates.size() == 4, "four sample rates");
+    check(rates.size() == n_rates, std::to_string(rates.size()) + " sample rates");
+    uart = std::strtod(found[0].at("port").substr(found[0].at("port").rfind(':') + 1).c_str(), nullptr) >= 9600;
+    const auto bands = d->getFrequencyRange(SOAPY_SDR_RX, 0);
+    const auto gains = d->getGainRange(SOAPY_SDR_RX, 0);
+    const double g_low = gains.maximum() < 76 ? gains.minimum() + 20 * gains.step() : 70;
+    const double g_high = gains.maximum() < 76 ? gains.minimum() + 30 * gains.step() : 76;
 
     auto *s = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);
-    d->setFrequency(SOAPY_SDR_RX, 0, 2440e6);
-    d->setGain(SOAPY_SDR_RX, 0, 70);
-    check(d->getFrequency(SOAPY_SDR_RX, 0) == 2440e6 && d->getGain(SOAPY_SDR_RX, 0) == 70, "settings read back");
+    d->setFrequency(SOAPY_SDR_RX, 0, base);
+    d->setGain(SOAPY_SDR_RX, 0, g_low);
+    check(d->getFrequency(SOAPY_SDR_RX, 0) == base && std::fabs(d->getGain(SOAPY_SDR_RX, 0) - g_low) < 0.01,
+          "settings read back");
     check(d->activateStream(s) == 0, "activate");
     judge("first rate", receive(d, s, seconds), rates[0]);
 
     double longest = 0;
     for (int k = 0; k < 20; k++) {            /* like turning the tuning knob */
         const double t = now();
-        d->setFrequency(SOAPY_SDR_RX, 0, 2441e6 + k * 25e3);
+        d->setFrequency(SOAPY_SDR_RX, 0, base + 1e6 + k * 25e3);
         longest = std::max(longest, now() - t);
         receive(d, s, 0.03);
     }
     receive(d, s, 0.1);
     check(longest < 0.05, "20 retunes while running, longest call " + std::to_string(longest * 1e3) + " ms");
-    d->setGain(SOAPY_SDR_RX, 0, 76);
+    d->setGain(SOAPY_SDR_RX, 0, g_high);
     judge("after retunes and gain", receive(d, s, seconds / 2), rates[0]);
 
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[1]);
@@ -106,14 +120,17 @@ try {
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[1]);
     receive(d, s, 0.3);
     bool refused = false;
-    try { d->setFrequency(SOAPY_SDR_RX, 0, 3500e6); } catch (const std::exception &) { refused = true; }
-    check(refused, "a frequency between the bands refused");
+    const double outside = bands[0].maximum() + 1000e6;
+    try { d->setFrequency(SOAPY_SDR_RX, 0, outside); } catch (const std::exception &) { refused = true; }
+    check(refused, "a frequency outside the bands refused");
     judge("still running after the refusal", receive(d, s, 1), rates[1], 0.05);
 
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);
-    d->setFrequency(SOAPY_SDR_RX, 0, 5500e6);
-    receive(d, s, 0.3);
-    judge("band change while running", receive(d, s, 2), rates[0], 0.04);
+    if (bands.size() > 1) {
+        d->setFrequency(SOAPY_SDR_RX, 0, 5500e6);
+        receive(d, s, 0.3);
+        judge("band change while running", receive(d, s, 2), rates[0], 0.04);
+    } else receive(d, s, 0.3);
 
     timespec pause{1, 600000000};
     nanosleep(&pause, nullptr);               /* an application that does not read: 1 s is kept, the rest dropped */

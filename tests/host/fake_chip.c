@@ -60,11 +60,12 @@ static const espiq_caps_t caps = {
     .throughput_up = 800000, .throughput_down = 500000,
 };
 
-static const espiq_caps_t *f_caps(uint8_t t) { (void)t; return &caps; }
+static const espiq_caps_t *f_caps(uint8_t t, uint32_t baud) { (void)t; (void)baud; return &caps; }
 
 static espiq_err_t f_tune(uint8_t sid, uint64_t hz, int32_t corr, uint64_t *actual)
 {
-    (void)sid; (void)corr;
+    (void)sid;
+    fake_calls.last_corr = corr;
     fake_calls.tune++;
     fake_calls.last_tune_hz = hz;
     if (fake_calls.fail_tune) return ESPIQ_ERR_HW;

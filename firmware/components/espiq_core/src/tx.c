@@ -5,7 +5,8 @@
  *
  * Two contexts share espiq_tx_run_t: the control task appends blocks of samples; the engine's interrupt reads them in
  * tx_pull() and advances `play`. The interrupt never waits: what has not arrived is played as zero, and the task then
- * finds `play` ahead of `contig` and moves on.
+ * finds `play` ahead of `contig` and moves on. An engine with its own filter takes the samples with tx_span() instead,
+ * from the control task.
  */
 #include <string.h>
 
@@ -147,11 +148,10 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
     }
 }
 
-/* A frame that came through the ordinary receiver, for example right after a disturbed one. */
-void espiq_tx_data(espiq_core_t *c, const espiq_frame_t *f)
+espiq_block_t *espiq_core_to_blocks(const espiq_core_t *c, const espiq_frame_t *f)
 {
     const uint32_t bytes = espiq_core_tx_bytes(c, f->sid);
-    if (!bytes) return;
+    if (!bytes) return NULL;
     espiq_block_t *list = NULL, *last = NULL;
     for (uint32_t at = 0; at < f->len;) {
         uint32_t cap;
@@ -168,7 +168,13 @@ void espiq_tx_data(espiq_core_t *c, const espiq_frame_t *f)
         last = b;
         at += n;
     }
-    espiq_core_on_blocks(c, f, list);
+    return list;
+}
+
+/* A frame that came through the ordinary receiver, for example right after a disturbed one. */
+void espiq_tx_data(espiq_core_t *c, const espiq_frame_t *f)
+{
+    espiq_core_on_blocks(c, f, espiq_core_to_blocks(c, f));
 }
 
 /* ---------- samples out, in the engine's interrupt ---------- */
@@ -224,6 +230,41 @@ static void ESPIQ_HOT tx_pull(void *ctx, uint32_t n, int32_t *out)
     t->current = b;
 }
 
+/* ---------- samples out, for an engine that filters by itself ---------- */
+
+/* The same rules as in tx_pull(), without its copy: the samples stay in their block. */
+static const void *tx_span(void *ctx, uint32_t most, uint32_t *n)
+{
+    espiq_tx_run_t *t = &((espiq_core_t *)ctx)->tx;
+    espiq_block_t *b = t->current;
+    const uint64_t play = t->play;
+    const void *p = NULL;
+    uint32_t k = most;
+    if (t->count && play >= t->count) {
+        t->tail += k;
+        *n = k;
+        return NULL;
+    }
+    if (t->count && k > t->count - play) k = (uint32_t)(t->count - play);
+    int32_t at = (int32_t)((uint32_t)play - b->index);
+    while (at >= b->n && b->next) {
+        b = b->next;
+        at = (int32_t)((uint32_t)play - b->index);
+    }
+    if (at < 0) {                                          /* a gap, already counted as lost */
+        if (k > (uint32_t)-at) k = (uint32_t)-at;
+    } else if (at >= b->n) {
+        t->underrun += k;
+    } else {
+        if (k > b->n - (uint32_t)at) k = b->n - (uint32_t)at;
+        p = (const uint8_t *)(b + 1) + t->bytes * (b->first + (uint32_t)at);
+    }
+    t->play = play + k;
+    t->current = b;
+    *n = k;
+    return p;
+}
+
 /* ---------- start, stop, supervision ---------- */
 
 static int32_t gain_of(const espiq_core_t *c, uint8_t sid)
@@ -260,7 +301,10 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t p
     espiq_stream_settings_t *st = &c->set[sid];
     const espiq_profile_t *p = espiq_find_profile(s, st->profile);
     espiq_tx_run_t *t = &c->tx;
-    release_all(c);                   /* a restart: the engine is off */
+    t->bytes = 0;                     /* a restart: the transport's interrupt must not take samples meanwhile */
+    __asm__ volatile("" ::: "memory");
+    release_all(c);                   /* the engine is off */
+    if (c->hooks.tx_prepare) c->hooks.tx_prepare();
     espiq_err_t e = tx->on(p, st->freq_hz, c->freq_corr_ppb, &st->freq_hz);
     if (e != ESPIQ_OK) {
         espiq_tx_stop(c);
@@ -268,12 +312,11 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t p
     }
     memset(t, 0, sizeof *t);
     c->tx_sid = sid;
-    t->bytes = espiq_format_bytes(st->format);
     t->count = count;
     t->repeat = repeat;
     t->loop = p->flags & ESPIQ_PF_LOOP;
     const uint32_t most = s->tx_ring - s->tx_reserve;
-    t->prebuf = !prebuf || prebuf > most ? most : prebuf;
+    t->prebuf = !prebuf || prebuf > most ? most : prebuf < tx->prebuf_min ? tx->prebuf_min : prebuf;
     if (count && t->prebuf > count) t->prebuf = (uint32_t)count;
     t->crc_before = c->hooks.data_crc_errors ? *c->hooks.data_crc_errors : 0u;
     /* 10.2: an eighth of the play time of the credit window */
@@ -281,6 +324,8 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t p
     t->period_ms = t->loop ? LOOP_STAT_MS : period < 2 ? 2 : period > LOOP_STAT_MS ? LOOP_STAT_MS : (uint32_t)period;
     t->heard = true;                  /* the dead-man time begins with the first poll after this command */
     espiq_tx_interp_init(&t->interp, gain_of(c, sid), tx->raw_limit);
+    __asm__ volatile("" ::: "memory");     /* from here on the transport's interrupt accepts samples; same core */
+    t->bytes = espiq_format_bytes(st->format);
     c->state[sid] = ESPIQ_STATE_PREBUF;
     return ESPIQ_ST_OK;
 }
@@ -324,7 +369,8 @@ static void supervise(espiq_core_t *c, uint8_t sid)
     if (c->state[sid] == ESPIQ_STATE_PREBUF) {
         if (t->contig >= (t->loop ? t->count : t->prebuf)) {
             const espiq_profile_t *p = espiq_find_profile(caps_of(c, sid), c->set[sid].profile);
-            const espiq_tx_source_t source = {c, tx_pull, c->hooks.tx_relay};
+            const espiq_tx_source_t source = {.ctx = c, .pull = tx_pull, .relay = c->hooks.tx_relay, .span = tx_span,
+                                              .gain = &t->interp.gain, .format = c->set[sid].format};
             c->state[sid] = ESPIQ_STATE_RUNNING;
             e = t->loop ? play_loop(c, sid) : tx->stream_start(p, &source, &t->latency);
             t->stat_due = true;
@@ -353,6 +399,7 @@ void espiq_tx_run(espiq_core_t *c, uint8_t sid)
     c->run.in_loop = false;
     if (c->reboot_due && espiq_stream_active(c, sid)) finish(c, sid, ESPIQ_STATE_IDLE, 0);
     c->hooks.tx_leave();
+    c->ran = ESPIQ_RAN_TX;
     if (c->reboot_due) {
         c->reboot_due = false;
         c->hooks.reboot(0);

@@ -6,7 +6,7 @@
  * pace of the transport.
  * PF_CONTINUOUS: espiq_core_poll() hands the CPU to the chip's engine, which calls the sink functions below with
  * interrupts masked. They run once per block of the chip (C5: 1536 raw words, 18 432 cycles at 20 MSa/s, filter
- * included).
+ * included). A chip that filters on another core has its own loop in rx_frames.c.
  */
 #include <string.h>
 
@@ -22,7 +22,7 @@
 #define OFTEN_BYTES   700000u
 #define RETRY_WAIT_MS 1u      /* the transport was full */
 
-static void send_sinfo(espiq_core_t *c, uint8_t sid)
+void espiq_send_sinfo(espiq_core_t *c, uint8_t sid)
 {
     size_t cap;
     uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_SINFO, &cap);
@@ -56,7 +56,7 @@ static void send_sinfo(espiq_core_t *c, uint8_t sid)
 void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason)
 {
     if (c->caps->streams[sid].dir == 1) espiq_tx_report(c, sid);
-    else send_sinfo(c, sid);
+    else espiq_send_sinfo(c, sid);
     size_t cap;
     uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_EVT, &cap);
     if (!p || cap < 6) { c->dropped_out++; return; }
@@ -98,7 +98,8 @@ uint16_t espiq_cmd_stream_start(espiq_core_t *c, const uint8_t *a, size_t n, esp
     /* both take a whole buffer, so they need its length */
     const bool snapshot = p->flags & (ESPIQ_PF_SNAPSHOT | ESPIQ_PF_LOOP);
     if (s->dir == 1 ? !c->chip->tx || !c->hooks.tx_enter
-                    : !rx || (snapshot ? !rx->snapshot : !rx->stream_run || !c->hooks.stream_enter))
+                    : !rx || (snapshot ? !rx->snapshot : !c->hooks.stream_enter ||
+                                                         (rx->frames ? !c->hooks.block_send : !rx->stream_run)))
         return ESPIQ_ST_NOT_SUPPORTED;
     if (snapshot && (count < 1 || count > p->max_samples))
         return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, ESPIQ_KEY_START_COUNT, sid,
@@ -178,7 +179,10 @@ static bool send_data(espiq_core_t *c, uint8_t sid)
 void espiq_stream_changed(espiq_core_t *c, uint8_t sid, bool retuned)
 {
     if (!c->run.continuous) return;       /* the samples of a snapshot are already taken */
-    c->run.freq_hz = c->set[sid].freq_hz;
+    /* Another core filters: older samples are still on their way. The first block with new ones changes the report. */
+    const bool frames = c->run.in_loop && c->chip->rx->frames;
+    if (frames && retuned) return;
+    if (!frames) c->run.freq_hz = c->set[sid].freq_hz;
     c->run.gain_cdb = c->set[sid].gain_cdb;
     c->run.report = true;
     c->run.retuned |= retuned;
@@ -299,7 +303,7 @@ static espiq_ctl_t sink_control(void *ctx)
         r->retuned = false;
         return ESPIQ_CTL_DISCARD;         /* the SINFO follows in the next call and counts the gap */
     }
-    if (r->report || r->next >= r->sinfo_next) send_sinfo(c, s->sid);
+    if (r->report || r->next >= r->sinfo_next) espiq_send_sinfo(c, s->sid);
     return ESPIQ_CTL_CONTINUE;
 }
 
@@ -346,12 +350,13 @@ static void run_continuous(espiq_core_t *c, uint8_t sid)
         c->run.restart = false;
         c->hooks.receive();               /* bytes that came in before the switch */
         if (e == ESPIQ_OK && c->state[sid] == ESPIQ_STATE_RUNNING && !c->run.restart && !c->reboot_due)
-            e = run_engine(c, sid);
+            e = rx->frames ? espiq_rx_frames_run(c, sid) : run_engine(c, sid);
         again = e == ESPIQ_OK && c->state[sid] == ESPIQ_STATE_RUNNING && c->run.restart && !c->reboot_due;
         if (!again) report_end(c, sid, e);
         c->run.in_loop = false;
         c->hooks.stream_leave();
     } while (again);
+    c->ran = ESPIQ_RAN_RX;
     if (c->reboot_due) {
         c->reboot_due = false;
         c->hooks.reboot(0);
@@ -372,7 +377,7 @@ uint32_t espiq_core_poll(espiq_core_t *c, uint32_t now_ms)
             run_continuous(c, sid);
             return 0;
         }
-        if (now_ms - c->run.sinfo_ms >= c->set[sid].sinfo_period_ms) send_sinfo(c, sid);
+        if (now_ms - c->run.sinfo_ms >= c->set[sid].sinfo_period_ms) espiq_send_sinfo(c, sid);
         if (!send_data(c, sid)) return RETRY_WAIT_MS;
         if (c->run.next < c->run.count) return 0;
         c->state[sid] = ESPIQ_STATE_ENDED;     /* reported once, then idle (9.2) */

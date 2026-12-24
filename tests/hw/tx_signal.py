@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
 """T8: what the transmitter really sends, received by a HackRF at close range.
 
-    python3 tests/hw/tx_signal.py [--espiq PATH] [--freq MHZ] [--level DB] [PROFILE ...]
+    python3 tests/hw/tx_signal.py [-p PORT] [--espiq PATH] [--freq MHZ] [--level DB] [PROFILE ...]
 
-THIS TRANSMITS, at a low level (default 14 dB below the linear limit), for a few seconds per profile. Use a short
-distance or a load, and only 5180, 5200 or 5240 MHz at 5 GHz.
+THIS TRANSMITS, at a low level (default 14 dB below the linear limit; ESP32: at the limit, because its output stage
+always stays low), for a few seconds per profile. Use a short distance or a load, and only 5180, 5200 or 5240 MHz at
+5 GHz.
 
 A tone above the carrier, at a seventh of the sample rate (loops: a 28th). Checked: its frequency and side, the leftover
 carrier, the mirror image, the images of the interpolation, an unbroken phase, the level control, and that nothing is
@@ -16,21 +17,25 @@ from hwlib import check, finish, fft, window
 
 RATE = 2000000           # of the HackRF
 N = 65536
-# profile: rate, format, loop
-PROFILES = {0: (78125, "ci16", False), 1: (156250, "ci8", False), 4: (156250, "ci16", False),
-            5: (312500, "ci8", False), 6: (1250000 / 3, "ci8", False), 2: (20e6, "ci16", True), 3: (80e6, "ci16", True)}
+PROFILES = {}            # profile: rate, format, loop; from the capabilities, streams first
 
 
 def receive(hz, n, rate=RATE):
     lna, vga = (24, 30) if hz > 4e9 else (8, 14)          # the HackRF hears 5 GHz about 32 dB weaker
     path = os.path.join(hwlib.TMP, "h.iq")
-    for attempt in range(3):
-        r = subprocess.run(["hackrf_transfer", "-r", path, "-f", str(round(hz)), "-s", str(rate), "-n",
-                            str(n + rate // 10), "-l", str(lna), "-g", str(vga), "-a", "0"],
-                           capture_output=True, timeout=20)
-        if r.returncode == 0 and os.path.getsize(path) >= 2 * (n + rate // 10) - 65536:
+    for attempt in range(6):
+        ok = False
+        try:
+            r = subprocess.run(["hackrf_transfer", "-r", path, "-f", str(round(hz)), "-s", str(rate), "-n",
+                                str(n + rate // 10), "-l", str(lna), "-g", str(vga), "-a", "0"],
+                               capture_output=True, timeout=5 + n / rate)
+            ok = r.returncode == 0 and os.path.getsize(path) >= 2 * (n + rate // 10) - 65536
+        except subprocess.TimeoutExpired:
+            pass
+        if ok:
             break
         hwlib.hackrf_reset()
+        time.sleep(0.3 * attempt)
     else:
         sys.exit("the HackRF delivers nothing")
     b = array.array("b")
@@ -88,9 +93,8 @@ def stop(p):
 
 def sender(args, profile, path, level, extra=()):
     fmt = PROFILES[profile][1]
-    p = subprocess.Popen([args.espiq, "tx", "-P", str(profile), "-f", str(round(args.freq * 1e6)), "-l", str(level),
-                             "-F", fmt, "-i", path, *extra], stdout=subprocess.PIPE,
-                         stderr=subprocess.STDOUT, text=True)
+    p = subprocess.Popen(hwlib.cli("tx", "-P", profile, "-f", round(args.freq * 1e6), "-l", level, "-F", fmt,
+                                   "-i", path, *extra), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     atexit.register(stop, p)                 # whatever happens here, nothing goes on transmitting
     return p
 
@@ -119,10 +123,14 @@ def one(args, profile):
     hw_rate = 8000000 if loop else RATE
     lo_rx = lo + (600e3 if loop else -300e3)
     want = lo - lo_rx + offset
-    path = tone_file(rate, fmt, loop, 7)
-    p = sender(args, profile, path, args.level, ("-r", "0") if loop else ())
-    time.sleep(1.5)
-    x, peak = receive(lo_rx, 8 * N, hw_rate)
+    path = tone_file(rate, fmt, loop, 7 if not hwlib.caps().uart else 10)
+    for _ in range(3):
+        p = sender(args, profile, path, args.level, ("-r", "0") if loop else ())
+        time.sleep(1.5 if not hwlib.caps().uart else 3)   # a full buffer of the slowest profile lasts 0.8 s
+        x, peak = receive(lo_rx, 8 * N, hw_rate)
+        if p.poll() is None:
+            break                                         # else the HackRF took so long that the stream was over
+        print("      the stream had ended before the HackRF delivered: " + p.communicate()[0].strip(), flush=True)
     name = "profile %d (%.6g kSa/s %s) at %g MHz" % (profile, rate / 1e3, fmt, args.freq)
     check(peak < 127, "%s: receiver not overloaded (peak %d)" % (name, peak))
     s = spectrum(x)
@@ -167,10 +175,11 @@ def one(args, profile):
 def level_and_death(args):
     line, f_top, lo_rx, rate = None, None, None, RATE
     levels = {}
-    path = tone_file(78125, "ci16", False, 6)
+    rate, fmt, _ = PROFILES[0]
+    path = tone_file(rate, fmt, False, 8)
     for level in (args.level, args.level - 6, args.level - 12):
         p = sender(args, 0, path, level)
-        time.sleep(1.2)
+        time.sleep(1.2 if not hwlib.caps().uart else 2.5)
         lo_rx = args.freq * 1e6 - 300e3
         s = spectrum(receive(lo_rx, 2 * N)[0])
         levels[level] = max(s[100:N - 100])
@@ -189,12 +198,21 @@ def level_and_death(args):
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--espiq", default=hwlib.ESPIQ)
+hwlib.options(ap)
 ap.add_argument("--freq", type=float, default=2440)
-ap.add_argument("--level", type=float, default=-14)
+ap.add_argument("--level", type=float)
+ap.add_argument("--format", help="default: ci16 if the profile has it")
 ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()
-if not (2402 <= a.freq <= 2480 or a.freq in (5180, 5200, 5240)) or a.level > -10:
+hwlib.use(a)
+limit = 0 if hwlib.caps().chip == "ESP32" else -10          # its output stage always stays at its low setting
+if a.level is None:
+    a.level = 0 if limit == 0 else -14
+TX = hwlib.caps().tx
+for i, q in sorted(TX.profiles.items(), key=lambda kv: (kv[1].kind == "loop", kv[0])):
+    if not a.format or a.format in q.formats:
+        PROFILES[i] = (q.rate, a.format or q.formats[0], q.kind == "loop")
+if not (2402 <= a.freq <= 2480 or a.freq in (5180, 5200, 5240)) or a.level > limit:
     ap.error("not allowed here: see the text at the top")
 for n in a.profiles or list(PROFILES):
     one(a, n)

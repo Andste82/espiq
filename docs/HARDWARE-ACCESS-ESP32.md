@@ -2,12 +2,12 @@
 
 How the radio of the classic ESP32 has to be used for IQ receive and transmit, and why. This file covers registers,
 bring-up, limits and measured performance. It does not cover the host protocol (`PROTOCOL.md`) or how the firmware is
-built (`PLAN.md`). Where a fact sets a device capability, it says so in one phrase (→ capability: …). ESPIQ has no
-firmware for this chip; the procedures here are those of the probe.
+built (`PLAN.md`). Where a fact sets a device capability, it says so in one phrase (→ capability: …). The code is in
+`firmware/chips/esp32/`.
 
 | Tag | Meaning |
 |---|---|
-| **[HW]** | Measured on the board described in section 0 with the probe firmware `tools/esp32-probe/`. |
+| **[HW]** | Measured on the board described in section 0, with the ESPIQ firmware or the probe firmware of section 0.3. |
 | **[RE]** | From our own disassembly of Espressif's binary libraries (ESP-IDF v6.1) and of the ROM. |
 | **[Ref]** | Read in a reference repository (section 0.3). Not verified on the board unless a [HW] line says so. |
 | **[Hyp]** | Hypothesis or inference that has not been tested. |
@@ -24,8 +24,8 @@ firmware for this chip; the procedures here are those of the probe.
 
 | Area | State |
 |---|---|
-| RX: snapshot, gap-free stream, retuning during a stream | verified [HW] |
-| TX: stream from the host, written by core 1 | verified on air [HW] |
+| RX: snapshot, gap-free stream, retuning during a stream | in the firmware, verified [HW] |
+| TX: stream from the host and loop, written by core 1 | in the firmware, verified on air [HW] |
 | TX: playback engine | runs, but nothing reaches the antenna (10.5) [HW] |
 | Transmitter off after a crash, a hang or a restart | verified with the reset of 10.6 [HW] |
 | Absolute power | unknown, no calibrated receiver [Open] |
@@ -61,7 +61,7 @@ scripts named here are not in a clone.
 | RX DSP | CIC2 and FIR on core 1; MAC16 gives one filter tap per cycle | [HW] |
 | TX | core 1 writes each sample into a register, ≤ 10 MSa/s | [HW] |
 | Host link | UART only. UART0 through the board's bridge is the default; a faster bridge on UART2 is an option (9) | [HW] |
-| Streams with the host, ci8, RX and TX | UART0: 41.7 kSa/s. FT232R on UART2: 142.9 kSa/s RX, 144.2 kSa/s TX. The bridge is the limit; the chip can compute 250 kSa/s for RX | [HW] |
+| Streams with the host | RX and TX at the same rates (8.2, 10.3). The bridge is the limit, not the chip | [HW] |
 
 ---
 
@@ -75,9 +75,12 @@ scripts named here are not in a clone.
 | `0x3fff0000`–`0x3fff7fff` | upper bank (8192 words) |
 | `0x400a0000`–`0x400bffff` | the same SRAM1 through the instruction bus, in reverse order: must stay free of code |
 
-- The linker has to keep code below `0x400a0000` and `.bss` below `0x3ffe0000`. The probe checks both with `ASSERT`
-  (`main/sram_guard.ld`), and keeps the banks out of the heap. [HW]
-- About 180 kB of internal heap are free in the probe without stream buffers. [HW]
+- The linker has to keep code below `0x400a0000` and static data below `0x3ffe0000` (`memory_guard.ld`), and the heap
+  has to stay out of the banks (`memory.c`). [HW]
+- Static data has 180 736 bytes. `librftest.a` takes 42 281 of them. [RE]
+- While the transmit chain is on, nothing writes to the banks: the TX ring and the loops can lie there. [HW]
+- **Two cores that fetch code from the same 32 KB block of SRAM0 stall each other:** 105 instead of 72 cycles per point
+  of the TX filter. The loops of core 1 get a block of their own (`core1.ld`). [HW]
 
 ### 2.2 Bring-up without the Wi-Fi stack
 
@@ -91,11 +94,17 @@ Order [HW]:
 
 Build: `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y`, `-O2`, 240 MHz, interrupt and task watchdog off.
 
+- Without a console the IDF switches off the clocks of all UARTs at boot, and its bootloader without log output leads
+  the input of UART0 to a constant. Set the clock bit before the first register access and clear `sig_in_sel` of the
+  input signal; otherwise sending works and nothing is received. [HW]
+- Allocate the UART interrupt before the PHY start; it keeps working afterwards. [HW]
 - After `esp_phy_rftest_init()` **`periph_module_enable()` does not return**, and with it `uart_param_config()` and
   `uart_driver_install()`. Set the clock and reset bits in DPORT directly and use the `uart_ll` functions. Cause
   [Open]. [HW]
 - `esp_phy_rftest_init()` switches off the RTC and the timer group 0 watchdog and turns all peripheral clocks on [RE].
   Start the RTC watchdog again afterwards.
+- The functions of the PHY library and the ROM wait for the radio's internal buses without a limit [RE]. Keep the RTC
+  watchdog running in every state, not only while transmitting.
 - **`esp_restart()` and the vendor's exception handler hang after the PHY test init**, with the transmitter still on.
   Every restart has to take the way of 10.6. [HW]
 
@@ -105,6 +114,9 @@ Core 1 runs capture and filters (RX) or the sample clock (TX) with interrupts ma
 for core 0: **do not poll the timer in a tight loop while waiting.** Doing so slows core 1 by 16 % and makes it miss
 deadlines; `esp_rom_delay_us(100)` between polls costs nothing. script: `tlog.py` [HW]
 
+When core 1 unmasks again, FreeRTOS makes up for every missed tick one by one in a single interrupt. Set `CCOMPARE0` to
+one tick ahead before unmasking. [RE]
+
 ### 2.4 Errata that matter here
 
 From Espressif's errata list, chip revision v1.0, not fixed in the chip [Ref]:
@@ -113,9 +125,10 @@ From Espressif's errata list, chip revision v1.0, not fixed in the chip [Ref]:
   interrupts around every FIFO read.
 - **CPU-3.10:** if one core reads DPORT (`0x3ff00000`–`0x3ff1efff`) while the other reads peripherals
   (`0x3ff40000`–`0x3ff7ffff`), the second can get a wrong value. So core 1 only writes the bank mode during a stream and
-  keeps its value in a variable.
+  keeps its value in a variable, and decisions on the ring index need two reads.
 - **CPU-3.16:** two FIFO reads in a row can return the same value; at 240 MHz seven `nop` belong in between.
-  `uart_ll_read_rxfifo()` of ESP-IDF has only one [RE]. It works for the streams of 10.3 [HW].
+  `uart_ll_read_rxfifo()` of ESP-IDF has only one and masks nothing [RE], and `uart_ll_rxfifo_rst()` empties the FIFO by
+  reading it [RE]: do the reads yourself and mask both.
 
 ---
 
@@ -154,10 +167,13 @@ In modes 1 and 2 indices from 8192 on are lost. A bank owned by the engine reads
 The ring is **8192 words** long, so it fits one bank, and the bank under it is exchanged once per turn. The index runs
 on without a jump. Turn length T = 8064 words, guard G = 32 words. Per turn [HW]:
 
-1. Wait until the index reaches the planned position, then switch the mode 2 ↔ 1.
+1. Wait until the cycle counter says that the planned position is near, then until the index reaches it, and switch the
+   mode 2 ↔ 1. The index alone is ambiguous when more than half a ring is left, as after a start or an overrun.
 2. The engine follows 2 to 4 words later. The first word that is no longer the marker `0xa5a0055a` shows the exact
    place. Words before it are taken from the old bank, words after it from the new one.
 3. Filter the released bank, write markers around the place of its next exchange, move the plan by T.
+
+The exchange comes at most 12 words late while core 0 serves the host; the markers cover 48. [HW]
 
 T has to be shorter than the ring, otherwise a bank would be overwritten where its last turn began.
 
@@ -176,7 +192,7 @@ A carrier keeps its phase across the exchange: no word lost or doubled at 389 ex
 |---|---|---|
 | 9:0 | Q, two's complement | [HW] |
 | 19:10 | I, two's complement | [HW] |
-| 26:20 | gain index at this sample | [HW] |
+| 26:20 | gain index that is set, not always the one in force (7.1) | [HW] |
 | 31:27 | status flags, change with packets on air | [HW] |
 
 With I and Q the other way round (as in `esp-sdr`) the spectrum is mirrored. A DC offset of a few percent of full scale
@@ -200,16 +216,24 @@ Noise density at gain 50: −113.2, −112.8 and −112.2 dBFS/Hz at 80, 40 and 
 
 - Wi-Fi channels: `set_chanfreq(mhz, 0)`.
 - Any other frequency or an offset: set a channel, clear bit 7 of analog register `0x62`:1:0 (releases the capacitor
-  search), then `rom_set_rf_freq_offset(0, mhz, off)`. `off` counts in 1/1024 MHz (≈ 977 Hz); −512…+512 works. [HW]
-- Afterwards `rom_pbus_workmode()`, `rom_pbus_xpd_tx_off()`, `rom_pbus_xpd_rx_on(1)`, `rom_set_rxclk_en(1)` and bits 9
-  and 8 of `0x3ff460a0`. [HW]
-- Range: RX from 2402 to 2480 MHz, TX on channels 1 to 13 with the same level within 1.5 dB. script: `tune.py` [HW]
+  search), then `rom_set_rf_freq_offset(0, mhz, off)`. `off` counts in 1/1024 MHz (≈ 977 Hz); −512…+512 works. The PLL
+  itself moves in steps of ≈ 458 Hz: the real frequency is −60 to +495 Hz beside the computed one. [HW]
+- **Only after the PHY start and after transmitting:** `rom_pbus_workmode()`, `rom_pbus_xpd_tx_off()`,
+  `rom_pbus_xpd_rx_on(1)`, `rom_set_rxclk_en(1)`, bits 9 and 8 of `0x3ff460a0`, then the gain as in 7.1. The receive
+  path stays on while tuning. [HW]
+- Range: RX from 2402 to 2484 MHz, TX on channels 1 to 13 with the same level within 1.5 dB. script: `tune.py` [HW]
 - **During a stream** core 0 can retune while core 1 captures. The call takes 0.25 ms for a Wi-Fi channel and 0.55 ms
-  for any other frequency; the signal is back after 1 to 3 ms. Use at most 125 kSa/s for it: at 142.9 kSa/s core 1 has
-  too little reserve and can lose a turn of 8064 words. script: `live2.py` [HW]
-- **Set the gain again after every tuning**, otherwise the level is off by up to 9 dB. The filter code stays. [HW]
-- The board is ≈ 49 kHz (20 ppm) away from the HackRF. The host needs a frequency correction. [HW]
-- Receiver spur at 2440 MHz (61 × 40 MHz), ≈ −46 dBFS. [HW]
+  for any other frequency; the receiver has settled within one turn (0.5 ms). With the turns dropped for that and the
+  memory of the filters the stream is silent for 3.0 ms, 3.5 ms at 62.5 and 71.4 kSa/s, at most 4.0 ms. No turn is
+  missed, also at 142.9 kSa/s. [HW]
+- **The gain stays while tuning**, as does the filter code, unless `rom_pbus_workmode()` is called: that clears FORCE
+  and leaves the gain to the AGC (7.1). [HW]
+- The board is ≈ 49 kHz (20 ppm) away from the HackRF. The host needs a frequency correction. It drifts
+  by about 5 kHz within minutes of transmitting. [HW]
+- **The LO has fractional spurs up to −45 dBc.** A strong signal beside the band can appear inside it: with the LO at
+  2480.9648 MHz one 1.000 MHz away. Where a spur lies depends on the fraction of the PLL; one step of 1/1024 MHz moves
+  what it lets in by 1.8 kHz, a fold only by 1 kHz. Tune a few kHz aside if such a line disturbs. [HW]
+- Receiver spurs at multiples of 40 MHz: 2440 MHz ≈ −46 dBFS, 2480 MHz −36.5 dBFS at gain 50. [HW]
 
 ---
 
@@ -217,8 +241,17 @@ Noise density at gain 50: −113.2, −112.8 and −112.2 dBFS/Hz at 80, 40 and 
 
 ### 7.1 Gain
 
-`0x3ff5c02c`: index in bits 31:24, bit 23 forces it, cleared = AGC. About 0.9 dB per step from index 28 to 72. 72 is the
-highest calibrated index; from 84 on the receiver saturates. [HW]
+`0x3ff5c02c`: index in bits 31:24, bit 23 (FORCE) forces it, cleared = AGC. About 0.9 dB per step from index 28 to 72.
+72 is the highest calibrated index; from 84 on the receiver saturates. [HW]
+
+- **The receiver takes a new index only while FORCE is on.** Writing the same index again does nothing. [HW]
+- **Setting FORCE is a race with the AGC:** in 0.1 to 0.5 % of the cases the AGC still puts its own gain in force
+  afterwards, −34 to +16 dB off, until the index changes. Neither the register nor the gain index in the sample word
+  shows it. Waiting before FORCE, clearing and setting it again, or `disable_wifi_agc()` around it do not help. [HW]
+- So: keep FORCE on. When it has to be set, wait 200 µs, write a neighbouring index, wait 20 µs, write the right one:
+  no wrong gain in 125 000 cases (1 in 117 000 without the 200 µs), and none in 160 000 tunings with FORCE on. [HW]
+- **The AGC is no use for IQ:** with a steady carrier its index jumps between 42 and 60, the level by 17 dB.
+  → capability: no AGC. [HW]
 
 ### 7.2 Analog filter
 
@@ -233,7 +266,8 @@ value is code 80. Level in dB against the offset from the centre [HW]:
 | 64 | | | | −7 | −27 | | |
 | 32 | | | | | −3 | −17 | −34 |
 
-Use code 127 for the 16 MSa/s stream. Code 0 is flat over this range.
+Use code 127 at 16 MSa/s, for streams and snapshots, 64 at 40 MSa/s and 32 at 80 MSa/s. Code 0 is flat over this range.
+→ capability: snapshots with 12, 20 and 32 MHz of usable bandwidth and 32, 27 and 34 dB of alias rejection.
 
 ---
 
@@ -244,68 +278,69 @@ Use code 127 for the 16 MSa/s stream. Code 0 is flat over this range.
 | Part | Cycles | Tag |
 |---|---|---|
 | Read a word from the bank | 1.25; through the instruction bus 8.25 | [HW] |
-| CIC2, R = 8 | 10.5 per word | [HW] |
-| CIC2, R = 16 | 9.0 per word | [HW] |
-| FIR, 256 taps | 1.05 per tap | [HW] |
+| Pairs added, then CIC2 with R = 8: 16 words to one sample | 7.5 per word | [HW] |
+| FIR | 1.02 per tap, 28 more per call; 62 with conversion and DC removal | [HW] |
 
-- **CIC2** computes I and Q together in unsigned arithmetic (sign bits flipped with one `xor`), unrolled in assembly.
+- **CIC2** computes I and Q together in unsigned arithmetic (sign bits flipped with one `xor`), unrolled in assembly. It
+  takes I from the word and gets Q as word − I × 2¹⁰: so the gain index and the status bits never reach a sample.
 - **FIR:** `mula.dd.*.ldinc` multiplies, adds and loads in one cycle. It only runs at that speed if every register is
   loaded three cycles before its use: the coefficient array is moved by one sample for that. Loading later costs a stall
   (1.5 or 2 cycles per tap). [HW]
-- MAC16 loads aligned pairs of samples. The decimation of the FIR therefore has to be **even**. An odd one gives wrong
-  output. [HW]
+- MAC16 loads aligned pairs of samples. For windows that begin at an odd sample, use a second coefficient set, moved by
+  one. [HW]
+- **Two FIRs instead of one:** the first is short and only suppresses what folds at its own output rate. The last one
+  decimates by 2, is steep and takes out the droop of everything before it. At 142.9 kSa/s (decimation 7, a prime) there
+  is only one.
 
-### 8.2 Load of core 1 at 16 MSa/s
+### 8.2 Filters and load of core 1
 
-One turn of 8064 words lasts 120 960 cycles. The rows for 250 and 500 kSa/s are runs without a UART (script: `dry.py`),
-the others also ran as streams. [HW]
+One turn of 8064 words lasts 120 960 cycles. Behind the CIC the rate is 1 MSa/s. Coefficients: `gen_filters.py`. [HW]
 
-| Output | CIC R | FIR D | Taps | Load |
-|---|---|---|---|---|
-| 62.5 kSa/s | 8 | 32 | 256 | 89 % |
-| 125 kSa/s | 8 | 16 | 128 | 90 % |
-| 142.9 kSa/s | 8 | 14 | 128 | 93 % |
-| **250 kSa/s** | 8 | 8 | 64 | **94 %** |
-| 500 kSa/s | 8 | 4 | 32 | 103 %, misses turns |
-| 62.5 kSa/s | 16 | 16 | 256 | 78 % |
-| 71.4 kSa/s | 16 | 14 | 256 | 80 % |
-| 35.7 kSa/s | 16 | 28 | 384 | 75 % |
+| Output | First FIR: taps, D | Last FIR: taps, D | Usable band | Alias rejection | Load |
+|---|---|---|---|---|---|
+| 20.833 kSa/s | 160, 24 | 56, 2 | 18.1 kHz | ≥ 50 dB | 60.2 % |
+| 35.714 kSa/s | 96, 14 | 64, 2 | 31.7 kHz | ≥ 50 dB | 62.5 % |
+| 41.667 kSa/s | 80, 12 | 76, 2 | 37.9 kHz | ≥ 50 dB | 63.7 % |
+| 62.5 kSa/s | 56, 8 | 116, 2 | 58.7 kHz | ≥ 50 dB | 69.6 % |
+| 71.429 kSa/s | 48, 7 | 136, 2 | 67.8 kHz | ≥ 50 dB | 72.5 % |
+| 83.333 kSa/s | 40, 6 | 116, 2 | 77.5 kHz | ≥ 50 dB | 73.0 % |
+| 125 kSa/s | 28, 4 | 116, 2 | 116.2 kHz | 47 dB | 81.2 % |
+| 142.857 kSa/s | | 208, 7 | 127.1 kHz | 45 dB | 83.0 % |
 
-→ capability: the chip can compute 250 kSa/s; more needs core 0 in the filter chain.
+- The usable band is flat within 0.04 dB. The longest turn takes 85.5 % of its time, at 142.857 kSa/s.
+- At 125 and 142.857 kSa/s the weakest spot is a signal at 1 MHz ± the edge of the usable band, beside the double zero
+  of the CIC; "≥ 50" is the limit of the measurement.
+- **Around 8 MHz only the pairs suppress**, by 40 dB at the band edge of 125 kSa/s. The analog filter at code 127 has to
+  add the rest; both together give at least 53 dB.
+- More than that: 250 kSa/s was computed gap-free without a UART (CIC2 with R = 8, one FIR of 64 taps, load 94 %), 500
+  kSa/s missed turns (103 %). script: `dry.py`. Alias rejection and transport at 250 kSa/s are [Open].
 
-Alias rejection and transport at 250 kSa/s are [Open].
+→ capability: usable bandwidth, alias rejection and load of every RX profile.
 
 ### 8.3 Streams to the host
 
-All without gaps in the chip [HW]:
+The fastest rates that a line carries, without a gap in the chip [HW]:
 
-| Link | ci8 | ci16 |
+| Line | ci8 | ci16 |
 |---|---|---|
-| **UART0, 921 600 baud** | **41.7 kSa/s**, 35.7 kSa/s | 20.8 kSa/s |
-| UART0, CP2102 at 1.5 Mbaud (9) | 71.4 kSa/s, 62.5 kSa/s | 35.7 kSa/s, 31.25 kSa/s |
-| **UART2, FT232R at 3 Mbaud** | **142.9 kSa/s**, 125 kSa/s | 71.4 kSa/s, 62.5 kSa/s |
+| **921 600 baud** | 41.667 kSa/s | 20.833 kSa/s |
+| 2 Mbaud | 83.333 kSa/s | 41.667 kSa/s |
+| 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
+
+142.857 and 71.429 kSa/s use 97 % of the line, so a clock difference of 2 % between bridge and chip is not covered.
+→ capability: experimental.
 
 **Every frame needs a sequence number and a CRC-32.** The line to the host has no flow control for received streams and
-damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW]
+damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW] The bytes are lost in
+the bridge when the PC fetches them too late [Hyp].
 
-### 8.4 Alias rejection (filter code 127)
+The host program may pause for 40 ms on UART0 at 921 600 baud and for less than 20 ms on UART2 at 3 Mbaud. More buffers
+on the chip do not help; that needs flow control (RTS/CTS). [HW]
 
-Level against a carrier in the pass band. From −31 dB down the values are limited by the noise of the measurement: the
-rejection is at least that good. script: `ftdi2.py alias` [HW]
+### 8.4 Formats
 
-**71.4 kSa/s** (R = 16, D = 14, 256 taps):
-
-| Offset | 28 kHz | 33 kHz | 40 kHz | 45 kHz | 80 kHz | 150 kHz | 1 MHz | 2 MHz | 4…32 MHz |
-|---|---|---|---|---|---|---|---|---|---|
-| Level | 0 dB | −4 | −23 | −31 | −34 | −39 | −31 | −38 | ≤ −38 |
-
-**142.9 kSa/s** (R = 8, D = 14, 128 taps):
-
-| Offset | 50 kHz | 56 kHz | 64 kHz | 75 kHz | 90 kHz | 150 kHz | 1 MHz | 2 MHz | ±16 MHz |
-|---|---|---|---|---|---|---|---|---|---|
-| Level | 0 dB | −1 | −3 | −8 | −23 | −36 | −35 | −34 | ≤ −39 |
-
-→ capability: usable bandwidth 56 kHz at 71.4 kSa/s and ≈ 105 kHz at 142.9 kSa/s (fold ≤ −23 dB at the edge).
+ci16 is raw × 32. ci8 is raw × 2 (full scale 1024, 18 dB of digital gain): with 128 the receiver's noise would vanish
+below one step. ci8 costs 0.4 dB of noise against ci16 at gain 54 and 2.4 dB at gain 40. [HW]
 
 ### 8.5 Signal quality at 142.9 kSa/s
 
@@ -320,9 +355,9 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 - **Keep a narrow signal beside the centre.** The noise rises towards it: against 1–2 MHz offset it is 2 dB higher at
   30–60 kHz and 4 dB at 15–30 kHz, and between 30 kHz and 200 Hz it rises by another 20 dB. [HW]
 - **Use gain 50 to 60.** The image of a tone is at −33…−35 dBc there, at gain 40 only at −24…−26 dBc. [HW]
-- Set the digital gain for −11 dBFS rms: QPSK then peaks at 0.7 of full scale. At −5 dBFS it clips. [HW]
-- The DC offset depends on frequency and gain and reaches 0.6 of the output range at gain 60 with 18 dB of digital gain.
-  It has to be removed before the digital gain. [HW]
+- Choose the gain for −11 dBFS rms at the output: QPSK then peaks at 0.7 of full scale. At −5 dBFS it clips. [HW]
+- The DC offset depends on frequency and gain and reaches 0.6 of the output range of ci8 at gain 60. It has to be
+  removed before the digital gain. Behind the removal it is below −88 dBFS. [HW]
 
 ---
 
@@ -336,16 +371,23 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 | UART of the ESP32, internal loopback, polled | 10 Mbaud, 1000 kB/s. probe: `ULOOP` | [HW] |
 
 - **UART0 at 921 600 baud is the default link.** It needs nothing but the USB cable. A second bridge on UART2 is an
-  option for more bandwidth; most boards need wiring for it.
+  option for more bandwidth; most boards need wiring for it. The rate is agreed with the host, and the port is the one
+  where the host speaks (`PROTOCOL.md` 2.4).
 - A stream and its commands share one UART: the line has one wire for each direction.
 - 1.5 Mbaud on the CP2102 needs the vendor request `SET_BAUDRATE` (`0x1E`), sent to the bridge directly after every baud
   rate change through the driver. script: `cprate.py` [HW]
+- **One interrupt of level 3 on core 0 moves all bytes**, without DMA. It takes 0.5 to 0.6 % of the core at 921 600 baud
+  and 0.7 to 2.4 % at 3 Mbaud, and the FIFO never overflows, also with a full line and a tune every 15 ms. [HW]
+- Take the fill level from `uart_ll_get_rxfifo_len()`: the count register is not reliable [RE]. Never use
+  `uart_ll_txfifo_rst()`: UART1 and UART2 share it.
 - Keep 8 bytes of the 128-byte transmit FIFO free. Filling it completely loses two bytes. [HW]
 - The receive FIFO overflows after 1.4 ms at 921 600 baud and after 0.4 ms at 3 Mbaud. Core 0 has to empty it more often
-  than that, also during a tuning call. [HW-derived]
+  than that, also during a tuning call: nothing may mask its interrupts for longer. [HW-derived]
 - Flash at 460 800 baud; 921 600 is not reliable. [HW]
 - **Pins for a second bridge:** UART2 with GPIO17 = TX and GPIO16 = RX, directly on the UART (IO_MUX), 3.3 V. On modules
-  with PSRAM (WROVER) these pins are taken. [HW]
+  with PSRAM (WROVER) these pins are taken. [HW] **In packages with flash or PSRAM inside** (D2WD, U4WDH, PICO, D0WDR2)
+  they belong to that memory: leave them alone unless the package code in eFuse is 0 or 1. [Ref] GPIO17 becomes an
+  output only after a valid command at GPIO16, so nothing is driven against another circuit on these pins.
 - 250 kSa/s in ci8 are 500 kB/s and need 5 Mbaud or more, so a high-speed bridge such as the FT232H. [Open]
 
 ---
@@ -365,8 +407,11 @@ esp_phy_wifi_tx_tone(0, channel, 80); esp_phy_tx_contin_en(false); esp_phy_test_
 rom_stop_tx_tone(0); rom_pbus_xpd_tx_off(); rom_pbus_workmode();
 ```
 
-Switching on takes 0.4 ms, off 0.1 ms, and tuning back to receive 0.26 ms. The receive level is the same after each
-change. After switching off no carrier is left. script: `start.py switch` [HW]
+Switching on takes 0.27 to 0.36 ms, off 0.04 ms. The receive level is the same after each change. After switching off
+no carrier is left. [HW]
+
+**Frequencies between the channels:** switch on at the nearest channel, then set the frequency as in section 6. It works
+from 2412 to 2472 MHz. [HW]
 
 **Backoff:** ≈ 0.24 dB per step, 0 is the loudest. **Limit it to 84.** The vendor function computes backoff + 43 − (low
 byte of `0x3ff46004`) in 8 bits with sign, and a negative result means full power [RE]. That register reads 22 on this
@@ -394,53 +439,69 @@ The value goes to the DAC and stays until the next write. At the address `0x3ff4
 
 A 50 kHz tone at 1 MSa/s: image −44 dBc, repetition at −950 kHz −26 dBc. [HW]
 
+The bus is busy for 12 cycles after a write, and a barrier (`memw`, which the compiler puts before every volatile and
+every atomic access) waits for the end. So at most one barrier per point, one step after a write.
+
 ### 10.3 Stream from the host
 
-Core 0 receives ci8, interpolates by L with a FIR of 16 taps per phase and fills a ring. Core 1 interpolates linearly
-by 4 and writes the register. The input rate is 240 MHz / (4 × L × cycles). script: `txs.py`, `gap.py`, `long.py`,
-`ftdi.py` [HW]
+Core 0 filters in two steps: a FIR of 64 taps to twice the rate, which takes out the droop, and a short one (8 taps) to
+8 or 16 points per sample. They go into a ring of 4096 points in the lower bank. Core 1 draws straight lines between the
+points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW]
 
-No byte lost and no underrun at any of these rates:
-
-| Input, ci8 | L | Cycles | Output | Link |
+| Input | Points per sample | Steps per point | Strongest image | Load of core 0 |
 |---|---|---|---|---|
-| 36.1 kSa/s | 16 | 104 | 2.3 MSa/s | UART0, 921 600 baud |
-| **41.7 kSa/s** | 16 | 90 | 2.7 MSa/s | UART0, 921 600 baud |
-| 62.5 kSa/s | 16 | 60 | 4.0 MSa/s | UART0, 1.5 Mbaud |
-| 72.1 kSa/s | 16 | 52 | 4.6 MSa/s | UART0, 1.5 Mbaud |
-| 125 kSa/s | 8 | 60 | 4.0 MSa/s | UART2, FT232R |
-| **144.2 kSa/s** | 8 | 52 | 4.6 MSa/s | UART2, FT232R |
+| 20.833 kSa/s | 16 | 24 | ≤ −50 dB | 10 % |
+| 35.714 kSa/s | 16 | 14 | ≤ −50 dB | 17 % |
+| 41.667 kSa/s | 16 | 12 | ≤ −50 dB | 19 % |
+| 62.5 kSa/s | 16 | 8 | ≤ −50 dB | 31 % |
+| 71.429 kSa/s | 16 | 7 | ≤ −50 dB | 36 % |
+| 83.333 kSa/s | 8 | 12 | ≤ −50 dB | 29 % |
+| 125 kSa/s | 8 | 8 | −45 dB, at 8 MHz | 45 % |
+| 142.857 kSa/s | 8 | 7 | −44 dB, at 8 MHz | 53 % |
 
-- **Flow control:** the ESP32 sets the clock. It answers one byte for every 512 bytes taken; the host starts with 8
-  blocks of credit (14 at 3 Mbaud). The input buffer has to hold all of the credit, and core 0 has to empty the FIFO
-  even while it waits for the ring. Otherwise about 1 % of the data is lost.
-- Core 0 is busy for ≈ 45 % of the time, at 72.1 kSa/s with L = 16 as well as at 144.2 kSa/s with L = 8.
-- Check the timing once per group of four samples (11.2).
+- Images are those of a tone at 0.47 of the rate, the worst case; "≤ −50" is the limit of the measurement. The band is
+  flat within 0.12 dB over 0.95 of the rate.
+- The rates have to equal those of 8.2 as fractions: 16 MHz / (16 × D) = 8 MHz / (points × steps).
+- **Spread the work between two points over the steps.** Done in one step, its next write comes 16 cycles late at every
+  point, and images of −39 dB appear at the point rate. The loop has to be assembly: compiled C at 30 cycles is 10 to 16
+  cycles late in the first steps. [HW]
+- **Filter whole blocks of 64 samples.** With a few samples per call core 0 is busy for 70 % at 125 kSa/s, because every
+  call moves the histories. [HW]
+- **Feed the RTC watchdog only every 400 ms.** Its register is behind the slow clock's bus, and a write there holds up
+  those of core 1. Then 0.0015 % of the points come late, with a feed in every round 1.7 %. [HW]
+- The stream needs 1536 samples before it starts, to fill the ring; with fewer it runs dry at once. [HW]
+- The host may pause for 350 ms at 41.667 kSa/s, for 110 ms at 125 kSa/s and 90 ms at 142.857 kSa/s, with 15 360 samples
+  of credit. [HW]
+- At 142.857 kSa/s a stream can lose samples. Cause [Open]. → capability: experimental.
 
-→ capability: continuous TX from the host at 41.7 kSa/s ci8 (UART0) or 144.2 kSa/s (FT232R on UART2).
+→ capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band.
 
-### 10.4 Level and purity (144.2 kSa/s, L = 8, backoff 80, channel 13)
+**Loops** play raw words from a bank, up to 8192, at 1 or 4 MSa/s. Nothing filters the held samples: at the edge of ±0.1
+of the rate the image is only 19 dB below the signal. → capability: usable bandwidth 0.2 of the rate.
 
-Tone at 20 kHz; all values in dBc. script: `lo.py` [HW]
+### 10.4 Level and purity
 
-| Amplitude (of 511) | LO leakage | with offset (−1, +1) | Image | −3 and +5 × f | 2 × f |
-|---|---|---|---|---|---|
-| 100 | −37 | −44 | −48…−50 | −33…−34 | −51 |
-| **60** | −32 | **−37** | −46 | **−42** | −54 |
-| 30 | −24 | −28 | −44 | −50 | −52 |
+Backoff 80; all values in dBc. script: `lo.py` [HW]
 
-QPSK, roll-off 0.35. script: `qual.py tx` [HW]
+| Amplitude (of 511) | LO leakage | Image | −3 and +5 × f | 2 × f |
+|---|---|---|---|---|
+| **100** | −37 | −48…−50 | −33…−34 | −51 |
+| 60 | −32 | −46 | −42 | −54 |
+| 30 | −24 | −44 | −50 | −52 |
 
-| Symbol rate | Peak amplitude 60 | 100 | 120 |
-|---|---|---|---|
-| 24 kBd | 2.2 % EVM (33 dB MER) | 2.2 % (backoff 60) | 2.4 % |
-| 48 kBd | 5.3 % (26 dB) | 3.6 % (29 dB) | 3.7 % |
+QPSK, roll-off 0.35 [HW]:
 
-- **Amplitude 60 to 100** is the useful range: below, the LO leakage counts, above, the distortion.
-- **LO leakage** falls by 4 to 7 dB with a constant offset added to I and Q. The value belongs to this board and
-  channel.
-- At amplitude 400 the distortion reaches −21 dBc.
-- The image of the interpolation at −1.13 MHz lies at −45 dBc.
+| Signal | EVM |
+|---|---|
+| 23.8 kBd beside the centre | 2.6…2.7 % |
+| 47.6 kBd over the centre, peak amplitude 100 | 4.3 %, with the offset below 2.7 % |
+| 47.6 kBd over the centre, peak amplitude 60 | 6.5 %, with the offset below 3.0 % |
+
+- **Amplitude 60 to 100** is the useful range: below, the LO leakage counts, above, the distortion (−21 dBc at 400).
+  → capability: full scale is 100.
+- **The LO leakage is a constant offset at the converter**, on this board ≈ (+0.2, −1.8) steps, the same from 2417 to
+  2472 MHz and within ±0.3 from boot to boot. Adding the opposite to I and Q brings it from −33.5 to −44 dBc. Other
+  boards are not measured, so the firmware does not do it; the host can. [HW]
 
 ### 10.5 Playback engine `0x60033d98`
 
@@ -459,12 +520,14 @@ switch that connects it to the DAC is not found (11.2). [HW]
 ### 10.6 TX safety rules
 
 - **Reset only through the RTC watchdog with `WDT_STAGE_ACTION_RESET_RTC`.** The transmitter is then off, and the chip
-  is back after 0.4 s. After `WDT_STAGE_ACTION_RESET_SYSTEM` a carrier remains (23 dB weaker) and the chip does not
+  is back after 0.2 s. After `WDT_STAGE_ACTION_RESET_SYSTEM` a carrier remains (23 dB weaker) and the chip does not
   start. script: `hang.py`, `crash2.py` [HW]
 - **Send every restart to that reset:** wrap `esp_restart`, `panicHandler`, `xt_unhandled_exception` and
   `esp_system_abort` with the linker option `--wrap`; interrupts off, stage 0 to ≈ 10 ms, wait. The vendor's versions
   hang (2.2) and leave the carrier on at full level. [HW]
-- While transmitting, an RTC watchdog fed only by the running loop, and a timer that switches the chain off.
+- **While transmitting, a watchdog of 1 s, fed only as long as both cores run:** core 0 feeds it when a counter of core
+  1 has moved. A hang of either core then ends in the reset after at most 1.1 s. [HW]
+- The IDF's brownout handler also ends in the wrong reset. Its callback comes first: reset there. [RE]
 - Backoff never above 84 (10.1).
 
 ---
@@ -483,9 +546,19 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 | Ring of 16 384 words with a bank exchange | in modes 1 and 2 the engine reaches only index 0…8191, so half of the samples is lost | [HW] |
 | Source field, bits 27:20 of `0x60033d90` | all 256 values give the same I/Q | [HW] |
 | Other lanes | lane 4 holds the upper bits of I, 5…14 other signals, 15…63 zero: no filtered or decimated IQ | [HW] |
+| CIC2 with R = 16 instead of pairs and R = 8 | 9.0 instead of 7.5 cycles per word | [HW] |
+| One FIR instead of two | 84 to 87 % load of core 1 at every rate, with a narrower usable band | [HW] |
+| A third integrator in the CIC, for more alias rejection at 1 MHz | about 12 % more load, 93 % at 125 kSa/s | [HW-derived] |
+| CIC2 with boxes of 8 and 9 pairs instead of twice 8 | worse alias rejection | [HW-derived] |
+| 43.478 kSa/s for 921 600 baud | decimation 23 is a prime, so one long FIR; 95.5 % of the line for 4 % more rate | [HW-derived] |
+| UART with DMA (UHCI) | the interrupt takes at most 2.4 % of core 0 and loses nothing | [HW] |
+| Moving buffers to other SRAM banks for RX | no conflict between the cores can be measured | [HW] |
 | CP2102 at 1.6, 1.8432, 2 and 3 Mbaud | no usable data, also with the vendor request | [HW] |
 | TX with a timing check for every sample | too slow for core 1, and the receive FIFO overflows | [HW] |
 | ci16 as the normal format | halves the rate on the UART | [HW-derived] |
+| TX steps of 24 cycles (10 MSa/s) | core 1 falls behind for good | [HW] |
+| Unrolling the 64 taps of the TX filter | 9 of 335 cycles | [HW] |
+| 36 more blocks for TX credit | 30 % longer host pauses for 20 KB of RAM, and a longer start | [HW-derived] |
 | Core clock above 240 MHz | `DPORT_CPU_PERIOD_SEL` = 3 changes nothing. The rest would be a different PLL frequency, which also clocks ADC, DAC and UART | [HW]/[Hyp] |
 | Finding the DAC switch by flipping single bits during playback | nothing found in `0x60005000`–`0x6000511c`, `0x60006000`–`0x6000601c`, `0x60006030`–`0x60006090`, `0x600060ac`–`0x600060fc`, `0x60006100`–`0x60006190`, `0x60031200`–`0x600312fc`, `0x60033c00`–`0x60033dfc`, `0x6001c000`–`0x6001c13c`, `0x6001c400`–`0x6001c47c`, `0x6001c800`–`0x6001c89c`, `0x6001cc00`–`0x6001cd1c`, `0x6001d000`–`0x6001d07c`. Weak spots: from `0x6000507c` to `0x600050bc` a loud tone was on, and `0x60006094`–`0x600060a8` (PBUS) was left out | [HW] |
 | Forced TX bits: all 64 values of `0x600060a0`[13:8], all 16 of `0x600312e0`[18:15] | no effect on the playback | [HW] |
@@ -496,24 +569,25 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 
 | Capability | ESP32 value | Basis |
 |---|---|---|
-| Frequency range | 2.4 GHz, verified RX 2402–2480 MHz, TX channels 1–13; limits of the PLL [Open] | §6 [HW] |
+| Frequency range | 2.4 GHz, verified RX 2402–2484 MHz, TX 2412–2472 MHz; limits of the PLL [Open] | §6, §10.1 [HW] |
 | Tuning step | ≈ 977 Hz | §6 [HW] |
 | Frequency accuracy | ≈ 20 ppm against the HackRF: needs calibration | §6 [HW] |
-| RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3 [HW] |
-| RX continuous input | 16 MSa/s, gap-free | §3.4 [HW] |
-| Duplex | half duplex: core 1 serves either RX or TX | §2.3, §8.2, §10.3 |
-| RX ↔ TX | 0.4 ms to TX, 0.4 ms back | §10.1 [HW] |
-| RX output | UART0: 41.7 kSa/s ci8; FT232R: 142.9 kSa/s ci8 or 71.4 kSa/s ci16; computed by the chip: 250 kSa/s | §8 [HW] |
-| RX gain | ≈ 0.9 dB per step, manual or AGC | §7.1 [HW] |
-| Signal quality, QPSK at 25 kBd | RX 2.8 % EVM, TX 2.2 % EVM | §8.5, §10.4 [HW] |
-| TX continuous stream | UART0: 41.7 kSa/s ci8; FT232R: 144.2 kSa/s | §10.3 [HW] |
-| TX loop from memory | table of samples at ≤ 10 MSa/s by core 1 (on air verified to 4 MSa/s); no engine | §10.2 [HW] |
+| RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3, §7.2 [HW] |
+| RX and TX streams | 20.8 to 142.9 kSa/s; which of them fit depends on the line | §8.2, §8.3, §10.3 [HW] |
+| Duplex | half duplex: core 1 serves either RX or TX | §2.3 |
+| RX gain | ≈ 0.9 dB per step, manual only | §7.1 [HW] |
+| Signal quality, QPSK at ≈ 25 kBd | RX 2.8 % EVM, TX 2.7 % EVM | §8.5, §10.4 [HW] |
+| TX loop | ≤ 8192 samples at 1 or 4 MSa/s, written by core 1 | §10.3 [HW] |
 | Host link | 92 kB/s (UART0), 300 kB/s (FT232R on UART2) | §9 [HW] |
+
+---
 
 ## 13. Development setup and test method
 
 - `tools/esp32-probe/env.sh` adds the Xtensa compiler; `flash.sh` builds and flashes.
 - **HackRF as source:** CW, amplitude 20…60, TX VGA 0, amplifier off. **As receiver:** LNA 8, VGA 14.
+- Images at 4 MSa/s of the HackRF lie on top of the line, because its rate divides the converter's: use 5.2 MSa/s.
+- Compare levels by the power around the line, not by the peak: the board's clock drifts after transmitting.
 - **Frequencies without Wi-Fi:** 2482 MHz for RX, channel 13 for TX. Elsewhere packets disturb about every tenth of a
   second. Judge the EVM per block of 400 symbols.
 
@@ -523,9 +597,10 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 
 1. How the playback engine is connected to the DAC. (10.5)
 2. Why `periph_module_enable()`, `esp_restart()` and the exception handler hang after the PHY test init. (2.2)
-3. How the best LO offset changes with channel, level and temperature; an IQ correction for RX. (8.5, 10.4)
-4. RX with both cores in the filter chain, for more than 250 kSa/s. (8.2)
+3. The LO offset of other boards and at other temperatures; an IQ correction for RX. (8.5, 10.4)
+4. RX at 250 kSa/s with the filters of 8.2, and with both cores in the filter chain for more. (8.2)
 5. UART above 3 Mbaud on real pins, with a high-speed bridge. (9)
 6. Limits of the PLL. (6)
 7. The baseband diagnostic bus `BB_DIAG` through the GPIO matrix into I2S-DMA, a way around the banks.
 8. Ethernet (RMII) as host link on boards that have it.
+9. Why a TX stream at 142.857 kSa/s can lose samples. (10.3)

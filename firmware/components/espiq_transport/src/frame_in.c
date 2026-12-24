@@ -6,20 +6,18 @@
 #include "espiq/platform.h"
 #include "frame_out.h"
 
-_Static_assert(sizeof(void *) > 4 || sizeof(espiq_block_t) <= ESPIQ_FO_HEADROOM, "the head must fit into the headroom");
+_Static_assert(sizeof(espiq_block_t) <= ESPIQ_FO_HEADROOM, "the head must fit into the headroom");
 
 espiq_block_t *espiq_fi_alloc(uint32_t *cap)
 {
     size_t room;
     bloc_handle_t h = espiq_fo_alloc(ESPIQ_KIND_DATA, &room);
     if (!h) return NULL;
-    /* On a 64-bit host the head is longer than the headroom and takes a part of the payload. */
-    const size_t extra = sizeof(espiq_block_t) > ESPIQ_FO_HEADROOM ? sizeof(espiq_block_t) - ESPIQ_FO_HEADROOM : 0u;
-    espiq_block_t *b = (espiq_block_t *)(void *)((uint8_t *)bloc_data(h) + extra) - 1;
+    espiq_block_t *b = (espiq_block_t *)(void *)bloc_data(h) - 1;
     b->next = NULL;
     b->owner = h;
     b->first = b->n = 0;
-    *cap = (uint32_t)(room - extra) & ~7u;
+    *cap = (uint32_t)room & ~7u;
     return b;
 }
 
@@ -74,7 +72,7 @@ static void frame_end(espiq_fi_t *in)
     in->rx->frames++;
     espiq_block_t *list = in->list;
     in->list = in->last = NULL;
-    espiq_core_on_blocks(in->core, &in->f, list);
+    espiq_fi_deliver_blocks(in->core, &in->f, list);
 }
 
 static inline void next_block(espiq_fi_t *in, espiq_block_t *b, uint32_t cap)
@@ -123,7 +121,7 @@ size_t espiq_fi_room(espiq_fi_t *in, uint8_t **dst)
 void espiq_fi_got(espiq_fi_t *in, size_t n)
 {
     if (!in->active) {
-        espiq_rx_got(in->rx, n, espiq_core_on_frame, in->core);
+        espiq_rx_got(in->rx, n, espiq_fi_deliver_frame, in->core);
         return;
     }
     if (!in->left) {

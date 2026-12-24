@@ -57,7 +57,7 @@ Rules:
 |---|---|
 | USB CDC-ACM | the port's USB VID/PID belongs to a chip family that can run the firmware (e.g. Espressif's USB-Serial/JTAG IDs). The host sends `PING` (6.1); only a correct reply identifies an ESPIQ device. Hosts probe only ports the user allows or ports with known IDs |
 | USB vendor | interface class 0xFF, subclass 0x51 (`'Q'`), protocol 0x01, interface string `ESPIQ`. The VID/PID pair is allocated per product [Open] |
-| UART | the device starts at **2 000 000 baud**. A product may configure another fixed rate; `INFO_TRANSPORT` reports it |
+| UART | the device starts at **921 600 baud**, which every usual bridge can do. Both ends can then agree on another rate (2.4), so a host also looks for it at the rates it would choose itself; `INFO_TRANSPORT` reports the present one |
 | UDP | the device listens on port **5110**. A host may broadcast a `PING` to that port; every device answers from its own address. One host at a time owns a device (2.3) |
 
 ### 2.3 Sessions
@@ -69,6 +69,26 @@ Rules:
 - When a host connects, it does not know what a previous session left running. After discovery (6.1) it sends
   `STREAM_STOP` for every sid; `STATE` replies are expected and harmless.
 - `EVT BOOT` (8) means all state is lost: the host starts over with 6.1.
+
+### 2.4 The rate and the port of a UART
+
+The host knows which bridge it talks to, so it proposes the rate:
+
+1. The host makes sure that its own port can do the new rate. While no stream runs it sends `LINK_BAUD` (4.3).
+2. The device answers at the old rate: `OUT_OF_RANGE` if it cannot do the rate, `NOT_SUPPORTED` or `UNKNOWN_OPCODE` if
+   its rate is fixed, `STATE` while a stream runs. After `OK` it changes as soon as the response has left.
+3. The host changes its port, waits 30 ms and checks the line with several `PING`s of 64 bytes.
+4. **The device returns to 921 600 baud** if no valid frame arrives within 500 ms after the change. If the host finds
+   the line unreliable, it sends `LINK_BAUD` with the old rate, waits 700 ms and looks for the device again.
+
+The rate then stays until the next `LINK_BAUD` or reboot. **After a reboot the device is back at 921 600 baud and at its
+first UART**, so `EVT BOOT` may not reach the host: if a device falls silent, the host looks for it again (2.2). With every
+change **all settings return to their defaults** (5.5), and the host reads the capabilities again: they depend on the
+rate (6.3).
+
+A device may listen at more than one UART. One of them is the line, and everything is sent only there. While no stream
+runs, a valid `CMD` at another one makes that one the line, at 921 600 baud and with default settings. This first `CMD`
+gets no answer; the host repeats it (4.2). While a stream runs the other UARTs are ignored.
 
 ---
 
@@ -163,8 +183,8 @@ A wrong `pcrc` on a `CMD` is not answered (the host repeats, 4.2). `DATA` rules:
   after a timeout (recommended 500 ms; 3 s for `STREAM_START` and `CALIBRATE`) with the **same** `seq` and payload.
 - The device remembers `seq`, opcode and `pcrc` of the last executed command, and its response. A command is a
   **repeat** only if all three match. A repeated **non-idempotent** command (`SET`, `STREAM_START`, `STREAM_STOP`,
-  `CALIBRATE`, `REG_WRITE`) is answered with the stored response and not executed again. Idempotent commands
-  (`PING`, `GET_INFO`, `GET_CAPS`, `GET`, `REG_READ`) are simply executed again.
+  `CALIBRATE`, `LINK_BAUD`, `REG_WRITE`) is answered with the stored response and not executed again. Idempotent
+  commands (`PING`, `GET_INFO`, `GET_CAPS`, `GET`, `REG_READ`) are simply executed again.
 - The memory is cleared at boot and by every `GET_INFO`, which starts each host's discovery (6.1); a new host
   therefore never receives the stored response of an earlier host's command. A host never repeats `REBOOT`; it waits
   for `EVT BOOT` instead.
@@ -182,6 +202,7 @@ A wrong `pcrc` on a `CMD` is not answered (the host repeats, 4.2). `DATA` rules:
 | 0x0021 | `STREAM_STOP` | `u8 sid` | none |
 | 0x0030 | `CALIBRATE` | `u8 sid`, `u8 what` (bits as in `CAP_CORR.calibrate`, 6.3) | the setting items that changed |
 | 0x0040 | `REBOOT` | `u8 mode` (0 normal, 1 bootloader) | none; the device resets after the response |
+| 0x0041 | `LINK_BAUD` | `u32 baud` | `u32 baud`; the device changes its UART to this rate after the response (2.4) |
 | 0x00F0 | `REG_READ` | `u32 addr`, `u16 count` (1…64) | `count × u32` |
 | 0x00F1 | `REG_WRITE` | `u32 addr`, `u32 value`, `u32 mask` | `u32` read back after the write |
 
@@ -245,7 +266,8 @@ which a receiver ignores.
   - Restart, stream running: with `ALLOW_RESTART` the device stops the stream, applies, starts it again with a new
     epoch (index 0) and announces it (`EVT STREAM_STATE` reason 5, new `SINFO`/`TXSTAT`). Without the flag:
     `RESTART_NEEDED`.
-- Settings persist until changed or until reboot. Defaults after boot are listed in 5.5.
+- Settings persist until changed, until the rate or the port of a UART changes (2.4) or until reboot. Defaults
+  after boot are listed in 5.5.
 
 ### 5.3 `ERR_DETAIL`
 
@@ -265,7 +287,7 @@ Scope: S = stream, D = device.
 | Key | Name | Scope | Value | Default | Bounded by | Meaning |
 |---|---|---|---|---|---|---|
 | 0x0100 | `FREQ` | S | `u64` Hz | `default` of the first `CAP_FREQ_RANGE` item | `CAP_FREQ_RANGE` | centre frequency, applied to the nearest tunable value; the reply gives that value exactly. A value in another band than the current one is always a **restart** change (5.2), even if `FREQ` is a live key |
-| 0x0101 | `FREQ_CORR` | D | `i32` ppb | 0 | `DF_FREQ_CORR` | correction of the device's frequency reference, applied to all tuning and rates |
+| 0x0101 | `FREQ_CORR` | D | `i32` ppb | 0 | `DF_FREQ_CORR` | correction of the device's frequency reference: every tuning is multiplied by `1 + ppb / 10⁹` (positive if the reference is slow), −100 000…100 000. `FREQ` stays the wanted, corrected frequency. Sample rates do not change. For a running stream it counts as a change of `FREQ`: live or restart (5.2) |
 | 0x0102 | `PROFILE` | S | `u16` profile id | 0 | `CAP_PROFILE` | how the stream runs (6.4) |
 | 0x0103 | `FORMAT` | S | `u8` (7.5) | profile `default_format` | profile `formats` | |
 | 0x0104 | `BANDWIDTH` | S | `u32` Hz, 0 = automatic | 0 | `CAP_BW_RANGE` / `CAP_BW_VALUE` | analog filter; automatic = the profile's choice |
@@ -273,7 +295,7 @@ Scope: S = stream, D = device.
 | 0x0106 | `GAIN` | S | `i32` cdB | `CAP_GAIN.default` | `CAP_GAIN` | RX front-end gain or TX analog output stage, in the stream's gain scale |
 | 0x0107 | `DIG_GAIN` | S, TX | `i32` cdB, ≤ 0 | 0 | always present for TX | digital scaling of TX samples; at 0 a sample of value `CAP_LEVEL.full_scale` reaches the device's linear output limit |
 | 0x0108 | `LO_OFFSET` | S | `i32` Hz | 0 | profile flag `PF_SHIFT` | tune the LO this far from `FREQ` and shift the samples back digitally (moves DC spike and LO leakage out of the band) |
-| 0x0109 | `DC_CORR` | S | `u8`: 0 off, 1 chip calibration, 2 chip + continuous digital | 1 | `CAP_CORR.dc_modes` | |
+| 0x0109 | `DC_CORR` | S | `u8`: 0 off, 1 chip calibration, 2 chip + continuous digital | the highest in `CAP_CORR.dc_modes` | `CAP_CORR.dc_modes` | |
 | 0x010A | `IQ_CORR` | S | `u8`: 0 off, 1 chip calibration | 1 | `CAP_CORR.iq_modes` | |
 | 0x010B | `ANTENNA` | S | `u8` index into the `CAP_ANTENNA` items (order of appearance) | 0 | `CAP_ANTENNA` | |
 | 0x0110 | `FRAME_SAMPLES` | S, RX | `u16` | profile `frame_default` | multiple of profile `frame_multiple`; payload ≤ limit (3.4) | samples per RX `DATA` frame |
@@ -532,7 +554,7 @@ directly to `IDLE` (reason 0).
 | Key | Name | Value | Meaning |
 |---|---|---|---|
 | 0x0200 | `START_COUNT` | `u64` samples | `PF_CONTINUOUS`: stop after this many (0 or absent = until stopped). `PF_LOOP`: buffer length, required, ≤ `max_samples`, multiple of `length_multiple` |
-| 0x0202 | `TX_PREBUF` | `u32` samples | `PF_CONTINUOUS`: samples to collect before output starts. Default and maximum: `ring − reserve` (`CAP_TX_BUFFER`); larger values are clamped, and so is anything above `START_COUNT` if that is set |
+| 0x0202 | `TX_PREBUF` | `u32` samples | `PF_CONTINUOUS`: samples to collect before output starts. Default and maximum: `ring − reserve` (`CAP_TX_BUFFER`); larger values are clamped, and so is anything above `START_COUNT` if that is set. The device raises a value too small to start its output without an underrun |
 | 0x0204 | `TX_REPEAT` | `u32` | `PF_LOOP`: number of repetitions, 0 = until stopped |
 
 After `STREAM_START` the device switches the transmitter on, reports `TXSTAT` with state `PREBUF` and starts the

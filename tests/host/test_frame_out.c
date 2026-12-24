@@ -7,7 +7,7 @@
 #include "frame_out.h"
 #include "test.h"
 
-#define FAST  17024u
+#define FAST  (16u * (ESPIQ_FO_HEADROOM + 1048u))      /* 16 frames of 1024 bytes */
 #define SPILL 65536u
 
 static _Alignas(8) uint8_t fast[FAST], spill[SPILL];
@@ -111,7 +111,7 @@ static void test_sizes(void)
         const uint32_t p = sizes[k];
         CHECK(espiq_fo_carve(p));
         const uint32_t n = fill(p);
-        const size_t stride = BLOC_BLOCK_STRIDE(16 + p + 4);
+        const size_t stride = BLOC_BLOCK_STRIDE(ESPIQ_FO_HEADROOM + p + 4);
         CHECK_EQ(n, FAST / stride + SPILL / stride);
         CHECK_EQ(espiq_fo_waiting(), n * (p + 12));
         /* full of DATA: answers and reports still have room */

@@ -12,9 +12,21 @@
         "SDKCONFIG": "${sourceDir}/../build/esp32c5/sdkconfig",
         "SDKCONFIG_DEFAULTS": "${sourceDir}/chips/sdkconfig.common;${sourceDir}/chips/esp32c5/sdkconfig.defaults"
       }
+    },
+    {
+      "name": "esp32",
+      "displayName": "ESP32 (ESP-IDF 6.1)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/esp32",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32",
+        "SDKCONFIG": "${sourceDir}/../build/esp32/sdkconfig",
+        "SDKCONFIG_DEFAULTS": "${sourceDir}/chips/sdkconfig.common;${sourceDir}/chips/esp32/sdkconfig.defaults"
+      }
     }
   ],
   "buildPresets": [
-    {"name": "esp32c5", "configurePreset": "esp32c5"}
+    {"name": "esp32c5", "configurePreset": "esp32c5"},
+    {"name": "esp32", "configurePreset": "esp32"}
   ]
 }

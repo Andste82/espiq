@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
-# Host side (PLAN.md 8): libespiq and the espiq CLI. SoapyESPIQ follows in phase 2.
-#   cmake -S host -B build/hostside -G Ninja && ninja -C build/hostside
+# Host side (PLAN.md 8): libespiq, the espiq CLI and the SoapySDR driver.
+#   cmake -S host -B build/hostside -G Ninja && ninja -C build/hostside && ctest --test-dir build/hostside
 cmake_minimum_required(VERSION 3.20)
 project(espiq_host C CXX)
 set(CMAKE_C_STANDARD 11)
@@ -14,13 +14,28 @@ add_compile_options(-Wall -Wextra -Werror -O2)
 add_library(espiq_proto STATIC ${FW}/espiq_proto/src/frame.c ${FW}/espiq_proto/src/items.c)
 target_include_directories(espiq_proto PUBLIC ${FW}/espiq_proto/include)
 
-add_library(espiq STATIC libespiq/src/espiq.c)
+add_library(espiq STATIC libespiq/src/espiq.c libespiq/src/serial.c)
 target_include_directories(espiq PUBLIC libespiq/include)
 target_link_libraries(espiq PUBLIC espiq_proto)
 
 add_executable(espiq_cli cli/espiq_cli.c)
 set_target_properties(espiq_cli PROPERTIES OUTPUT_NAME espiq)
 target_link_libraries(espiq_cli espiq)
+
+# libespiq against a simulated device on a pseudo terminal
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    enable_testing()
+    find_package(Threads REQUIRED)
+    set(LINK_TEST ${CMAKE_CURRENT_SOURCE_DIR}/../tests/link)
+    add_executable(fake_device ${LINK_TEST}/fake_device.c ${LINK_TEST}/fake_main.c)
+    target_link_libraries(fake_device espiq_proto Threads::Threads)
+    add_executable(test_link ${LINK_TEST}/test_link.c ${LINK_TEST}/fake_device.c libespiq/src/espiq.c
+                   libespiq/src/serial.c)
+    target_include_directories(test_link PRIVATE libespiq/include ${CMAKE_CURRENT_SOURCE_DIR}/../tests/host)
+    target_compile_definitions(test_link PRIVATE ESPIQ_SYS_TTY="sys" ESPIQ_DEV="dev")
+    target_link_libraries(test_link espiq_proto Threads::Threads)
+    add_test(NAME link COMMAND test_link)
+endif()
 
 # Hardware test (tests/hw), run by hand with a device attached
 add_executable(rx_stream ${CMAKE_CURRENT_SOURCE_DIR}/../tests/hw/rx_stream.c)

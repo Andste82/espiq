@@ -4,6 +4,10 @@
  *
  *   rx_stream [-p PORT] PROFILE SECONDS [quiet | live] [HZ] [ci16 | ci8] [crc]
  *
+ * Formats and gains come from the capabilities. A UART has no flow control: up to 0.02 % of the samples and two frames
+ * may be lost on the line there (HARDWARE-ACCESS-ESP32.md 8.3); what the device itself drops or misses has to be 0 as
+ * everywhere.
+ *
  * quiet: nothing but the stream. live: PING every 100 ms, GAIN every second, FREQ every two seconds, one restart at
  * half time. Prints one line per result; exit code 0 if every check passed. In quiet mode no sample may be missing.
  */
@@ -65,8 +69,39 @@ static uint16_t set_key(espiq_dev_t *d, uint8_t flags, uint16_t key, uint64_t v,
     return espiq_set(d, flags, b, w.len, out, sizeof out, &n, &st) ? 0xffff : st;
 }
 
+typedef struct { bool ci16, ci8; int32_t gain_max; } offer_t;
+
+/* What the device offers for this profile. */
+static bool read_offer(espiq_dev_t *d, uint16_t profile, offer_t *o)
+{
+    static uint8_t items[65536];
+    size_t n;
+    espiq_ir_t r;
+    espiq_item_t it;
+    bool found = false;
+    if (espiq_get_caps(d, items, sizeof items, &n)) return false;
+    espiq_ir_init(&r, items, n);
+    while (espiq_ir_next(&r, &it)) {
+        const uint8_t *v = it.value;
+        if (it.scope != 0) continue;
+        if (it.key == ESPIQ_CAP_GAIN) o->gain_max = (int32_t)espiq_get_u32(v + 5);
+        if (it.key != ESPIQ_CAP_PROFILE || espiq_get_u16(v) != profile) continue;
+        found = espiq_get_u16(v + 16) & ESPIQ_PF_CONTINUOUS;
+        o->ci16 = v[18] & 1u << ESPIQ_FMT_CI16;
+        o->ci8 = v[18] & 1u << ESPIQ_FMT_CI8;
+    }
+    return found;
+}
+
+/* The load and the like, reported at the end of a stream */
+static void on_event(void *ctx, const uint8_t *p, size_t n)
+{
+    (void)ctx;
+    if (n >= 3 && espiq_get_u16(p) == ESPIQ_EVT_LOG) printf("      device: %.*s\n", (int)(n - 3), (const char *)p + 3);
+}
+
 /* Everything in one SET: a profile may be valid only in the new band, and the old one only in the old band. */
-static uint16_t configure(espiq_dev_t *d, uint16_t profile, uint64_t hz, bool ci8, bool crc)
+static uint16_t configure(espiq_dev_t *d, uint16_t profile, uint64_t hz, int32_t gain, bool ci8, bool crc)
 {
     uint8_t b[64], out[1024];
     size_t n;
@@ -80,7 +115,7 @@ static uint16_t configure(espiq_dev_t *d, uint16_t profile, uint64_t hz, bool ci
     espiq_iw_u64(&w, hz);
     espiq_iw_end(&w);
     espiq_iw_begin(&w, ESPIQ_KEY_GAIN, 0);
-    espiq_iw_i32(&w, 7600);
+    espiq_iw_i32(&w, gain);
     espiq_iw_end(&w);
     espiq_iw_begin(&w, ESPIQ_KEY_DATA_CRC, 0);
     espiq_iw_u8(&w, crc);
@@ -106,7 +141,6 @@ int main(int argc, char **argv)
     const uint16_t profile = (uint16_t)atoi(argv[i]);
     const double seconds = atof(argv[i + 1]);
     const bool live = argc - i > 2 && !strcmp(argv[i + 2], "live");
-    const bool ci8 = profile == 1 || profile >= 5 || (argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
     const uint64_t hz = argc - i > 3 ? (uint64_t)strtod(argv[i + 3], NULL) : 2440000000ull;
     const bool crc = !strcmp(argv[argc - 1], "crc");      /* DATA_CRC */
     char text[256];
@@ -118,7 +152,13 @@ int main(int argc, char **argv)
     uint16_t st;
     if (espiq_get_info(d, buf, sizeof buf, &n)) { fprintf(stderr, "no answer\n"); return 2; }
     espiq_rx_stop(d, 0, &st);
-    st = configure(d, profile, hz, ci8, crc);
+    offer_t offer = {0};
+    if (!read_offer(d, profile, &offer)) { fprintf(stderr, "no such continuous profile\n"); return 2; }
+    const bool ci8 = !offer.ci16 || (offer.ci8 && argc - i > 4 && !strcmp(argv[i + 4], "ci8"));
+    const int32_t gain = offer.gain_max < 7600 ? offer.gain_max : 7600;
+    const bool uart = espiq_baud(d) != 0;
+    espiq_set_event_handler(d, on_event, NULL);
+    st = configure(d, profile, hz, gain, ci8, crc || uart);      /* CRC is the default of a UART */
     if (st) { fprintf(stderr, "SET failed: %s\n", espiq_status_name(st)); return 2; }
 
     seen_t seen = {.bytes = ci8 ? 2 : 4};
@@ -148,7 +188,7 @@ int main(int argc, char **argv)
             next_ping += 0.1;
         }
         if (t >= next_gain) {
-            sets_bad += set_key(d, 0, ESPIQ_KEY_GAIN, pings % 20 < 10 ? 7000 : 7600, 4) != 0;
+            sets_bad += set_key(d, 0, ESPIQ_KEY_GAIN, pings % 20 < 10 ? gain - 600 : gain, 4) != 0;
             next_gain += 1;
         }
         if (t >= next_freq) {
@@ -186,10 +226,14 @@ int main(int argc, char **argv)
     snprintf(text, sizeof text, "received %llu, gaps %llu, dropped %llu, missed deadlines %llu, bad frames %u",
              (unsigned long long)q->received, (unsigned long long)q->gaps, (unsigned long long)q->dropped,
              (unsigned long long)q->missed, q->bad_frames);
-    check(live ? q->bad_frames == 0 && q->missed == 0 : !q->gaps && !q->dropped && !q->missed && !q->bad_frames, text);
+    const uint64_t line = q->gaps - gaps_before - q->dropped, allowed = uart ? q->next / 5000 + 1024 : 0;
+    check(q->bad_frames == 0 && q->missed == 0 && (live || (!q->dropped && q->gaps <= allowed)), text);
     snprintf(text, sizeof text, "the device's account of losses matches the host's (%llu before the restart: %llu)",
              (unsigned long long)gaps_before, (unsigned long long)dropped_before);
-    check(q->gaps - gaps_before == q->dropped, text);
+    check(line <= allowed, text);
+    if (uart)
+        printf("      lost on the line: %lld samples, %.4f %%\n", (long long)line,
+               100.0 * (double)line / (double)q->next);
     snprintf(text, sizeof text, "%llu times constant samples", (unsigned long long)seen.constant);
     check(!seen.constant, text);
     if (live) {
@@ -200,6 +244,8 @@ int main(int argc, char **argv)
                  tunes > tunes_before ? (double)q->dropped / rate / (tunes - tunes_before) * 1e6 : 0);
         check(!sets_bad, text);
     }
+    espiq_command(d, ESPIQ_OP_PING, "end", 3, buf, sizeof buf, &n, &st);
+                                                    /* brings what the device reported behind the end */
     espiq_close(d);
     printf("%d failures\n", failures);
     return failures != 0;

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# Code that runs in the UART's interrupt or in a loop of core 1 lies in RAM completely, with its constants and jump
+# tables: a miss of the flash cache costs more there than the work itself. The C5 keeps these files in flash, so the
+# placement is up to the chip.
+[mapping:espiq_esp32_transport]
+archive: libespiq_transport.a
+entries:
+    uart_link (noflash)
+    frame_in (noflash)
+    frame_out (noflash)
+
+[mapping:espiq_esp32_proto]
+archive: libespiq_proto.a
+entries:
+    frame (noflash)
+
+[mapping:espiq_esp32_bloc]
+archive: libbloc.a
+entries:
+    bloc (noflash)
+
+[mapping:espiq_esp32_core1]
+archive: libesp32.a
+entries:
+    uart_driver:interrupt (noflash)
+    core1 (noflash)
+    rx_loop (noflash)
+    rx_kernels (noflash)
+    tx_kernels (noflash)
+    tx_loop (noflash)
+    tx_filter:e32_tx_fill (noflash)

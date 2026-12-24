@@ -53,11 +53,12 @@ The chip documents are the specification; this table only decides the order.
 | ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (`ESP32SDR`: the engine signals "done", nothing is sent); to verify | A (TX conditional) |
 | ESP32-S31 | [Ref]/[RE], `HARDWARE-ACCESS-ESP32S31.md` | PARLIO DMA stream, bank ring (S31 §3) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [Hyp] (S31 §5) | A (performance) |
 | ESP32-C6, C61 | [Ref], documents to be written | ring [Ref] | [Open] | B |
-| ESP32 | [HW], `HARDWARE-ACCESS-ESP32.md` | yes: bank exchange + CIC2/FIR on core 1 (ESP32 §3, §8) | streamed TX, core 1 as sample clock (ESP32 §10) | B |
+| ESP32 | [HW], `HARDWARE-ACCESS-ESP32.md` | yes: bank exchange + CIC2/FIR on core 1 (ESP32 §3, §8) | streamed TX, the same rates as RX, and loop, core 1 as sample clock (ESP32 §10) | A |
 | S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
-The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board, at a fixed
-921 600 baud (ESP32 §9). A faster bridge on UART2 is a build option.
+The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board; an extra bridge on
+UART2 is an option (ESP32 §9). **There is one firmware per chip**, not one per board or bridge: rate and port are found
+out at run time (`PROTOCOL.md` 2.4), and the rate decides which profiles are offered.
 
 Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
 
@@ -115,8 +116,9 @@ use `espiq_err_t` (not `esp_err_t`), so `espiq_core` builds on the host against 
 ```c
 typedef struct espiq_chip {
     const char *name;
-    const espiq_caps_t *(*caps)(espiq_transport_id_t t);          /* static const record per transport */
+    const espiq_caps_t *(*caps)(uint8_t transport, uint32_t baud); /* static const record per link */
     espiq_err_t (*init)(void);                                     /* radio bring-up, reservations checked, RX prepared */
+    void (*alive)(void);                                           /* the control loop runs; NULL if not needed */
     espiq_err_t (*tune)(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
     espiq_err_t (*set_gain)(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
     espiq_err_t (*set_bandwidth)(uint8_t sid, uint32_t hz, uint32_t *actual_hz);
@@ -141,9 +143,20 @@ The engines own the chip's timing loop and call **inline** generic hooks:
   between two harvests (host commands, reports, stop request). A live retune is executed inside `control()`; the chip's
   `tune()` pauses the capture by itself, `control()` then returns `DISCARD`, and the engine reports the time that passed
   as a gap (`PROTOCOL.md` 9.3).
+- `espiq_rx_frames_t` (`rx->frames`) replaces `stream_prepare` and `stream_run` on a chip that filters on another core.
+  The engine writes finished samples into the payload of the transport's blocks. The core (`rx_frames.c`) gives it empty
+  blocks (`give()`), sends the full ones (`take()`) and serves the host meanwhile. Each block carries the index of its
+  first sample, so losses show by themselves. `hold()` brackets a retune: its number in the block tells which frequency
+  the samples have.
 - `espiq_tx_engine_t`: `on()` … `off()` bracket everything that radiates, under a hardware watchdog that the core feeds.
   `loop_buffer()`/`loop_play()` play one buffer of raw words. `stream_start(profile, source)` plays until `off()`; the
-  engine works in its own interrupt and takes filtered samples from the core with `source->pull()`.
+  engine works in its own interrupt and takes filtered samples from the core with `source->pull()`. An engine with a
+  filter of its own reads the samples in their blocks with `source->span()` from `feed()`; `prebuf_min` says how many it
+  needs at its start.
+
+**The transport interface** (`espiq_transport_t`): each build contains one const object `espiq_transport` with
+`prepare()` (before the radio starts), `start()` (after the core is initialised), the frame output, the hooks for the
+core, `wait()` for the control loop and `report()` for the statistics. `main.c` knows no particular link.
 
 Generic code never touches a register; chip code never parses a frame.
 
@@ -175,7 +188,7 @@ espiq/
 │   │   ├── espiq_proto/          frames, CRC-8/CRC-32, items, codecs                         (host-buildable)
 │   │   ├── espiq_core/           dispatcher, settings, caps encoder, stream control, TX credit ring, stats  (host-buildable with a fake chip)
 │   │   ├── espiq_dsp/            CIC2 kernel, halfbands, fs/4 shift, NCO, converters, TX interpolation      (host-buildable)
-│   │   ├── espiq_transport/      usj_driver, usj_polled, usb_vendor (TinyUSB), uart, udp
+│   │   ├── espiq_transport/      frame_in, frame_out, uart_link, usj_driver; later usb_vendor, udp
 │   │   ├── espiq_platform/       cycles, IRQ masking, ESPIQ_HOT placement, RTC watchdog, region checks
 │   │   ├── espiq_hal/            chip interface headers only
 │   │   └── bloc/                 BLOC, pinned unmodified copy (MIT) + bloc_config.h
@@ -193,8 +206,9 @@ espiq/
 │       │   ├── radio.c           bring-up, tune (incl. kHz offset), gain, bandwidth, corrections, temperature
 │       │   ├── rx.c              snapshot and bank-rotation engine
 │       │   ├── tx.c              chain on/off, loop playback, paced stream engine
-│       │   ├── caps.c            capability records and profile tables (static const, per transport)
+│       │   ├── caps.c            capability records and profile tables (static const, per transport and rate)
 │       │   └── sdkconfig.defaults
+│       ├── esp32/                the same, uart_driver.c, and per loop of core 1 a file with its kernels, their C models and filters
 │       ├── esp32s3/ esp32s31/ esp32c6/ esp32c61/ …   same file set
 │       └── sdkconfig.common      options shared by all chips
 ├── host/
@@ -203,8 +217,9 @@ espiq/
 │   └── cli/                      espiq: info / caps / rx / tx / bench
 ├── tests/
 │   ├── host/                     CMake project: unit tests of espiq_proto, espiq_dsp, espiq_core (fake chip)
+│   ├── link/                     libespiq against a simulated device on a pseudo terminal (built by host/)
 │   ├── vectors/                  golden frames and sequences (PROTOCOL.md 12)
-│   └── hw/                       hardware acceptance scripts (HackRF as reference), method README, results per chip
+│   └── hw/                       hardware acceptance scripts (HackRF as reference), usage at the top of each
 └── tools/                        local only, not in the repository (.gitignore)
     └── c5-probe/                 proof-of-concept firmware and measurement scripts used for the analysis
 ```
@@ -213,6 +228,8 @@ Rules:
 
 - Generic components must not include chip headers or use `CONFIG_IDF_TARGET_*`. Chip differences reach them only
   through `espiq_chip_t`, the caps records and the profile tables.
+- No code for one chip and no `#ifdef` per chip in generic components. Drivers of a chip's peripherals belong in its
+  directory: `uart_link` has the queues and rules of a UART link, `chips/<chip>/uart_driver.c` its registers.
 - Host-buildable components compile with a plain host compiler; the few device hooks they need (placement macros)
   come from `espiq_port.h` with a host and a device variant.
 - Every chip directory has the same file set; a new chip starts as a copy of its closest family member.
@@ -269,18 +286,22 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   frames and answers them (live settings, `STREAM_STOP`, `GET`, `PING`). For a retune interrupts are on. A restart
   leaves the masked loop and enters it again. C5 §8
   shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
-- **Streaming on dual cores (S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
+- **Streaming on dual cores (ESP32, S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
   keeps FreeRTOS, the USB/Ethernet stack and the control loop. Buffers cross between the cores through lock-free
   single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
+- **UART**: one interrupt moves all bytes, in every state of the program. Received frames wait for the control task in a
+  queue (samples) and a mailbox (commands). There is no polled mode (`uart_link.h`).
 - **Watchdogs**: interrupt and task watchdogs are off (masked loops would trip them). The RTC watchdog guards every
-  transmitting path and is fed by the TX engine.
+  transmitting path and is fed by the TX engine. A chip with `alive()` keeps it running in all other states too, fed by
+  the control loop: on the ESP32 after 3 s, because its PHY library waits for the hardware without a limit.
 
 ### 6.3 Memory
 
 - **No heap in ESPIQ code after boot, and no allocation of any kind while a stream runs.** IDF components may only
   allocate during start-up (6.1 step 3). On the C5 a `malloc` while the dump engine ran crashed (C5 §2).
-- **BLOC pools for frames**: RX and TX `DATA` frames are BLOC buffers with 8 bytes of headroom for the frame header
-  and 4 bytes of tailroom for `pcrc`. The RX pipeline writes samples straight into the payload. On DMA transports
+- **BLOC pools for frames**: RX and TX `DATA` frames are BLOC buffers with 16 bytes of headroom and 4 bytes of
+  tailroom for `pcrc`. The headroom takes the head of the block (`espiq_block_t`, or the link of the send queue), later
+  the frame header. The RX pipeline writes samples straight into the payload. On DMA transports
   (TinyUSB, Ethernet) the buffer is handed to the driver without copying; on USB-Serial/JTAG the CPU
   writes it into the 64-byte FIFO, which has no DMA. An empty pool is a counted drop, never a wait.
 - **BLOC locking**: `BLOC_PROTECT` masks interrupts on the owning core. A pool is owned by one core; cross-core
@@ -294,6 +315,8 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   16 KiB lie in internal RAM; while they are taken (the host pauses for longer than ≈ 25…50 ms), the filter writes into
   256 KiB of buffers in PSRAM, which costs time only after a pause (C5 §8.6). `RSP` frames overtake at a frame boundary
   (`PROTOCOL.md` 3.5); `SINFO` and `EVT` have buffers of their own, so waiting `DATA` cannot take them.
+- **Transmit buffering on a UART**: the same queue without PSRAM. If all buffers for `SINFO` and `EVT` wait in the
+  queue, the next report waits for the line, at most as long as the queue takes to drain.
 
 ### 6.4 RX pipeline
 
@@ -305,6 +328,8 @@ raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ 
 
 - The first decimator (C5 §8.3) is generic for every chip with the common dump word and bit-exact with its model. On the
   C5 the BitScrambler adds most of the pairs.
+- The ESP32 has a chain of its own: pairs, CIC2 with R = 8 and two FIRs in the loop of core 1 (ESP32 §8). A C model of
+  each assembly kernel serves the host test and the self test on the chip (`-DESPIQ_SELFTEST=ON`).
 - Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
   bandwidth, measured `alias_cdb`, formats, measured load. A profile enters the table only after its hardware tests
   (section 9) passed; `PF_EXPERIMENTAL` marks profiles without worst-case reserve.
@@ -316,8 +341,10 @@ raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ 
 ### 6.5 TX pipeline
 
 ```
-USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband ×2 ─▶ level ─▶ ramps ─▶ chip TX engine
+port FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband ×2 ─▶ level ─▶ ramps ─▶ chip TX engine
 ```
+
+An engine with a filter of its own (`source->span()`) replaces everything behind the blocks.
 
 - **No copy on the way**: the transport reads the payload of a `DATA` frame straight from the FIFO into BLOC blocks
   (`frame_in.c`). The core only links them (the link lies in the block's headroom); the engine's interrupt reads the
@@ -325,9 +352,10 @@ USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband �
   memory: they are missing indices, played as zeros.
 - Credit, gap and dead-man rules are generic (`PROTOCOL.md` 10, `espiq_core/src/tx.c`). Two contexts share the list
   without a lock: the task appends at one end, the interrupt advances at the other.
-- During a TX stream only the port's own interrupts are off and the task polls it; the engine's timer interrupt does the
-  output. So a long command or a slow block in PSRAM cannot disturb it.
-- Every RX profile has a TX profile with the same id, rate and formats; RX snapshots correspond to TX loops.
+- On USB-Serial/JTAG only the port's own interrupts are off during a TX stream and the task polls it; the engine's timer
+  interrupt does the output. So a long command or a slow block in PSRAM cannot disturb it.
+- Every continuous RX profile has a TX profile with the same id, rate and formats. RX snapshots correspond to TX loops
+  where the hardware can play at their rate; the ESP32 cannot (ESP32 §10.5).
 - Generic interpolation (`espiq_dsp/src/tx_interp.c`) bridges the profile rate and the engine's rate.
 - Underrun plays zeros; the transmitter is switched off on stop, dead-man, fault or watchdog.
 
@@ -376,6 +404,15 @@ USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband �
 
 - **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
   accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
+- **Serial ports** are named `path` or `path:baud`. libespiq looks for the device at the usual rates and
+  then raises the rate (`PROTOCOL.md` 2.4): 3 Mbaud, or 2 Mbaud if the bridge or the line cannot do that; a CH340 starts
+  with 2 Mbaud. A named rate is the one to use. On the chip's own USB the rate has no meaning. The search takes the
+  chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and FT232R (`0403:6001`). A port that stays
+  silent for 0.6 s is given back with its old settings; one that prints anything may be booting and gets 2.5 s.
+- **Auto-reset circuit**: RTS without DTR holds a board in reset, DTR without RTS pulls its boot pin. libespiq keeps
+  both lines equal and leaves them on when it closes the port (`HUPCL` off).
+- **Slow lines**: a write on a UART carries at most 20 ms of data (at least one frame), so a command never waits long
+  behind samples. The end of a stream can come 0.9 s after the stop, behind what the device still holds.
 - **SoapyESPIQ** (C++): maps SoapySDR calls to libespiq; sample rates = the stream's profiles; gains in dB from cdB
   with the caps' gain `kind`; a gap in the samples is one `SOAPY_SDR_OVERFLOW` from `readStream()`, except
   the expected gap of a retune, which only shows in the time stamp.
@@ -383,7 +420,15 @@ USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband �
   GQRX and GNU Radio work. It is built when SoapySDR is installed (`libsoapysdr-dev`); without installing it,
   `SOAPY_SDR_PLUGIN_PATH=<build>/soapy` makes applications find it.
 - An open port is locked (`flock`), so two ESPIQ programs cannot take each other's frames.
-- **espiq CLI**: info, caps, rx to file, tx from file, bench.
+- **espiq CLI**: info, caps, rx to file, tx from file, bench, sweep.
+- **`espiq sweep`** (frequency sweep, stepped FFT) shows a span wider than one profile, such as the whole 2.4 GHz band:
+  - Per step: tune, one short snapshot, FFT on the host. Step width and usable range come from the snapshot profile's
+    `usable_bw_hz` in the caps, so it works on every chip with snapshots.
+  - Steps overlap: the band edges and the bins around DC are taken from the neighbouring step.
+  - Output: one line per sweep with time stamp, start and stop frequency, bin width and levels in dBFS, as CSV that
+    waterfall tools can read (like `hackrf_sweep`).
+  - The steps are taken one after another: short signals can be missed, and the result cannot be demodulated.
+  - Possible later step for slow UART links: the FFT on the chip, which sends levels instead of samples.
 - **USB vendor devices on Windows** use WinUSB without a manual driver install: the firmware provides Microsoft OS 2.0
   descriptors (WinUSB compatible ID). CDC devices need no driver on any OS.
 - **SDRk** (the owner's Rust SDR library): a driver binding libespiq or implementing `PROTOCOL.md` against the
@@ -399,8 +444,9 @@ USB FIFO ─▶ BLOC blocks of 512 bytes, listed by index ─▶ 2 × halfband �
 |---|---|---|
 | Unit | `espiq_proto` (frames, CRC check values, resync, items), `espiq_dsp` (bit-exact against models), `espiq_core` with a fake chip (settings atomicity, stream states, TX credit rules, retries) | `tests/host`, CTest |
 | Vectors | golden byte sequences for frames, items and the sequences of `PROTOCOL.md` 11, used by firmware tests and libespiq | `tests/vectors` |
+| Link | libespiq against a simulated device on a pseudo terminal at UART speed: search, rates, boot, streams | `tests/link`, CTest of `host/` |
 | Build | every chip configures and builds from clean; memory guards pass | presets |
-| Hardware, per chip | HackRF as reference source and receiver; scripts generalised from `tools/c5-probe/scripts/hrf20.py`; method in `tests/hw/README` | `tests/hw` |
+| Hardware, per chip | HackRF as reference source and receiver; scripts take profiles, formats and gains from the capabilities | `tests/hw` |
 
 Hardware acceptance tests (each profile, each band):
 
@@ -426,12 +472,13 @@ Transmitting tests run at minimum level, at short range or into a load, with a H
 |---|---|---|
 | 0 | skeleton: layout, presets, `espiq_platform`, `espiq_proto` with tests and vectors, `espiq_core` with fake chip, BLOC integrated (size and timing on the C5), USB-Serial/JTAG transport (driver mode), C5 `init`, minimal CLI (`info`, `caps`) on libespiq | `espiq info` and `espiq caps` answer from a C5; host tests green |
 | 1 | C5 RX: snapshot and continuous profiles (C5 §8), polled transport mode, settings incl. kHz tuning | T1–T7, T9 pass on 2.4 and 5 GHz |
-| 2 | host: libespiq complete, SoapyESPIQ, full CLI | SDR++ and GQRX receive from the C5 for 10 minutes without gaps |
+| 2 | host: libespiq complete, SoapyESPIQ, full CLI including `sweep` | SDR++ and GQRX receive from the C5 for 10 minutes without gaps |
 | 3 | C5 TX: loop playback, paced/streamed TX with credit | T8 passes on 2.4 and 5 GHz; GNU Radio transmits through SoapySDR |
-| 4 | S3: hardware document, `fam_dump33`, RX ring + FIR on core 1, USB vendor FS transport, TX playback and bank flip | S3 passes T1–T9 |
-| 5 | S31: hardware tests from S31 §10, USB HS vendor transport, PARLIO RX stream, TX loop, gate rotation; then Ethernet/UDP transport | S31 passes T1–T9 at its fastest clean profile |
-| 6 | C6, C61 on `fam_modem`: RX ring; TX research | T1–T7 per chip |
-| 7 | tier C chips: UART transport, snapshot profiles | T1–T3 per chip |
+| 4 | ESP32: engines on core 1, UART transport, search for serial ports on the host | T1–T9 pass on UART0 and UART2 |
+| 5 | S3: hardware document, `fam_dump33`, RX ring + FIR on core 1, USB vendor FS transport, TX playback and bank flip | S3 passes T1–T9 |
+| 6 | S31: hardware tests from S31 §10, USB HS vendor transport, PARLIO RX stream, TX loop, gate rotation; then Ethernet/UDP transport | S31 passes T1–T9 at its fastest clean profile |
+| 7 | C6, C61 on `fam_modem`: RX ring; TX research | T1–T7 per chip |
+| 8 | tier C chips: snapshot profiles | T1–T3 per chip |
 
 Each new chip starts with its `HARDWARE-ACCESS-<CHIP>.md` (facts with tags, open questions), then its chip directory,
 then profiles one by one as their tests pass.

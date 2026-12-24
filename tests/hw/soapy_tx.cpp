@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * Hardware test of the SoapySDR module's transmit direction, used the way applications use it:
- *     SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_tx [seconds per rate] [MHz] [dB]
+ *     SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_tx [seconds per rate] [MHz] [dB] [port]
  * THIS TRANSMITS a tone, by default at 2440 MHz and 14 dB below the linear limit. Short distance or a load.
  */
 #include <SoapySDR/Device.hpp>
@@ -57,7 +57,8 @@ int main(int argc, char **argv)
 try {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 4, mhz = argc > 2 ? std::atof(argv[2]) : 2440;
     const double level = argc > 3 ? std::atof(argv[3]) : -14;
-    SoapySDR::Device *d = SoapySDR::Device::make("driver=espiq");
+    SoapySDR::Device *d = SoapySDR::Device::make(
+        "driver=espiq" + (argc > 4 ? ",port=" + std::string(argv[4]) : std::string()));
     check(d->getNumChannels(SOAPY_SDR_TX) == 1 && !d->getFullDuplex(SOAPY_SDR_TX, 0),
           "one transmit channel, half duplex");
     const auto rates = d->listSampleRates(SOAPY_SDR_TX, 0);
@@ -105,6 +106,7 @@ try {
     check(n == 500 && now() - t0 < 1.5, "a burst shorter than the buffer goes out and ends");
     d->closeStream(s);
 
+    const long some = static_cast<long>(std::min(200000.0, 2 * rates[1]));
     d->setFrequency(SOAPY_SDR_RX, 0, 2440e6);              /* and back to receive */
     SoapySDR::Stream *r = d->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
     std::vector<std::complex<float>> in(1024);
@@ -112,12 +114,12 @@ try {
     long got = 0, long_time = 0;                           /* reads without a sample */
     long long t;
     d->activateStream(r);
-    while (got < 200000 && long_time < 3) {
+    while (got < some && long_time < 3) {
         const int m = d->readStream(r, rb, in.size(), flags, t, 200000);
         if (m > 0) got += m;
         else long_time++;
     }
-    check(got >= 200000 && !long_time, "receive works after transmit: " + std::to_string(got) + " samples");
+    check(got >= some && !long_time, "receive works after transmit: " + std::to_string(got) + " samples");
     d->deactivateStream(r);
     d->closeStream(r);
     SoapySDR::Device::unmake(d);

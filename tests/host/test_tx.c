@@ -35,7 +35,7 @@ static const espiq_stream_caps_t streams[] = {
     {.dir = 1, .name = "tx", .bands = bands, .n_bands = 1, .profiles = tx_p, .n_profiles = 2, .live_keys = tx_live,
      .n_live_keys = 1, .tx_ring = RING, .tx_reserve = RESERVE, .dc_modes = 2, .iq_modes = 2}};
 static const espiq_caps_t caps = {.streams = streams, .n_streams = 2};
-static const espiq_caps_t *f_caps(uint8_t t) { (void)t; return &caps; }
+static const espiq_caps_t *f_caps(uint8_t t, uint32_t baud) { (void)t; (void)baud; return &caps; }
 
 static struct {
     bool on, playing;
@@ -47,6 +47,9 @@ static struct {
 } chip;
 static int32_t pulled[ESPIQ_TX_UP * MAXS];
 static uint32_t n_pulled;
+/* The engine filters by itself and takes the samples with span(): the result must be the same. */
+static bool by_span;
+static espiq_tx_interp_t own;
 
 static espiq_err_t f_tune(uint8_t sid, uint64_t hz, int32_t corr, uint64_t *actual)
 {
@@ -72,15 +75,19 @@ static bool t_done(void) { return chip.loop_over; }
 static espiq_err_t t_start(const espiq_profile_t *p, const espiq_tx_source_t *s, uint32_t *latency)
 {
     (void)p; CHECK(chip.on); chip.src = *s; chip.playing = true; *latency = 30;
+    espiq_tx_interp_init(&own, 0, 200);
     return ESPIQ_OK;
 }
-static const espiq_tx_engine_t engine = {.raw_full = 150, .raw_limit = 200, .on = t_on, .off = t_off, .feed = t_feed,
+static const espiq_tx_engine_t engine = {.raw_full = 150, .raw_limit = 200, .prebuf_min = 300,
+    .on = t_on, .off = t_off, .feed = t_feed,
     .loop_buffer = t_buffer, .loop_play = t_play, .loop_done = t_done, .stream_start = t_start};
 static const espiq_chip_t fake = {.name = "fake", .caps = f_caps, .tune = f_tune, .tx = &engine};
 
 /* ---------- transport: memory of frame_out.c, bytes from a script ---------- */
 
-static _Alignas(8) uint8_t fast[16 * 1100], spill[262144];
+/* About as many blocks as the C5 has; their heads are longer on a 64-bit host. */
+#define BLOCK_BYTES BLOC_BLOCK_STRIDE(ESPIQ_FO_HEADROOM + ESPIQ_FI_BLOCK + 4u)
+static _Alignas(8) uint8_t fast[32 * BLOCK_BYTES], spill[475 * BLOCK_BYTES];
 static espiq_core_t core;
 static espiq_fi_t fi;
 static espiq_rx_t rx;
@@ -93,6 +100,7 @@ static struct { uint8_t state; uint64_t play, contig, credit, underrun, lost, di
 static struct { uint8_t state; uint16_t reason; int n; } evt;
 static uint16_t rsp_status;
 static uint8_t outbuf[2][1100];
+static struct { uint64_t sent, target; uint32_t frame; uint8_t bytes; bool crc, stop_at_end; } host;
 
 static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap) { (void)ctx; *cap = 1024;
     return outbuf[kind == ESPIQ_KIND_DATA]; }
@@ -111,6 +119,11 @@ static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_
     } else if (kind == ESPIQ_KIND_EVT) { evt.state = p[3]; evt.reason = espiq_get_u16(p + 4); evt.n++; }
     else if (kind == ESPIQ_KIND_RSP) rsp_status = espiq_get_u16(p + 2);
     return true;
+}
+void espiq_fi_deliver_frame(void *c, const espiq_frame_t *f) { espiq_core_on_frame(c, f); }
+void espiq_fi_deliver_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t *l)
+{
+    espiq_core_on_blocks(c, f, l);
 }
 static uint32_t rng = 7;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
@@ -133,16 +146,34 @@ static void pump(uint32_t max)
     }
 }
 static int depth;
-static void h_enter(void) { CHECK_EQ(depth++, 0); espiq_fo_carve(ESPIQ_FI_BLOCK); }
-static void h_leave(void) { CHECK_EQ(--depth, 0); espiq_fi_reset(&fi); espiq_fo_carve(2048); }
+static void h_enter(void)
+{
+    CHECK_EQ(depth++, 0);
+    espiq_fi_reset(&fi);           /* pump() may have prepared a block already */
+    CHECK(espiq_fo_carve(ESPIQ_FI_BLOCK));
+}
+static void h_leave(void) { CHECK_EQ(--depth, 0); espiq_fi_reset(&fi); CHECK(espiq_fo_carve(2048)); }
 static void h_service(void) {}
 static uint32_t h_now(void) { return now; }
+static void take_samples(uint32_t n, int32_t *out)
+{
+    if (!by_span) { chip.src.pull(chip.src.ctx, n, out); return; }
+    own.gain = *chip.src.gain;
+    while (n) {
+        uint32_t k = 0;
+        const void *p = chip.src.span(chip.src.ctx, n, &k);
+        CHECK(k >= 1 && k <= n);
+        if (host.bytes == 2) espiq_tx_interp8(&own, p, k, out);
+        else espiq_tx_interp(&own, p, k, out);
+        n -= k; out += ESPIQ_TX_UP * k;
+    }
+}
 static void h_receive(void)          /* one millisecond passes per call */
 {
     now++;
     if (chip.playing && n_pulled + PER_MS <= MAXS)
         for (uint32_t k = 0; k < PER_MS; k += 8, n_pulled += 8) {   /* the interrupt */
-            chip.src.pull(chip.src.ctx, 8, pulled + ESPIQ_TX_UP * n_pulled);
+            take_samples(8, pulled + ESPIQ_TX_UP * n_pulled);
             pump(100);
         }
     if (step) step();
@@ -184,8 +215,6 @@ static uint16_t run_cmd(void) { rsp_status = 0xffff; pump(1u << 30); return rsp_
 /* ---------- the host's side of a stream ---------- */
 
 static int16_t wave[2 * MAXS];                  /* what the host sends */
-static struct { uint64_t sent, target; uint32_t frame; uint8_t bytes; bool crc, stop_at_end; } host;
-
 static void sample_bytes(uint64_t first, uint32_t n, uint8_t *p)
 {
     for (uint32_t k = 0; k < 2 * n; k++) {
@@ -222,6 +251,7 @@ static void setup(void)
         sizeof host);
     n_pulled = link_r = link_w = 0; step = NULL; chunk = 64; depth = 0;
     for (uint32_t k = 0; k < 2 * MAXS; k++) wave[k] = (int16_t)((int32_t)(rnd() % 256) - 128) * 128;
+    if (fi.core) espiq_fi_reset(&fi);
     CHECK(espiq_fo_init(fast, sizeof fast, spill, sizeof spill, 2048));
     CHECK_EQ(espiq_core_init(&core, &fake, &info, &out, &hooks), ESPIQ_OK);
     espiq_rx_init(&rx, rxbuf, sizeof rxbuf, 2048);
@@ -292,6 +322,30 @@ static void faulty_feeder(void)
         host.sent += host.frame;
     }
 }
+/* Fewer samples than the engine takes at once: the output waits for those. A shorter stream is complete anyway. */
+static void prebuf_step(void)
+{
+    if (host.sent < 299) { send_samples(host.sent, 299); host.sent = 299; host.target = 0; return; }
+    if (++host.target == 5) CHECK_EQ(st.state, ESPIQ_STATE_PREBUF);
+    if (host.target == 5) { send_samples(host.sent, 201); host.sent += 201; }
+}
+static void test_prebuf(void)
+{
+    setup();
+    start(500, 10, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    step = prebuf_step;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, 500); CHECK_EQ(st.underrun, 0);
+    setup();
+    start(100, 10, 0);
+    host.target = 100;
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    step = feeder;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, 100); CHECK_EQ(st.underrun, 0);
+}
+
 static void test_faults(void)
 {
     setup();
@@ -463,11 +517,17 @@ static void test_memory(void)
 int main(void)
 {
     RUN(test_stream);
+    RUN(test_prebuf);
     RUN(test_faults);
     RUN(test_underrun);
     RUN(test_control);
     RUN(test_reboot);
     RUN(test_loop);
     RUN(test_memory);
+    by_span = true;
+    RUN(test_stream);
+    RUN(test_faults);
+    RUN(test_underrun);
+    RUN(test_control);
     return test_summary();
 }

@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * espiq: command line tool (PLAN.md 8).
- *   espiq [-p PORT] info | caps | ping [count]
+ *   espiq [-p PORT] info | caps | ping [count] | bench [seconds]
  *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]
  *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]
+ * PORT is a path, for a UART also path:baud; without -p the ports of known USB ids are searched.
+ * bench receives with every continuous profile and format in turn (default: 5 s each) and shows what arrives.
  * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
  * format; missing samples are written as zeros, so time stays right. tx sends a file of the same form (- is the
  * standard input); -l lowers the level (0 = full), -r repeats a loop profile (default: until Ctrl-C).
@@ -17,6 +19,9 @@
 
 #include "espiq/espiq.h"
 #include "espiq/items.h"
+
+/* The end of a stream comes behind all samples the device still holds: up to 0.9 s on a UART at 921600 baud. */
+#define END_MS 2000
 
 static void print_str(const char *label, const espiq_item_t *it)
 {
@@ -58,7 +63,9 @@ static int cmd_info(espiq_dev_t *d)
         case ESPIQ_INFO_MAX_PAYLOAD: printf("  %-16s %u bytes\n", "max payload", espiq_get_u16(v)); break;
         case ESPIQ_INFO_TRANSPORT: {
             static const char *tp[] = {"USB CDC", "USB vendor FS", "USB vendor HS", "UART", "UDP"};
-            printf("  %-16s %s\n", "transport", v[0] < 5 ? tp[v[0]] : "?");
+            printf("  %-16s %s", "transport", v[0] < 5 ? tp[v[0]] : "?");
+            if (v[0] == ESPIQ_TP_UART && it.len >= 5) printf(", %" PRIu32 " baud", espiq_get_u32(v + 1));
+            printf("\n");
             break;
         }
         case ESPIQ_INFO_FLAGS: printf("  %-16s 0x%08" PRIx32 "\n", "flags", espiq_get_u32(v)); break;
@@ -148,6 +155,90 @@ static int cmd_ping(espiq_dev_t *d, int count)
     return 0;
 }
 
+/* RAW: under WSL2 CLOCK_MONOTONIC can run several percent fast. */
+static double seconds_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static void count_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
+{
+    (void)index;
+    (void)samples;
+    *(uint64_t *)ctx += n;
+}
+
+/* One line of bench: a stream of the given length, with a PING every 200 ms. */
+static int bench_stream(espiq_dev_t *d, uint8_t sid, uint16_t profile, uint8_t format, double seconds)
+{
+    uint8_t buf[64], out[1024];
+    size_t n;
+    uint16_t st;
+    uint64_t samples = 0;
+    espiq_iw_t w;
+    espiq_iw_init(&w, buf, sizeof buf);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, sid); espiq_iw_u16(&w, profile); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, sid); espiq_iw_u8(&w, format); espiq_iw_end(&w);
+    int r = espiq_set(d, 0, buf, w.len, out, sizeof out, &n, &st);
+    if (!r && !st) r = espiq_rx_start(d, sid, 0, count_samples, &samples, &st);
+    printf("%7u  %-6s", profile, format == ESPIQ_FMT_CI8 ? "ci8" : "ci16");
+    if (r || st) { printf("  not started: %d, %s\n", r, espiq_status_name(st)); return 1; }
+    const espiq_rx_status_t *q = espiq_rx_status(d);
+    double ping = 0;
+    r = espiq_rx_poll(d, 200);                      /* the stream settles */
+    const uint64_t first = samples;
+    const double t0 = seconds_now();
+    double t = t0, next = t0;
+    while (!r && espiq_rx_active(d) && t - t0 < seconds) {
+        r = espiq_rx_poll(d, 20);
+        t = seconds_now();
+        if (r || t < next) continue;
+        next = t + 0.2;
+        r = espiq_command(d, ESPIQ_OP_PING, "espiq", 5, NULL, 64, NULL, &st);
+        const double now = seconds_now();
+        if (now - t > ping) ping = now - t;
+        t = now;
+    }
+    const double rate = (double)(samples - first) / (t - t0);
+    const bool alive = espiq_rx_active(d);
+    if (!r) r = espiq_rx_stop(d, sid, &st);
+    if (!r) r = espiq_rx_poll(d, END_MS);
+    printf("  %10.3f  %10.3f  %7.1f  %8llu  %8llu  %7llu  %8.1f\n",
+           q->rate_den ? (double)q->rate_num / q->rate_den / 1e3 : 0, rate / 1e3,
+           rate * (format == ESPIQ_FMT_CI8 ? 2 : 4) / 1e3, (unsigned long long)q->gaps, (unsigned long long)q->dropped,
+           (unsigned long long)q->missed, ping * 1e3);
+    if (r || !alive) fprintf(stderr, "the stream broke off: %d, state %u\n", r, q->state);
+    return r || !alive || q->gaps || q->missed;
+}
+
+static int cmd_bench(espiq_dev_t *d, double seconds)
+{
+    static uint8_t items[65536];
+    size_t n;
+    uint16_t st;
+    int r = espiq_get_info(d, items, sizeof items, &n);
+    if (!r) r = espiq_get_caps(d, items, sizeof items, &n);
+    if (r) { fprintf(stderr, "no capabilities: %d\n", r); return 1; }
+    for (uint8_t s = 0; s < 2; s++) espiq_rx_stop(d, s, &st);     /* whatever an earlier host left running */
+    if (cmd_ping(d, 50)) return 1;
+    printf("profile  format        kSa/s    received     kB/s      gaps   dropped   missed   ping ms\n");
+    int sid = -1, bad = 0;
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, items, n);
+    while (espiq_ir_next(&ir, &it)) {
+        const uint8_t *v = it.value;
+        if (it.key == ESPIQ_CAP_STREAM && it.len >= 1 && v[0] == 0 && sid < 0) sid = it.scope;
+        if (it.key != ESPIQ_CAP_PROFILE || it.scope != sid || it.len < ESPIQ_PROFILE_FIXED_LEN) continue;
+        if (!(espiq_get_u16(v + 16) & ESPIQ_PF_CONTINUOUS)) continue;
+        for (uint8_t f = ESPIQ_FMT_CI16; f <= ESPIQ_FMT_CI8; f++)
+            if (v[18] & (1u << f)) bad |= bench_stream(d, (uint8_t)sid, espiq_get_u16(v), f, seconds);
+    }
+    return bad;
+}
+
 typedef struct { FILE *f; uint64_t written; size_t bytes; bool failed; } sink_t;
 
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
@@ -218,7 +309,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     }
     if (interrupted && espiq_rx_active(d)) {
         espiq_rx_stop(d, 0, &st);
-        espiq_rx_poll(d, 1000);     /* what was still queued, then the final report */
+        espiq_rx_poll(d, END_MS);   /* what was still queued, then the final report */
     }
     if (s.f && fclose(s.f)) s.failed = true;
     if (r || st) return 1;
@@ -306,6 +397,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     size_t at = 0;
     unsigned long long total = 0;
     bool eof = loop;
+    double t_eof = 0;
     while (!r && espiq_tx_active(d) && !interrupted) {
         if (at == have && !eof) {
             at = 0;
@@ -318,8 +410,11 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
             else { at += (size_t)k; total += (unsigned long long)k; }
         } else {
             r = espiq_tx_poll(d, loop ? 100 : 5);
+            if (!t_eof) t_eof = seconds_now();
             if (!loop && q->play >= q->sent) break;  /* everything was played */
-            if (!loop && q->state == ESPIQ_STATE_PREBUF) {
+            /* The last samples may still be in a bridge: they count when the device has reported them. */
+            if (!loop && q->state == ESPIQ_STATE_PREBUF &&
+                seconds_now() - t_eof > (q->contig >= q->sent ? 0.2 : 1)) {
                 fprintf(stderr, "the file is shorter than the device's buffer (%llu samples)\n",
                         (unsigned long long)q->credit);
                 break;
@@ -329,7 +424,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     const unsigned long long underrun = q->underrun, lost = q->lost, discarded = q->discarded;
     if (espiq_tx_active(d)) {
         espiq_tx_stop(d, scope, &st);
-        espiq_tx_poll(d, 500);
+        espiq_tx_poll(d, END_MS);
     }
     if (f != stdin) fclose(f);
     printf("%llu samples sent, play %llu, underrun %llu, lost %llu, discarded %llu, state %u\n", total,
@@ -351,20 +446,23 @@ int main(int argc, char **argv)
     int i = 1;
     if (i + 1 < argc && !strcmp(argv[i], "-p")) { port = argv[i + 1]; i += 2; }
     if (i >= argc) {
-        fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count]\n"
+        fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count] | bench [seconds]\n"
                         "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-F ci16|ci8] [-o FILE]\n"
-                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]\n");
+                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-r REPEAT] [-F ci16|ci8]\n"
+                        "PORT: a path, for a UART also path:baud. Without -p known USB ports are searched.\n");
         return 2;
     }
     espiq_dev_t *d;
     int r = espiq_open(&d, port);
     if (r == ESPIQ_E_BUSY) { fprintf(stderr, "the ESPIQ device is in use by another program\n"); return 1; }
+    if (r == ESPIQ_E_BAUD) { fprintf(stderr, "%s: the port cannot do this baud rate\n", port); return 1; }
     if (r) { fprintf(stderr, "no ESPIQ device found (%d)\n", r); return 1; }
     espiq_set_event_handler(d, on_event, NULL);
     int rc;
     if (!strcmp(argv[i], "info")) rc = cmd_info(d);
     else if (!strcmp(argv[i], "caps")) rc = cmd_caps(d);
     else if (!strcmp(argv[i], "ping")) rc = cmd_ping(d, i + 1 < argc ? atoi(argv[i + 1]) : 100);
+    else if (!strcmp(argv[i], "bench")) rc = cmd_bench(d, i + 1 < argc ? atof(argv[i + 1]) : 5);
     else if (!strcmp(argv[i], "rx")) rc = cmd_rx(d, argc - i - 1, argv + i + 1);
     else if (!strcmp(argv[i], "tx")) rc = cmd_tx(d, argc - i - 1, argv + i + 1);
     else { fprintf(stderr, "unknown command %s\n", argv[i]); rc = 2; }

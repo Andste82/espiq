@@ -691,6 +691,70 @@ static void test_continuous_faults(void)
     CHECK_EQ(loop.depth, 0);
 }
 
+/* Device features: FREQ_CORR and the correction modes of a chip that has them; EVT LOG. */
+static espiq_caps_t corr_caps;
+static uint8_t corr_dc;
+static const espiq_caps_t *corr_caps_of(uint8_t t, uint32_t baud) { (void)t; (void)baud; return &corr_caps; }
+static espiq_err_t corr_set(uint8_t sid, uint8_t dc, uint8_t iq) { (void)sid; (void)iq; corr_dc = dc; return ESPIQ_OK; }
+static uint16_t set_corr(uint16_t seq, int32_t ppb)
+{
+    uint8_t b[16];
+    espiq_iw_t w;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, ESPIQ_KEY_FREQ_CORR, 0xFF); espiq_iw_i32(&w, ppb); espiq_iw_end(&w);
+    return set(seq, 0, &w);
+}
+static void test_corrections(void)
+{
+    setup();
+    CHECK_EQ(set_corr(1, 1000), ESPIQ_ST_UNKNOWN_KEY);          /* the plain fake has no FREQ_CORR */
+
+    static espiq_stream_caps_t s;
+    espiq_chip_t chip = fake_chip;
+    corr_caps = *fake_chip.caps(0, 0);
+    s = corr_caps.streams[0];
+    s.dc_modes = 1u << 0 | 1u << 1 | 1u << 2;
+    corr_caps.streams = &s;
+    corr_caps.n_streams = 1;
+    corr_caps.device_flags = ESPIQ_DF_FREQ_CORR;
+    chip.caps = corr_caps_of;
+    chip.set_corrections = corr_set;
+    const espiq_device_info_t info = {.max_payload = 1024, .boot_id = 1};
+    const espiq_out_t out = {o_begin, o_commit, NULL};
+    const espiq_hooks_t hooks = {.reboot = hook_reboot};
+    CHECK_EQ(espiq_core_init(&core, &chip, &info, &out, &hooks), ESPIQ_OK);
+    CHECK_EQ(core.set[0].dc_corr, 2);                            /* the most thorough one, and the chip knows it */
+    CHECK_EQ(corr_dc, 2);
+    CHECK_EQ(set_corr(2, -25000), ESPIQ_ST_OK);
+    CHECK_EQ(fake_calls.last_corr, -25000);
+    CHECK_EQ(set_corr(3, 100001), ESPIQ_ST_OUT_OF_RANGE);
+    CHECK_EQ(set_corr(4, -100001), ESPIQ_ST_OUT_OF_RANGE);
+    CHECK_EQ(core.freq_corr_ppb, -25000);
+    fake_calls.fail_tune = 1;
+    CHECK_EQ(set_corr(5, 30000), ESPIQ_ST_HW_FAIL);
+    CHECK_EQ(core.freq_corr_ppb, -25000);
+
+    char text[200];
+    memset(text, 'a', sizeof text);
+    text[199] = 0;
+    espiq_core_log(&core, 2, text);
+    CHECK_EQ(last.kind, ESPIQ_KIND_EVT);
+    CHECK_EQ(last.len, 3 + ESPIQ_LOG_MAX);
+    CHECK_EQ(espiq_get_u16(last.p), ESPIQ_EVT_LOG);
+    CHECK_EQ(last.p[2], 2);
+
+    /* at most 20 in any second (PROTOCOL.md 8), and it goes on afterwards */
+    uint32_t sent[1000], n = 0;
+    for (uint32_t ms = 0; ms < 5000; ms += 7) {
+        last.kind = 0;
+        core.now_ms = 5000 + ms;
+        espiq_core_log(&core, 2, "x");
+        if (last.kind == ESPIQ_KIND_EVT) sent[n++] = ms;
+    }
+    CHECK(n >= 40);
+    for (uint32_t k = 20; k < n; k++) CHECK(sent[k] - sent[k - 20] >= 1000);
+}
+
 static void test_reboot(void)
 {
     setup();
@@ -717,6 +781,7 @@ int main(void)
     RUN(test_continuous_live);
     RUN(test_continuous_restart);
     RUN(test_continuous_faults);
+    RUN(test_corrections);
     RUN(test_reboot);
     return test_summary();
 }

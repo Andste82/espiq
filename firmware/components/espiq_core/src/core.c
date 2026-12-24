@@ -95,7 +95,8 @@ static void defaults(espiq_core_t *c, uint8_t sid)
     st->frame_samples = p ? p->frame_default : 0;
     const espiq_gain_cap_t *g = espiq_gain_cap(s, 0);
     st->gain_cdb = g ? g->default_cdb : 0;
-    st->dc_corr = (s->dc_modes & 0x2u) ? 1 : 0;
+    for (uint8_t m = 0; m < 8; m++)
+        if (s->dc_modes & (1u << m)) st->dc_corr = m;      /* 5.5: the most thorough one */
     st->iq_corr = (s->iq_modes & 0x2u) ? 1 : 0;
     st->data_crc = c->info.transport == ESPIQ_TP_UART ? 1 : 0;
     st->sinfo_period_ms = 100;
@@ -109,9 +110,27 @@ espiq_err_t espiq_core_init(espiq_core_t *c, const espiq_chip_t *chip, const esp
     c->info = *info;
     c->out = *out;
     if (hooks) c->hooks = *hooks;
-    c->caps = chip->caps(info->transport);
+    return espiq_core_link(c, info->uart_baud);
+}
+
+bool espiq_core_idle(const espiq_core_t *c)
+{
+    for (uint8_t sid = 0; sid < c->caps->n_streams; sid++)
+        if (espiq_stream_active(c, sid)) return false;
+    return true;
+}
+
+espiq_err_t espiq_core_link(espiq_core_t *c, uint32_t baud)
+{
+    const espiq_chip_t *chip = c->chip;
+    const espiq_caps_t *caps = chip->caps(c->info.transport, baud);
+    if (!caps || caps->n_streams > ESPIQ_MAX_SID + 1) return ESPIQ_ERR_ARG;
+    c->caps = caps;
+    c->info.uart_baud = baud;
+    c->info.flags |= caps->device_flags;
     c->link_max_payload = ESPIQ_MIN_PAYLOAD;
-    if (!c->caps || c->caps->n_streams > ESPIQ_MAX_SID + 1) return ESPIQ_ERR_ARG;
+    c->freq_corr_ppb = 0;
+    c->have_last = false;
     espiq_err_t first = ESPIQ_OK;
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
         defaults(c, sid);
@@ -120,6 +139,7 @@ espiq_err_t espiq_core_init(espiq_core_t *c, const espiq_chip_t *chip, const esp
         espiq_err_t e = ESPIQ_OK;
         if (chip->tune) e = chip->tune(sid, st->freq_hz, 0, &st->freq_hz);
         if (e == ESPIQ_OK && chip->set_gain) e = chip->set_gain(sid, st->gain_cdb, st->gain_mode != 0, &st->gain_cdb);
+        if (e == ESPIQ_OK && chip->set_corrections) e = chip->set_corrections(sid, st->dc_corr, st->iq_corr);
         if (e != ESPIQ_OK && first == ESPIQ_OK) first = e;
     }
     return first;
@@ -227,6 +247,8 @@ static uint16_t cmd_get(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
 
 /* ---------- SET (5.2) ---------- */
 
+#define FREQ_CORR_MAX 100000     /* ppb; no crystal is worse */
+
 enum { CH_TUNE = 1, CH_GAIN = 2, CH_BW = 4, CH_CORR = 8, CH_ANT = 16, CH_BAND = 32, CH_DIG = 64 };
 
 static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w)
@@ -278,6 +300,9 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         if (it.key == ESPIQ_KEY_PROFILE) continue;
         if (it.scope == ESPIQ_SCOPE_DEVICE) {          /* only FREQ_CORR is writable at device scope */
             int32_t v = (int32_t)espiq_get_u32(it.value);
+            if (v < -FREQ_CORR_MAX || v > FREQ_CORR_MAX)
+                return espiq_fail(w, ESPIQ_ST_OUT_OF_RANGE, it.key, it.scope,
+                                  v < 0 ? ESPIQ_REASON_BELOW_MIN : ESPIQ_REASON_ABOVE_MAX);
             if (v != corr) corr_changed = true;
             corr = v;
             touched_dev = true;
@@ -390,9 +415,14 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         }
     }
 
-    if (corr_changed)   /* a new reference correction retunes every RX stream */
-        for (uint8_t sid = 0; sid < c->caps->n_streams; sid++)
-            if (c->caps->streams[sid].dir == 0) { ch[sid] |= CH_TUNE; touched[sid] = true; }
+    if (corr_changed)   /* like a new FREQ for every stream tuned now; an idle TX stream is tuned at its start */
+        for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
+            const espiq_stream_caps_t *s = &c->caps->streams[sid];
+            if (s->dir == 1 && !espiq_stream_active(c, sid)) continue;
+            ch[sid] |= CH_TUNE;
+            touched[sid] = true;
+            if (!is_live(s, ESPIQ_KEY_FREQ)) nonlive[sid] = true;
+        }
 
     /* final checks: the combination must be valid as a whole */
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
@@ -434,6 +464,7 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
     }
 
     /* apply: everything is valid, now the hardware */
+    const int32_t corr_before = c->freq_corr_ppb;
     c->freq_corr_ppb = corr;
     bool tx_active = false;
     for (uint8_t sid = 0; sid < c->caps->n_streams; sid++)
@@ -449,10 +480,15 @@ static uint16_t cmd_set(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t 
         if (rx && radio && (ch[sid] & CH_TUNE) && chip->tune) {
             uint64_t actual = t->freq_hz;
             /* PHY calls may wait for an interrupt. The samples of a retune are dropped anyway (9.3). */
-            if (c->run.in_loop) c->hooks.stream_interrupts(true);
+            const bool unmask = c->run.in_loop && c->hooks.stream_interrupts;
+            const espiq_rx_frames_t *frames = c->run.in_loop && c->run.continuous ? chip->rx->frames : NULL;
+            if (unmask) c->hooks.stream_interrupts(true);
+            if (frames) frames->hold(true);
             e = chip->tune(sid, t->freq_hz, corr, &actual);
-            if (c->run.in_loop) c->hooks.stream_interrupts(false);
+            if (frames) c->run.frames.newest = frames->hold(false);
+            if (unmask) c->hooks.stream_interrupts(false);
             t->freq_hz = actual;
+            if (e != ESPIQ_OK) c->freq_corr_ppb = corr_before;
         }
         if (e == ESPIQ_OK && rx && radio && (ch[sid] & CH_GAIN) && chip->set_gain)
             e = chip->set_gain(sid, t->gain_cdb, t->gain_mode != 0, &t->gain_cdb);
@@ -485,6 +521,19 @@ static bool idempotent(uint16_t op)
 {
     return op == ESPIQ_OP_PING || op == ESPIQ_OP_GET_INFO || op == ESPIQ_OP_GET_CAPS || op == ESPIQ_OP_GET ||
            op == ESPIQ_OP_REG_READ;
+}
+
+static uint16_t cmd_link_baud(espiq_core_t *c, const uint8_t *a, size_t n, espiq_iw_t *w)
+{
+    if (n < 4) return ESPIQ_ST_BAD_FRAME;
+    if (!c->hooks.link_baud) return ESPIQ_ST_NOT_SUPPORTED;
+    if (!espiq_core_idle(c)) return ESPIQ_ST_STATE;
+    const uint32_t baud = espiq_get_u32(a);
+    if (!c->chip->caps(c->info.transport, baud)) return ESPIQ_ST_OUT_OF_RANGE;
+    espiq_put_u32(w->buf, baud);
+    w->len = 4;
+    c->hooks.link_baud(baud);
+    return ESPIQ_ST_OK;
 }
 
 static void send_rsp(espiq_core_t *c, uint16_t seq, const uint8_t *payload, uint16_t len)
@@ -540,6 +589,7 @@ void espiq_core_on_frame(void *core, const espiq_frame_t *f)
     case ESPIQ_OP_REBOOT:
         st = (n >= 1 && a[0] == 0 && c->hooks.reboot) ? ESPIQ_ST_OK : (n < 1 ? ESPIQ_ST_BAD_FRAME : ESPIQ_ST_NOT_SUPPORTED);
         break;
+    case ESPIQ_OP_LINK_BAUD: st = cmd_link_baud(c, a, n, &w); break;
     default: st = ESPIQ_ST_UNKNOWN_OPCODE; break;
     }
 
@@ -575,6 +625,29 @@ void espiq_core_send_boot(espiq_core_t *c)
     espiq_put_u16(p, ESPIQ_EVT_BOOT);
     espiq_put_u32(p + 2, c->info.reset_reason);
     c->out.commit(c->out.ctx, ESPIQ_KIND_EVT, 0, 0, 6, true);
+}
+
+/* Per period of a second. Any second overlaps two of them, so it has at most the 20 events of PROTOCOL.md 8. */
+#define LOGS_MAX 10u
+
+void espiq_core_log(espiq_core_t *c, uint8_t level, const char *text)
+{
+    const uint32_t now = c->hooks.now_ms ? c->hooks.now_ms() : c->now_ms;
+    if (now - c->log_ms >= 1000u) {
+        c->log_ms = now;
+        c->logs = 0;
+    }
+    if (c->logs >= LOGS_MAX) return;
+    c->logs++;
+    size_t cap, n = strlen(text);
+    uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_EVT, &cap);
+    if (!p || cap < 3) { c->dropped_out++; return; }
+    if (n > ESPIQ_LOG_MAX) n = ESPIQ_LOG_MAX;
+    if (n > cap - 3) n = cap - 3;
+    espiq_put_u16(p, ESPIQ_EVT_LOG);
+    p[2] = level;
+    memcpy(p + 3, text, n);
+    c->out.commit(c->out.ctx, ESPIQ_KIND_EVT, 0, 0, (uint16_t)(3 + n), true);
 }
 
 bool espiq_core_len_check(void *core, uint8_t kind, uint8_t sid, uint16_t len)

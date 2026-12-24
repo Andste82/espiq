@@ -45,14 +45,16 @@ void espiq_platform_reboot(uint8_t mode)
     esp_restart();
 }
 
-void espiq_watchdog_start(uint32_t ms)
+void espiq_watchdog_start(uint32_t ms, espiq_reset_t domain)
 {
     wdt_hal_context_t c = RWDT_HAL_CONTEXT_DEFAULT();
     wdt_hal_init(&c, WDT_RWDT, 0, false);
     const uint32_t ticks = (uint32_t)((uint64_t)ms * rtc_clk_slow_freq_get_hz() / 1000u);
     wdt_hal_write_protect_disable(&c);
-    wdt_hal_config_stage(&c, WDT_STAGE0, ticks, WDT_STAGE_ACTION_RESET_SYSTEM);
+    wdt_hal_config_stage(&c, WDT_STAGE0, ticks,
+                         domain == ESPIQ_RESET_RTC ? WDT_STAGE_ACTION_RESET_RTC : WDT_STAGE_ACTION_RESET_SYSTEM);
     wdt_hal_enable(&c);
+    wdt_hal_feed(&c);                /* it may have been running already */
     wdt_hal_write_protect_enable(&c);
 }
 

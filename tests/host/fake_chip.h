@@ -7,7 +7,7 @@
 typedef struct {
     int tune, gain;
     uint64_t last_tune_hz;
-    int32_t last_gain;
+    int32_t last_gain, last_corr;
     int fail_tune;
     int snapshots, fail_snapshot;
     uint32_t last_count;

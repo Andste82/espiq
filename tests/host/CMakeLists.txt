@@ -18,7 +18,8 @@ add_library(espiq_proto STATIC ${FW}/espiq_proto/src/frame.c ${FW}/espiq_proto/s
 target_include_directories(espiq_proto PUBLIC ${FW}/espiq_proto/include)
 
 add_library(espiq_core STATIC ${FW}/espiq_core/src/core.c ${FW}/espiq_core/src/caps.c
-            ${FW}/espiq_core/src/stream.c ${FW}/espiq_core/src/tx.c)
+            ${FW}/espiq_core/src/stream.c ${FW}/espiq_core/src/rx_frames.c
+            ${FW}/espiq_core/src/tx.c)
 target_include_directories(espiq_core PUBLIC ${FW}/espiq_core/include ${FW}/espiq_hal/include)
 target_link_libraries(espiq_core PUBLIC espiq_proto espiq_dsp)
 
@@ -60,3 +61,31 @@ target_include_directories(test_tx PRIVATE ${FW}/espiq_transport/src ${FW}/bloc/
 target_compile_definitions(test_tx PRIVATE BLOC_CONFIG_HEADER="espiq_bloc_config.h")
 target_link_libraries(test_tx espiq_core)
 add_test(NAME tx COMMAND test_tx)
+
+# The UART transport, the core and engines that work on the other core, on a simulated line.
+add_executable(test_uart_link test_uart_link.c ${FW}/espiq_transport/src/uart_link.c
+               ${FW}/espiq_transport/src/frame_in.c ${FW}/espiq_transport/src/frame_out.c ${FW}/bloc/upstream/bloc.c)
+target_include_directories(test_uart_link PRIVATE ${FW}/espiq_transport/include ${FW}/espiq_transport/src
+                           ${FW}/bloc/upstream/include ${FW}/bloc/config ${FW}/espiq_platform/include)
+target_compile_definitions(test_uart_link PRIVATE BLOC_CONFIG_HEADER="espiq_bloc_config.h")
+target_link_libraries(test_uart_link espiq_core)
+add_test(NAME uart_link COMMAND test_uart_link)
+
+find_package(Threads REQUIRED)
+add_executable(test_spsc test_spsc.c)
+target_include_directories(test_spsc PRIVATE ${FW}/espiq_hal/include)
+target_link_libraries(test_spsc Threads::Threads)
+add_test(NAME spsc COMMAND test_spsc)
+
+# The receiver of the ESP32 on a simulated capture engine
+set(ESP32 ${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/chips/esp32)
+add_executable(test_esp32_rx test_esp32_rx.c ${ESP32}/rx.c ${ESP32}/rx_loop.c ${ESP32}/rx_kernels.c)
+target_include_directories(test_esp32_rx PRIVATE ${ESP32} ${FW}/espiq_hal/include)
+target_link_libraries(test_esp32_rx espiq_proto m)
+add_test(NAME esp32_rx COMMAND test_esp32_rx)
+
+# The transmitter of the ESP32 with a recorder for a converter
+add_executable(test_esp32_tx test_esp32_tx.c ${ESP32}/tx_filter.c ${ESP32}/tx_loop.c ${ESP32}/tx_kernels.c)
+target_include_directories(test_esp32_tx PRIVATE ${ESP32} ${FW}/espiq_hal/include)
+target_link_libraries(test_esp32_tx espiq_dsp m)
+add_test(NAME esp32_tx COMMAND test_esp32_tx)

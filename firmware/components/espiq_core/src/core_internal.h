@@ -27,6 +27,10 @@ void espiq_stream_announce(espiq_core_t *c, uint8_t sid, uint16_t reason);
 void espiq_stream_changed(espiq_core_t *c, uint8_t sid, bool retuned);
 void espiq_stream_restart(espiq_core_t *c, uint8_t sid);
 
+/* rx_frames.c. One run of an engine with espiq_rx_frames_t and the settings of now, until the stream ends. */
+espiq_err_t espiq_rx_frames_run(espiq_core_t *c, uint8_t sid);
+void espiq_send_sinfo(espiq_core_t *c, uint8_t sid);
+
 /* tx.c. start switches the transmitter on and enters PREBUF; the settings and the epoch are the caller's. */
 uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t prebuf, uint32_t repeat);
 void espiq_tx_stop(espiq_core_t *c);      /* transmitter off, samples released, receive streams tuned again */

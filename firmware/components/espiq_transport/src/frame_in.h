@@ -47,6 +47,11 @@ void espiq_fi_prepare(espiq_fi_t *in);
 /* Abandons a frame that is half received, before its memory is cut anew. */
 void espiq_fi_reset(espiq_fi_t *in);
 
+/* Where complete frames go, defined by the transport: espiq_core_on_frame() and espiq_core_on_blocks(), or a queue in
+ * front of them if the bytes arrive in an interrupt. deliver_frame() has the type espiq_frame_fn, core is the core. */
+void espiq_fi_deliver_frame(void *core, const espiq_frame_t *f);
+void espiq_fi_deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list);
+
 /* A block for the core (espiq_hooks_t). */
 espiq_block_t *espiq_fi_alloc(uint32_t *cap);
 void espiq_fi_release(espiq_block_t *b);

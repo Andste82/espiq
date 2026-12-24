@@ -41,6 +41,9 @@ constexpr double QUEUE_SECONDS = 1.0;     /* older samples are dropped if the ap
 constexpr size_t MTU = 1024;
 constexpr size_t TX_MTU = 8192;      /* large writes use USB best; the fastest profile needs them */
 constexpr double TX_SECONDS = 0.15;       /* samples on their way to the antenna: delay against safety */
+constexpr double TX_SECONDS_UART = 0.25;  /* the bridge and its driver hold up to 50 ms of them */
+/* The end of a stream comes behind all samples the device still holds: up to 0.9 s at 921600 baud. */
+constexpr int END_MS = 2000;
 constexpr double TX_LOWEST_DB = -40;      /* below, the 10-bit converter has no amplitude left */
 constexpr auto RETUNE_WINDOW = std::chrono::milliseconds(300);   /* a gap this soon after a retune belongs to it */
 
@@ -120,6 +123,7 @@ public:
         const auto port = args.find("port");
         const int r = espiq_open(&dev_, port == args.end() ? nullptr : port->second.c_str());
         if (r == ESPIQ_E_BUSY) throw std::runtime_error("ESPIQ: the device is in use by another program");
+        if (r == ESPIQ_E_BAUD) throw std::runtime_error("ESPIQ: the port cannot do this baud rate");
         if (r) throw std::runtime_error("ESPIQ: no device found (" + std::to_string(r) + ")");
         try {
             info_ = describe(dev_);
@@ -601,7 +605,8 @@ private:
         uint16_t st = 0;
         Lock lock(*this);
         espiq_tx_start_t start = {};
-        start.fill = start.prebuf = prebuf_ = static_cast<uint32_t>(profile(side_[SOAPY_SDR_TX]).rate * TX_SECONDS);
+        start.fill = start.prebuf = prebuf_ = static_cast<uint32_t>(
+            profile(side_[SOAPY_SDR_TX]).rate * (espiq_baud(dev_) ? TX_SECONDS_UART : TX_SECONDS));
         failed_ = false;
         underrun_ = false;
         const int r = espiq_tx_start(dev_, side_[SOAPY_SDR_TX].sid, &start, &st);
@@ -656,7 +661,7 @@ private:
         uint16_t st;
         Lock lock(*this);
         espiq_tx_stop(dev_, side_[SOAPY_SDR_TX].sid, &st);
-        espiq_tx_poll(dev_, 500);
+        espiq_tx_poll(dev_, END_MS);
     }
 
     void read_loop()
@@ -700,7 +705,7 @@ private:
         Lock lock(*this);
         if (!espiq_rx_active(dev_)) return;
         espiq_rx_stop(dev_, side_[SOAPY_SDR_RX].sid, &st);
-        espiq_rx_poll(dev_, 500);              /* the queued samples and the final report */
+        espiq_rx_poll(dev_, END_MS);           /* the queued samples and the final report */
     }
 
     espiq_dev_t *dev_ = nullptr;
@@ -747,7 +752,8 @@ SoapySDR::KwargsList find(const SoapySDR::Kwargs &args)
         espiq_dev_t *d;
         const int r = espiq_open(&d, p.c_str());
         if (r == ESPIQ_E_OK) {
-            known[p] = describe(d);
+            const SoapySDR::Kwargs k = describe(d);
+            known[p] = known[k.at("port")] = k;      /* the port's name gains the baud rate it was found at */
             espiq_close(d);
         } else if (r != ESPIQ_E_BUSY || !known.count(p)) {
             continue;
