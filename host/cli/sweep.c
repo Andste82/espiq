@@ -20,6 +20,7 @@
 #define MAX_STEPS 512
 #define TRIES     5              /* a UART line can lose a frame: then the snapshot is taken again */
 #define SILENCE   10             /* polls of 200 ms without a sample: the device is gone */
+#define LO_STEP   1000.0         /* Hz; no device tunes more coarsely */
 #define HOLE_HZ   100e3          /* around the LO, at least; and at least 3 bins */
 
 typedef struct {
@@ -31,11 +32,10 @@ typedef struct {
 
 /* What the capabilities say about the chosen snapshot profile. */
 typedef struct {
-    uint8_t sid;
     uint16_t id;
     double rate, usable, full;
-    uint32_t multiple, longest;
-    double lo_min, lo_max, lo_step;
+    uint32_t longest;
+    double lo_min, lo_max;
 } device_t;
 
 typedef struct { int16_t *iq; size_t room; } sink_t;
@@ -72,60 +72,45 @@ static int parse(int argc, char **argv, options_t *o)
     return 0;
 }
 
-/* The widest snapshot profile, of equally wide ones the one with the best alias rejection; and the band that has the
- * middle of the wanted span, or the first one. */
+/* The widest snapshot profile, of equally wide ones the one with the highest rate: less folds into its band. And the
+ * band that has the middle of the wanted span, or the first one. */
 static int learn(espiq_dev_t *d, const options_t *o, device_t *dev)
 {
-    static uint8_t items[65536];
+    uint8_t items[1024];
     size_t n;
-    int r = espiq_get_info(d, items, sizeof items, &n);
-    if (!r) r = espiq_get_caps(d, items, sizeof items, &n);
-    if (r) { fprintf(stderr, "no capabilities: %d\n", r); return 1; }
-    int sid = -1, band = -1, bands = 0;
+    const int r = espiq_get_info(d, items, sizeof items, &n);
+    if (r) { fprintf(stderr, "GET_INFO failed: %d\n", r); return 1; }
     double nearest = INFINITY;
+    bool found = false;
     espiq_ir_t ir;
     espiq_item_t it;
     espiq_ir_init(&ir, items, n);
     while (espiq_ir_next(&ir, &it)) {
         const uint8_t *v = it.value;
-        if (it.key == ESPIQ_CAP_STREAM && it.len >= 1 && v[0] == 0 && sid < 0) sid = it.scope;
-        if (it.key != ESPIQ_CAP_FREQ_RANGE || it.scope != sid || it.len < 28) continue;
-        const double lo = (double)espiq_get_u64(v), hi = (double)espiq_get_u64(v + 8), mid = (o->start + o->stop) / 2;
-        const double off = !o->stop ? bands : mid < lo ? lo - mid : mid > hi ? mid - hi : 0;
-        if (off < nearest) {
-            nearest = off;
-            band = bands;
-            dev->lo_min = lo;
-            dev->lo_max = hi;
-            dev->lo_step = espiq_get_u32(v + 24) ? espiq_get_u32(v + 24) : 1;
+        if (it.scope != ESPIQ_SID_RX) continue;
+        if (it.key == ESPIQ_CAP_LEVEL && it.len >= 5 && v[0] == ESPIQ_FMT_CI16)
+            dev->full = (int32_t)espiq_get_u32(v + 1);
+        if (it.key == ESPIQ_CAP_FREQ_RANGE && it.len >= 16) {
+            const double lo = (double)espiq_get_u64(v), hi = (double)espiq_get_u64(v + 8);
+            const double mid = o->stop ? (o->start + o->stop) / 2 : 0;
+            const double off = mid < lo ? lo - mid : mid > hi ? mid - hi : 0;
+            if (off < nearest) {
+                nearest = off;
+                dev->lo_min = lo;
+                dev->lo_max = hi;
+            }
         }
-        bands++;
-    }
-    bool found = false, own_level = false;
-    unsigned alias = 0;
-    espiq_ir_init(&ir, items, n);
-    while (espiq_ir_next(&ir, &it)) {
-        const uint8_t *v = it.value;
-        if (it.scope != sid) continue;
-        if (it.key == ESPIQ_CAP_LEVEL && it.len >= 6 && v[1] == ESPIQ_FMT_CI16 && !own_level &&
-            (v[0] == band || v[0] == ESPIQ_BAND_ALL)) {
-            dev->full = (int32_t)espiq_get_u32(v + 2);
-            own_level = v[0] == band;
-        }
-        if (it.key != ESPIQ_CAP_PROFILE || it.len < ESPIQ_PROFILE_FIXED_LEN) continue;
-        const double usable = espiq_get_u32(v + 10);
-        if (!(espiq_get_u16(v + 16) & ESPIQ_PF_SNAPSHOT) || !(v[18] & 1u << ESPIQ_FMT_CI16) || band < 0 ||
-            !(espiq_get_u16(v + 42) & 1u << band)) continue;
-        const bool worse = usable < dev->usable || (usable == dev->usable && espiq_get_u16(v + 14) <= alias);
+        if (it.key != ESPIQ_CAP_PROFILE || it.len < ESPIQ_PROFILE_LEN) continue;
+        const uint32_t longest = espiq_get_u32(v + 15);
+        const double usable = espiq_get_u32(v + 10), rate = (double)espiq_get_u32(v + 2) / espiq_get_u32(v + 6);
+        if (!longest || !(v[14] & 1u << ESPIQ_FMT_CI16)) continue;
+        const bool worse = usable < dev->usable || (usable == dev->usable && rate <= dev->rate);
         if (o->profile >= 0 ? o->profile != espiq_get_u16(v) : found && worse) continue;
         found = true;
-        alias = espiq_get_u16(v + 14);
-        dev->sid = (uint8_t)sid;
         dev->id = espiq_get_u16(v);
-        dev->rate = (double)espiq_get_u32(v + 2) / espiq_get_u32(v + 6);
+        dev->rate = rate;
         dev->usable = usable;
-        dev->multiple = espiq_get_u16(v + 22) ? espiq_get_u16(v + 22) : 1;
-        dev->longest = espiq_get_u32(v + 24);
+        dev->longest = longest;
     }
     if (!found) {
         fprintf(stderr, o->profile >= 0 ? "profile %ld is no ci16 snapshot profile of this device\n"
@@ -141,7 +126,7 @@ static int set(espiq_dev_t *d, const espiq_iw_t *w, const uint8_t *buf)
     uint8_t items[1024];
     size_t n;
     uint16_t st = 0;
-    const int r = espiq_set(d, 0, buf, w->len, items, sizeof items, &n, &st);
+    const int r = espiq_set(d, buf, w->len, items, sizeof items, &n, &st);
     if (r || st) fprintf(stderr, "SET failed: %d, %s\n", r, espiq_status_name(st));
     return r || st;
 }
@@ -151,10 +136,10 @@ static int configure(espiq_dev_t *d, const options_t *o, const device_t *dev)
     uint8_t buf[64];
     espiq_iw_t w;
     espiq_iw_init(&w, buf, sizeof buf);
-    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, dev->sid); espiq_iw_u16(&w, dev->id); espiq_iw_end(&w);
-    espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, dev->sid); espiq_iw_u8(&w, ESPIQ_FMT_CI16); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, ESPIQ_SID_RX); espiq_iw_u16(&w, dev->id); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, ESPIQ_SID_RX); espiq_iw_u8(&w, ESPIQ_FMT_CI16); espiq_iw_end(&w);
     if (!isnan(o->gain)) {
-        espiq_iw_begin(&w, ESPIQ_KEY_GAIN, dev->sid);
+        espiq_iw_begin(&w, ESPIQ_KEY_GAIN, ESPIQ_SID_RX);
         espiq_iw_i32(&w, (int32_t)lround(o->gain * 100));
         espiq_iw_end(&w);
     }
@@ -163,18 +148,18 @@ static int configure(espiq_dev_t *d, const options_t *o, const device_t *dev)
 }
 
 /* count samples at lo; *real is where the device really is. */
-static int snapshot(espiq_dev_t *d, const device_t *dev, double lo, uint64_t count, sink_t *s, double *real)
+static int snapshot(espiq_dev_t *d, double lo, uint64_t count, sink_t *s, double *real)
 {
     uint8_t buf[16];
     espiq_iw_t w;
     espiq_iw_init(&w, buf, sizeof buf);
-    espiq_iw_begin(&w, ESPIQ_KEY_FREQ, dev->sid); espiq_iw_u64(&w, (uint64_t)llround(lo)); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_FREQ, ESPIQ_SID_RX); espiq_iw_u64(&w, (uint64_t)llround(lo)); espiq_iw_end(&w);
     if (set(d, &w, buf)) return 1;
     const espiq_rx_status_t *q = espiq_rx_status(d);
     for (int t = 0; t < TRIES; t++) {
         uint16_t st = 0;
-        int r = espiq_rx_start(d, dev->sid, count, on_samples, s, &st);
-        if (r || st) { fprintf(stderr, "STREAM_START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
+        int r = espiq_rx_start(d, count, on_samples, s, &st);
+        if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
         for (int silent = 0; !r && espiq_rx_active(d) && silent < SILENCE;) {
             const uint64_t before = q->next;
             r = espiq_rx_poll(d, 200);
@@ -183,7 +168,7 @@ static int snapshot(espiq_dev_t *d, const device_t *dev, double lo, uint64_t cou
         if (r) { fprintf(stderr, "receiving failed: %d\n", r); return 1; }
         *real = (double)q->freq_hz;
         if (q->state == ESPIQ_STATE_ENDED && q->received == count && !q->gaps && !q->bad_frames) return 0;
-        if (espiq_rx_active(d)) espiq_rx_stop(d, dev->sid, &st);
+        if (espiq_rx_active(d)) espiq_stop(d, &st);
     }
     fprintf(stderr, "no complete snapshot at %.3f MHz in %d tries: the line loses too much\n", lo / 1e6, TRIES);
     return 1;
@@ -210,14 +195,13 @@ int cmd_sweep(espiq_dev_t *d, int argc, char **argv)
     device_t dev = {0};
     int r = parse(argc, argv, &o);
     if (r) return r;
-    for (uint8_t s = 0; s < 2; s++) { uint16_t st; espiq_rx_stop(d, s, &st); }    /* left by an earlier host */
     if (learn(d, &o, &dev)) return 1;
 
     size_t n = 16;
     while (dev.rate / (double)n > o.bin * 1.0001) n *= 2;
     const double width = dev.rate / (double)n;
     const sweep_reach_t reach = {.half = dev.usable / 2, .hole = fmax(HOLE_HZ, 3 * width), .lo_min = dev.lo_min,
-                                 .lo_max = dev.lo_max, .lo_step = dev.lo_step};
+                                 .lo_max = dev.lo_max, .lo_step = LO_STEP};
     if (n > dev.longest) {
         size_t most = 16;
         while (most * 2 <= dev.longest) most *= 2;
@@ -227,11 +211,10 @@ int cmd_sweep(espiq_dev_t *d, int argc, char **argv)
     }
     size_t blocks = (size_t)o.blocks;
     if (blocks > dev.longest / n) blocks = dev.longest / n;
-    uint64_t count = (n * blocks + dev.multiple - 1) / dev.multiple * dev.multiple;
-    if (count > dev.longest) count = n * blocks;
+    const uint64_t count = n * blocks;
 
     /* Without -f: all that the band shows. */
-    const double margin = 2 * dev.lo_step;
+    const double margin = 2 * LO_STEP;
     if (!o.stop) { o.start = dev.lo_min - reach.half + margin; o.stop = dev.lo_max + reach.half - margin; }
     const size_t bins = (size_t)floor((o.stop - o.start) / width + 1e-6);
     double lo[MAX_STEPS];
@@ -262,7 +245,7 @@ int cmd_sweep(espiq_dev_t *d, int argc, char **argv)
     while (!r && !interrupted && (!o.sweeps || done < o.sweeps)) {
         for (int s = 0; s < steps && !r && !interrupted; s++) {
             double real = lo[s];
-            r = snapshot(d, &dev, lo[s], count, &sink, &real);
+            r = snapshot(d, lo[s], count, &sink, &real);
             if (!r) r = spectrum(sink.iq, n, blocks, dev.full, power) != 0;
             for (size_t k = 0; k < bins && !r; k++) {
                 if (from[k] != s) continue;

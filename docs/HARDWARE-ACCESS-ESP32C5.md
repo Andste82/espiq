@@ -604,8 +604,7 @@ of the frame size in use, and the queue hands exactly these to the FIFO. There a
   no sample in profiles 0, 4 and 5.
 
 After a pause the backlog can only shrink with what USB carries beyond the stream. Profile 6 uses 0.83 of ≈ 0.85 MB/s,
-so its backlog shrinks slowly, and several pauses of the host in a row can fill the queue: samples are lost then. It is
-marked experimental for that reason.
+so its backlog shrinks slowly, and several pauses of the host in a row can fill the queue: samples are lost then.
 
 ### 8.7 Weak spot of the CIC2
 
@@ -635,7 +634,8 @@ line there, the value is the noise. Variant 2 is the chain of profile 0. Pass ba
 1. Every halfband variant brings the folds into the usable band to ≤ −41 dB. What remains is the analog filter at
    ±20 MHz (≈ −38.5 dB), which no digital filter changes.
 2. The variants differ only in the transition band, which folds outside the usable band. So the shortest one is used.
-3. → capability, **profile 0** at 78.125 kSa/s: `usable_bw` 62.5 kHz, `alias_cdb` 3850. CIC2 alone would have ≈ 1100.
+3. → capability, **profile 0** at 78.125 kSa/s: `usable_bw` 62.5 kHz. Alias rejection 38.5 dB; CIC2 alone
+   would have ≈ 11 dB.
 
 5500 MHz behaves alike as far as its higher noise shows it (≈ −30 dB). [HW]
 
@@ -653,8 +653,8 @@ line there, the value is the noise. Variant 2 is the chain of profile 0. Pass ba
 | +20.02 / −19.98 MHz → +20 kHz | −37.5 / −44.8 | −40.5 / −45.5 |
 
 The worst measured fold with `fir` 4 is the CIC2 R = 64 at +270 kHz (−31.9 dB; −30.2 dB expected at the ±48 kHz
-band edge). → capability: `fir` 4 at 156.25 kSa/s ci8: `usable_bw` 96 kHz, `alias_cdb` ≈ 3000; CIC2 alone:
-`alias_cdb` ≈ 1700 (folding from +110 kHz at −17 dB).
+band edge). → capability: `fir` 4 at 156.25 kSa/s ci8: `usable_bw` 96 kHz. Alias rejection ≈ 30 dB; CIC2
+alone: ≈ 17 dB (folding from +110 kHz).
 
 ### 8.9 Continuous RX in ESPIQ
 
@@ -666,13 +666,13 @@ by the clock (3.6) and advance the sample index, so a gap is visible to the host
 |---|---|---|
 | 0 (78.125 kSa/s ci16) | 67.5 % | 100 000 (without) |
 | 1 (156.25 kSa/s ci8) | 68.0 % | 138 000 |
-| 4 (156.25 kSa/s ci16, experimental) | 70.3 % | 128 000 |
-| 5 (312.5 kSa/s ci8, experimental) | 76 % | 153 000 |
-| 6 (416.667 kSa/s ci8, experimental) | 91.5 % | 129 000 |
+| 4 (156.25 kSa/s ci16) | 70.3 % | 128 000 |
+| 5 (312.5 kSa/s ci8) | 76 % | 153 000 |
+| 6 (416.667 kSa/s ci8) | 91.5 % | 129 000 |
 
 All [HW]. The load is the CPU time from a harvest's start to its end without the waiting for the BitScrambler, during
 which the transport is served. In profile 6 the FIFO is filled mostly inside that time, in the others mostly outside.
-`DATA_CRC` adds ≈ 2 percentage points in profiles 0 and 1.
+A `pcrc` in every `DATA` frame adds ≈ 2 percentage points in profiles 0 and 1.
 
 - **No sample is lost or doubled at the bank hand-offs:** 12.0000 cycles per word over 74.6 million words, and the phase
   of a carrier steps by less than 0.5 samples at every hand-off (mean −0.005, sd 0.13). [HW]
@@ -743,6 +743,9 @@ output runs in a timer interrupt (10.9). [HW]
   caller. So write `USB_SERIAL_JTAG.ep1.val` directly, up to 64 bytes after one `txfifo_writable()`: ≈ 25 cycles per
   byte. It is safe if every write ends with a flush: the FIFO then reports room only after the host fetched all of it.
   [HW]
+- **After a full packet of 64 bytes send an empty one if nothing else follows:** `txfifo_flush()` with nothing written, as
+  soon as the FIFO is writable. The host's driver holds a full packet back until a shorter one comes; the last answer of
+  a stream then waits until the host sends again. The vendor driver does this by itself. [HW]
 - RX direction: `usb_serial_jtag_ll_read_rxfifo(buf, n)`. **Reading 64 bytes at once costs ≈ 5 500 cycles (≈ 86 cycles
   per byte)**, which at 1 MS/s pacing delays 23 output slots. Read **1 byte per output slot** (≈ 86 of ≈ 210 spare
   cycles). An empty poll costs ≈ 28 cycles.
@@ -760,7 +763,7 @@ output runs in a timer interrupt (10.9). [HW]
 | driver `usb_serial_jtag_write_bytes` of a 32-byte status from a hot loop | up to 18 000 cycles, plus long after-effects: unusable in a paced loop | [HW] |
 | ESPIQ firmware, BLOC `bloc_alloc` + `bloc_set_len` + `bloc_add_header` + `bloc_release` (1036-byte blocks, code in flash) | mean 87, max 836 cycles (first call: cache miss); ≈ 400 bytes of code for the functions used | [HW] |
 | ESPIQ frame header (`espiq_frame_finish`, CRC-8) | ≈ 100 cycles | [HW] |
-| ESPIQ CRC-32 over 1024 bytes (4-bit table, 64 bytes) | 16 500 cycles ≈ 16 cycles/byte: too slow for `DATA_CRC` in the fast profiles | [HW] |
+| ESPIQ CRC-32 over 1024 bytes (4-bit table, 64 bytes) | 16 500 cycles ≈ 16 cycles/byte: too slow for the samples of the fast profiles | [HW] |
 | ESPIQ `PING` round trip, host → C5 → host (driver mode) | mean 0.77 ms, max 1.35 ms | [HW] |
 
 ---
@@ -942,7 +945,7 @@ chain on. [HW]
 ### 10.8 Rules for a stream from the host
 
 - **The device reports credit, the host obeys.** Without it a full ring stops reading and bytes are lost; a host cannot
-  pace evenly enough by its own clock. (`PROTOCOL.md` 10) [HW]
+  pace evenly enough by its own clock. (`PROTOCOL.md` 7.2) [HW]
 - **The samples for the output lie in SRAM, not in PSRAM.** With owner = 0 a bank is fast SRAM (342 cycles to write 256
   B, 289 to read); PSRAM cannot keep up (2.6). [HW]
 - **Reading USB must not delay the output.** Reading 64 bytes takes ≈ 5 500 cycles with the vendor function (9.3). In a
@@ -991,10 +994,10 @@ Profiles 2 (20 MSa/s) and 3 (80 MSa/s) are loops (10.4). The 20 MSa/s loop is do
 | Mirror image (receiver included, 10.5) | −31…−33 dBc | −34…−38 dBc |
 | Strongest image at a multiple of the rate, within ± 1 MHz | ≤ −45 dBc | ≤ −45 dBc |
 
-The level follows `DIG_GAIN` within ≈ 1 dB per 6 dB step.
+The level follows `GAIN` within ≈ 1 dB per 6 dB step.
 
 **Images of profile 6.** Its short ramps leave images at ± 3.333 MHz: −27 dBc for a tone at 160 kHz (band edge 166.7
-kHz), −26 dBc calculated. `alias_cdb` is therefore 2600. For the other streams it is calculated (3100) [Open].
+kHz), −26 dBc calculated. For the other streams −31 dBc is calculated [Open].
 
 **The host has to write at least 16 KiB at a time in profile 6.** Every `write()` ends with a USB packet that is not
 full. With 2 KiB per write only ≈ 409 of 416.7 kSa/s arrive and the device runs dry after 6–8 s; from 8 KiB on its
@@ -1004,7 +1007,7 @@ depend on it.
 **After an underrun the host leaves a gap.** Profile 6 uses ≈ 90 % of the port, so it cannot catch up. `libespiq` jumps
 ahead by half a reserve, and the device plays zeros meanwhile.
 
-**Switching off.** The transmitter goes off on stop, on a fault, when nothing comes from the host (`PROTOCOL.md` 10.4;
+**Switching off.** The transmitter goes off on stop, on a fault, when nothing comes from the host (`PROTOCOL.md` 7.4;
 the carrier is gone within 0.8 s after the host process dies) and by the RWDT, which also ends a loop.
 
 → capability: tx stream from the host up to 416.7 kSa/s ci8 or 156.25 kSa/s ci16, output at 40 MSa/s.
@@ -1119,8 +1122,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | BLE packet TX | no | §11.1 [HW] |
 | Safety | RTC watchdog reset works with IRQs masked and stops the carrier | §2.7 [HW] |
 
-→ capability: two `CAP_FREQ_RANGE` items per stream (one per band); profiles claim a band only after their fold and
-alias tests ran in it (8.9).
+→ capability: two `CAP_FREQ_RANGE` items per stream (one per band).
 
 ---
 

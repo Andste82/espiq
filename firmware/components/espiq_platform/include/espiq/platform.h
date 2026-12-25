@@ -30,8 +30,8 @@ static inline uint32_t espiq_cycles(void) { return esp_cpu_get_cycle_count(); }
 static inline uint32_t espiq_irq_mask(void) { return portSET_INTERRUPT_MASK_FROM_ISR(); }
 static inline void espiq_irq_restore(uint32_t state) { portCLEAR_INTERRUPT_MASK_FROM_ISR(state); }
 
-/* Fills the chip-independent part of the device information: chip id and revision, firmware and build strings,
- * serial (base MAC), reference clock, boot id (random, never 0), reset reason. Called once at boot. */
+/* Fills the chip-independent part of the device information: chip id and revision, firmware version, serial
+ * (base MAC). Called once at boot. */
 void espiq_platform_info(espiq_device_info_t *info);
 
 /* The RTC watchdog for everything that radiates: resets the chip, and with it the transmitter, if it is not fed for ms.
@@ -41,8 +41,8 @@ void espiq_watchdog_start(uint32_t ms, espiq_reset_t domain);
 void espiq_watchdog_feed(void);
 void espiq_watchdog_stop(void);
 
-/* Resets the chip (mode 0). Does not return. */
-void espiq_platform_reboot(uint8_t mode);
+/* Resets the chip. Does not return. */
+void espiq_platform_reboot(void);
 
 #else
 

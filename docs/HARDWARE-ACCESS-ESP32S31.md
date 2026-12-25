@@ -564,7 +564,7 @@ channel OFF; mute.
 
 Constraint: `period ≥ duration + 25 µs`.
 
-→ capability: periodic TX bursts (period ≥ duration + 25 µs). Not in protocol 1.0; a later minor version adds a profile flag for it (`PROTOCOL.md` 10.5).
+→ capability: periodic TX bursts (period ≥ duration + 25 µs). Not in the protocol.
 
 ### 5.5 Continuous TX by gate rotation (hypothesis)
 

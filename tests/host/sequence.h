@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  * Plays the commands of a sequence of tests/vectors to a core and compares its answers: seq, opcode and status. The
- * results depend on the device. skip: a command that the simulated device has to answer in another way. */
+ * results depend on the device. */
 #ifndef ESPIQ_TEST_SEQUENCE_H
 #define ESPIQ_TEST_SEQUENCE_H
 
@@ -11,7 +11,7 @@
 
 typedef struct { uint32_t seq; uint16_t op, status; } answer_t;
 
-static inline void play_sequence(const char *path, const char *skip, answer_t (*send)(const uint8_t *frame, size_t n))
+static inline void play_sequence(const char *path, answer_t (*send)(const uint8_t *frame, size_t n))
 {
     static char line[8192];
     static uint8_t bytes[4096];
@@ -26,7 +26,7 @@ static inline void play_sequence(const char *path, const char *skip, answer_t (*
         const bool command = !strncmp(name, "cmd_", 4);
         unsigned v;
         size_t n = 0;
-        if ((!command && strncmp(name, "rsp_", 4)) || !strcmp(name + 4, skip)) continue;
+        if (!command && strncmp(name, "rsp_", 4)) continue;
         for (; sscanf(hex + 2 * n, "%2x", &v) == 1; n++) bytes[n] = (uint8_t)v;
         if (command) { a = send(bytes, n); continue; }
         CHECK_EQ(a.seq, espiq_get_u16(bytes + 4));
@@ -35,7 +35,7 @@ static inline void play_sequence(const char *path, const char *skip, answer_t (*
         answers++;
     }
     fclose(f);
-    CHECK_EQ(answers, 8);
+    CHECK_EQ(answers, 6);
 }
 
 #endif

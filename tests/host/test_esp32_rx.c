@@ -2,7 +2,8 @@
  *
  * The receiver of the ESP32 (firmware/chips/esp32/rx.c, rx_loop.c) on a simulated dump engine with its two banks.
  * The reference filters the whole input in one piece, so it knows nothing of banks, turns and frames: every sample the
- * receiver delivers has to equal the reference at its index, whatever happened before.
+ * receiver delivers has to equal the reference at its index, whatever happened before, but for the slowly moving mean
+ * that the receiver takes away.
  */
 #include <math.h>
 #include <string.h>
@@ -22,7 +23,7 @@
 /* ---------- parts of the chip that are not under test ---------- */
 
 volatile bool e32_core1_stop;
-volatile uint8_t e32_dc_mode, e32_gain_changes;
+volatile uint8_t e32_gain_changes;
 static uint8_t filter;
 bool e32_core1_busy(void) { return false; }
 void e32_core1_run(void (*loop)(void)) { CHECK(loop == e32_rx_loop); e32_core1_stop = false; }
@@ -131,8 +132,6 @@ static void make_reference(uint32_t turns)
     }
 }
 
-static int32_t clip(int64_t v, int32_t top) { return (int32_t)(v > top ? top : v < -top - 1 ? -top - 1 : v); }
-
 static int32_t plain_fir(const int16_t *x, int64_t from, const int16_t *h, uint32_t taps, uint32_t shift)
 {
     int64_t sum = 0;
@@ -174,8 +173,33 @@ static struct {
     bool seen;
     bool compare;
     uint32_t paused;                   /* turns core 0 sleeps */
+    /* the mean the receiver takes away, as the last sample showed it */
+    int32_t mean[2];
+    uint32_t unknown[2];               /* samples since then; 0: not seen at all */
+    uint32_t age;                      /* samples in it, at least */
 } got;
 static const espiq_rx_frames_t *engine;
+
+/* One rail: the reference y, raw * 512, and what arrived. The mean may move from sample to sample by no more than its
+ * filter allows; a wrong sample would move it by far more. */
+static bool plausible(int rail, int32_t y, int32_t v)
+{
+    const int32_t step = e32_rx_cfg.ci8 ? 256 : 16, most = e32_rx_cfg.ci8 ? 127 : 32767;
+    /* it weighs a sample with 1 / age, in powers of two */
+    const uint32_t memory = 1u << e32_rx_cfg.dc_log2,
+        age = got.age < memory ? 1u << (31 - __builtin_clz(got.age)) : memory;
+    const int32_t mean = y - v * step, reach = 400 * 512;             /* no input is further from its mean */
+    const int64_t slack = 3 * step / 2 + (int64_t)got.unknown[rail] * reach / age;
+    const bool known = got.unknown[rail] != 0;
+    if (v >= most || v <= -most) {                                    /* cut: only a bound */
+        if (known) got.unknown[rail]++;
+        return !known || (v > 0 ? mean >= got.mean[rail] - slack : mean <= got.mean[rail] + slack);
+    }
+    const bool ok = !known || llabs((int64_t)mean - got.mean[rail]) <= slack;
+    got.mean[rail] = mean;
+    got.unknown[rail] = 1;
+    return ok;
+}
 
 static void check_block(espiq_block_t *b)
 {
@@ -189,6 +213,8 @@ static void check_block(espiq_block_t *b)
         got.lost += gap;
         if (gap > got.largest) got.largest = gap;
     }
+    if (!got.seen || b->first != got.number) got.age = e32_rx_cfg.turn / e32_rx_cfg.d;      /* a new mean */
+    if (!got.seen || b->index != (uint32_t)got.next) got.unknown[0] = got.unknown[1] = 0;
     got.seen = true;
     got.next = b->index + b->n;
     got.samples += b->n;
@@ -198,13 +224,11 @@ static void check_block(espiq_block_t *b)
     for (uint32_t k = 0; got.compare && k < b->n; k++) {
         const int32_t i = reference(false, got.base + b->index + k);
         const int32_t q = reference(true, got.base + b->index + k);
-        if (e32_rx_cfg.ci8) {
-            wrong += (int8_t)p[2 * k] != clip((i + 128) >> 8, 127) || (int8_t)p[2 * k + 1] != clip((q + 128) >> 8, 127);
-        } else {
-            int16_t v[2];
-            memcpy(v, p + 4 * k, 4);
-            wrong += v[0] != clip((i + 8) >> 4, 32767) || v[1] != clip((q + 8) >> 4, 32767);
-        }
+        int16_t v[2];
+        if (e32_rx_cfg.ci8) { v[0] = (int8_t)p[2 * k]; v[1] = (int8_t)p[2 * k + 1]; }
+        else memcpy(v, p + 4 * k, 4);
+        wrong += !plausible(0, i, v[0]) || !plausible(1, q, v[1]);
+        got.age++;
     }
     CHECK_EQ(wrong, 0);
 }
@@ -318,7 +342,6 @@ static void test_gap_free(void)
 {
     signal_at = sig_mixed;
     make_reference(140);
-    e32_dc_mode = 1;
     for (uint32_t r = 0; r < N_RATES; r++) {
         BEGIN(r, 130);
         e32_rx_loop();
@@ -343,7 +366,6 @@ static void test_overrun(void)
 {
     signal_at = sig_mixed;
     make_reference(140);
-    e32_dc_mode = 1;
     for (uint32_t r = 0; r < N_RATES; r++)
         for (uint32_t k = 0; k < 16; k++) {
             BEGIN(r, 60);
@@ -367,7 +389,6 @@ static void test_starved(void)
 {
     signal_at = sig_mixed;
     make_reference(560);
-    e32_dc_mode = 1;
     for (uint32_t r = 4; r < N_RATES; r++) {
         if (rates[r].frame < 100) continue;
         BEGIN(r, 550);
@@ -408,7 +429,6 @@ static void test_tune(void)
 {
     signal_at = sig_mixed;
     make_reference(140);
-    e32_dc_mode = 1;
     for (uint32_t r = 0; r < N_RATES; r++)
         for (hold_longer = 0; hold_longer < 2; hold_longer++)
             for (uint32_t seed = 0; seed < 4; seed++) {
@@ -456,7 +476,6 @@ static void test_levels(void)
     /* nothing in, nothing out */
     signal_at = sig_zero;
     make_reference(60);
-    e32_dc_mode = 1;
     BEGIN(5, 60);
     e32_rx_loop();
     end();
@@ -470,10 +489,9 @@ static void test_levels(void)
         end();
         CHECK(abs(reference(false, 500) + 512 * 512) <= 1 && abs(reference(true, 500) - 511 * 512) <= 1);
     }
-    /* DC_CORR 2: a tone on a large offset */
+    /* a tone on a large offset */
     signal_at = sig_mixed;
     for (uint32_t r = 5; r < 7; r++) {
-        e32_dc_mode = 2;
         BEGIN(r, TURNS_MAX);
         got.compare = false;
         each_turn = core0_dc;
@@ -541,7 +559,6 @@ static void test_faults(void)
 {
     signal_at = sig_mixed;
     make_reference(60);
-    e32_dc_mode = 1;
     const espiq_profile_t p = {.rate_num = 100000, .rate_den = 1};
     const espiq_rx_frames_cfg_t cfg = {.format = ESPIQ_FMT_CI16, .frame_samples = 256};
     CHECK_EQ(engine->start(&p, &cfg), ESPIQ_ERR_NOT_SUPPORTED);

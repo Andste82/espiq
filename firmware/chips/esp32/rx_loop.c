@@ -60,7 +60,7 @@ static uint32_t waste[E32_TURN_CIC / 7u + 1u];         /* samples nobody gets */
 
 /* ---------- samples ---------- */
 
-/* DC_CORR 2: v = y - mean; the mean follows with 1 / 2^dc_log2, at first faster, as the plain average of what it has
+/* v = y - mean; the mean follows with 1 / 2^dc_log2, at first faster, as the plain average of what it has
  * seen. The sum may wrap on the way, its result cannot: it lies between the old mean and y. */
 static inline __attribute__((always_inline)) int32_t remove_dc(int32_t y, int32_t *acc, uint32_t log2, uint32_t rise)
 {
@@ -96,7 +96,7 @@ static void E32_CORE1 first_filter(void)
 
 /* n samples at one whole filter each, from input pos of the last filter on. y is raw * 512: ci16 is raw * 32, ci8
  * raw * 2. */
-static inline __attribute__((always_inline)) void convert(uint32_t pos, uint32_t n, void *dst, bool ci8, bool dc)
+static inline __attribute__((always_inline)) void convert(uint32_t pos, uint32_t n, void *dst, bool ci8)
 {
     const uint32_t quads = e32_rx_cfg.taps / 4u, d = e32_rx_cfg.d, log2 = e32_rx_cfg.dc_log2, most = 1u << log2;
     const int16_t *const xi = e32_rx_cfg.first_taps ? mid_i : cic_i;
@@ -107,12 +107,10 @@ static inline __attribute__((always_inline)) void convert(uint32_t pos, uint32_t
     uint16_t *out8 = dst;
     for (; n; n--, pos += d) {
         int32_t i = fir_at(xi, pos, e32_rx_last, quads, 12), q = fir_at(xq, pos, e32_rx_last, quads, 12);
-        if (dc) {
-            const uint32_t rise = log2 - (31u - (uint32_t)__builtin_clz(seen));
-            i = remove_dc(i, &dc_i, log2, rise);
-            q = remove_dc(q, &dc_q, log2, rise);
-            if (seen < most) seen++;
-        }
+        const uint32_t rise = log2 - (31u - (uint32_t)__builtin_clz(seen));
+        i = remove_dc(i, &dc_i, log2, rise);
+        q = remove_dc(q, &dc_q, log2, rise);
+        if (seen < most) seen++;
         if (ci8) {
             i = limit((i + 128) >> 8, 127);
             q = limit((q + 128) >> 8, 127);
@@ -128,16 +126,14 @@ static inline __attribute__((always_inline)) void convert(uint32_t pos, uint32_t
     s.seen = seen;
 }
 
-static void E32_CORE1 __attribute__((noinline)) convert16(uint32_t pos, uint32_t n, void *dst, bool dc)
+static void E32_CORE1 __attribute__((noinline)) convert16(uint32_t pos, uint32_t n, void *dst)
 {
-    if (dc) convert(pos, n, dst, false, true);
-    else convert(pos, n, dst, false, false);
+    convert(pos, n, dst, false);
 }
 
-static void E32_CORE1 __attribute__((noinline)) convert8(uint32_t pos, uint32_t n, void *dst, bool dc)
+static void E32_CORE1 __attribute__((noinline)) convert8(uint32_t pos, uint32_t n, void *dst)
 {
-    if (dc) convert(pos, n, dst, true, true);
-    else convert(pos, n, dst, true, false);
+    convert(pos, n, dst, true);
 }
 
 /* ---------- frames ---------- */
@@ -192,8 +188,7 @@ static void E32_CORE1 filter_turn(void)
         keep_history(cic_q, E32_TURN_CIC, e32_rx_cfg.first_taps);
     }
     uint32_t left = samples_within(e32_rx_cfg.turn);
-    const bool ci8 = e32_rx_cfg.ci8, dc = e32_dc_mode == 2;
-    if (!dc) s.dc_i = s.dc_q = 0, s.seen = 1;
+    const bool ci8 = e32_rx_cfg.ci8;
     if (s.mute) {
         s.mute--;
         if (s.counting) s.index += left;
@@ -211,8 +206,8 @@ static void E32_CORE1 filter_turn(void)
             const uint32_t n = learn || left < s.room ? left : s.room;
             uint8_t *dst = learn || !e32_rx_open ? (uint8_t *)waste
                                                  : (uint8_t *)(e32_rx_open + 1) + (s.fill << (ci8 ? 1 : 2));
-            if (ci8) convert8(s.pos, n, dst, dc);
-            else convert16(s.pos, n, dst, dc);
+            if (ci8) convert8(s.pos, n, dst);
+            else convert16(s.pos, n, dst);
             s.pos += n * e32_rx_cfg.d;
             if (s.counting) s.index += n;
             left -= n;

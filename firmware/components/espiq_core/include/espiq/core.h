@@ -36,9 +36,9 @@ typedef struct {
 
 /* Platform actions the core cannot do itself. */
 typedef struct {
-    void (*reboot)(uint8_t mode);   /* called after the RSP was queued; NULL: REBOOT not supported */
+    void (*reboot)(void);           /* called after the RSP was queued */
     /* LINK_BAUD (PROTOCOL.md 2.4): change to this rate when the RSP has left, then call espiq_core_link(). The caps
-     * have a record for the rate, and no stream runs. NULL: the rate is fixed. */
+     * have a record for the rate, and no stream runs. NULL: not a UART. */
     void (*link_baud)(uint32_t baud);
     /* Continuous streams; without them only snapshots run. enter() masks interrupts and switches the transport to
      * polling; no DATA payload is longer than data_payload bytes until leave(). leave() sends what is queued and undoes
@@ -51,8 +51,7 @@ typedef struct {
     void (*service)(void);
     void (*receive)(void);
     /* The memory for received samples, before the transmitter goes on: the host may send as soon as it has the first
-     * TXSTAT, which is before tx_enter(). On a restart, what is left of the old samples is dropped. NULL: tx_enter()
-     * is early enough. */
+     * TXSTAT, which is before tx_enter(). NULL: tx_enter() is early enough. */
     void (*tx_prepare)(void);
     /* Transmit streams. enter() switches the transport to polling with interrupts on and prepares the blocks; leave()
      * undoes both. service() and tx_receive() work in between; a received DATA frame arrives through
@@ -67,26 +66,16 @@ typedef struct {
      * reports. Always takes the block; false: it was not sent. NULL: no such engines. */
     bool (*block_send)(espiq_block_t *b, uint8_t sid, uint32_t aux, uint16_t bytes, bool pcrc);
     uint32_t (*now_ms)(void);
-    const uint32_t *data_crc_errors;   /* the frame receiver's count of DATA frames with a wrong CRC, may be NULL */
 } espiq_hooks_t;
 
-/* Effective settings of one stream (PROTOCOL.md 5.5). */
+/* Effective settings of one stream (PROTOCOL.md 5.4). */
 typedef struct {
     uint64_t freq_hz;        /* what the hardware reached */
     uint64_t wanted_hz;      /* what to tune to: corrections one after another must not add up their rounding */
-    uint8_t band;
     uint16_t profile;
     uint8_t format;
-    uint32_t bandwidth_hz;
     uint8_t gain_mode;
     int32_t gain_cdb;
-    int32_t dig_gain_cdb;
-    int32_t lo_offset_hz;
-    uint8_t dc_corr, iq_corr;
-    uint8_t antenna;
-    uint16_t frame_samples;
-    uint8_t data_crc;
-    uint16_t sinfo_period_ms;
 } espiq_stream_settings_t;
 
 /* A receive stream of an engine with espiq_rx_frames_t: the numbers of its hold(). */
@@ -97,10 +86,10 @@ typedef struct {
 
 /* The running stream. */
 typedef struct {
-    uint64_t count, next;    /* START_COUNT (0: endless); index of the next sample to send */
+    uint64_t count, next;    /* the count of START (0: endless); index of the next sample to send */
     uint64_t freq_hz;        /* tuning of the samples; a snapshot keeps that of its capture */
     int32_t gain_cdb;
-    uint64_t dropped, missed, retunes;   /* SINFO counters */
+    uint64_t dropped, missed;   /* samples not sent for whatever reason; deadlines the CPU missed: statistics */
     /* snapshot: captured at once, then sent as fast as the transport takes it */
     const uint32_t *words;   /* owned by the chip's RX engine */
     uint32_t sinfo_ms;       /* time of the last SINFO */
@@ -109,7 +98,6 @@ typedef struct {
     bool in_loop;            /* inside the engine's masked loop */
     bool retuned;            /* a live FREQ change: the engine must discard */
     bool report;             /* a live change: SINFO is due */
-    bool restart;            /* a setting needs the loop to start anew (5.2) */
     uint64_t sinfo_next;     /* index at which the next SINFO is due */
     uint8_t *frame;          /* payload of the open DATA frame, fill samples so far; next is its first index */
     uint32_t fill;
@@ -119,7 +107,7 @@ typedef struct {
     };
 } espiq_run_t;
 
-/* The running transmit stream (PROTOCOL.md 10). Samples stay in the blocks they were received into, in a list ordered
+/* The running transmit stream (PROTOCOL.md 7). Samples stay in the blocks they were received into, in a list ordered
  * by index. The engine's interrupt owns current, play and the two counters behind it; the control task appends behind
  * last and releases the blocks before current. The last block is never released during the stream, so both ends of the
  * list always exist and no lock is needed. */
@@ -128,10 +116,9 @@ typedef struct {
     espiq_block_t *volatile current;
     uint32_t bytes;                   /* per sample */
     volatile uint64_t play, underrun, tail;   /* tail: zeros pulled after the last sample */
-    uint64_t count;                   /* START_COUNT */
-    uint64_t contig, lost, discarded;
+    uint64_t count;                   /* of START */
+    uint64_t contig, lost;            /* everything below contig has arrived or is zero */
     uint32_t prebuf, repeat, latency;
-    uint32_t crc_before;              /* hooks.data_crc_errors at the start of the epoch */
     uint32_t heard_ms, stat_ms, period_ms;   /* last frame of the host, last TXSTAT, its period */
     bool loop, heard, stat_due;
     espiq_tx_interp_t interp;
@@ -144,26 +131,23 @@ typedef struct {
     espiq_out_t out;
     espiq_hooks_t hooks;
 
-    espiq_stream_settings_t set[ESPIQ_MAX_SID + 1];
-    uint8_t state[ESPIQ_MAX_SID + 1];
-    uint32_t epoch[ESPIQ_MAX_SID + 1];
+    espiq_stream_settings_t set[ESPIQ_STREAMS];
+    uint8_t state[ESPIQ_STREAMS];
+    uint32_t tag;                  /* of START, for the reports */
     espiq_run_t run;               /* half duplex: at most one stream runs */
     espiq_tx_run_t tx;
     uint32_t now_ms;               /* time of the last espiq_core_poll() */
     int32_t freq_corr_ppb;
-    uint16_t link_max_payload;     /* min(device, host) after GET_INFO; ESPIQ_MIN_PAYLOAD before */
-    uint16_t announce_reason;
     uint8_t announce_sid;
-    bool announce;                 /* SINFO and EVT STREAM_STATE are due after the current RSP */
-    bool reboot_due;               /* REBOOT arrived in the masked loop; done after leaving it */
+    bool announce;                 /* a report is due after the current RSP */
+    bool reboot_due;
     uint8_t ran;                   /* a continuous stream ended (ESPIQ_RAN_*): for statistics; the reader clears it */
-    uint8_t tx_sid;
-    uint8_t logs;                  /* EVT LOG sent since log_ms */
+    uint8_t logs;                  /* LOG frames since log_ms */
     uint32_t log_ms;
 
     /* the last executed command and its response (PROTOCOL.md 4.2) */
     bool have_last;
-    uint16_t last_seq, last_op, last_len;
+    uint16_t last_seq, last_len;
     uint32_t last_pcrc;
     uint8_t last_rsp[ESPIQ_MIN_PAYLOAD];
 
@@ -182,11 +166,8 @@ espiq_err_t espiq_core_link(espiq_core_t *c, uint32_t baud);
 /* No stream runs or waits for its start. */
 bool espiq_core_idle(const espiq_core_t *c);
 
-/* Sends EVT BOOT (PROTOCOL.md 8). */
-void espiq_core_send_boot(espiq_core_t *c);
-
-/* Sends EVT LOG with at most ESPIQ_LOG_MAX characters of text; level: 0 error ... 3 debug. Drops it if there were
- * too many in the last second (PROTOCOL.md 8). */
+/* Sends a LOG frame with at most ESPIQ_LOG_MAX characters of text; level: 0 error ... 3 debug. Drops it if there were
+ * too many in the last second. */
 #define ESPIQ_LOG_MAX 85u
 void espiq_core_log(espiq_core_t *c, uint8_t level, const char *text);
 

@@ -1,7 +1,9 @@
-evt_boot code:u16=1 reason:u32=1
-evt_stream_ended code:u16=2 sid:u8=0 state:u8=3 reason:u16=1
-evt_stream_dead_man code:u16=2 sid:u8=1 state:u8=4 reason:u16=4
-evt_log code:u16=3 level:u8=2 text:str=ready
-evt_fault code:u16=4 fault:u16=1 text:str=pll
-sinfo index:u64=78187493530 epoch:u32=7 state:u8=2 format:u8=0 profile:u16=0 dev_time_us:u64=1000800917184 rate_num:u32=78125 rate_den:u32=1 freq:u64=5500000000 gain:i32=6000 flags:u32=3 dropped:u64=256 missed:u64=1 retunes:u64=3 boot_id:u32=0x1234567 reserved:u32=0
-txstat state:u8=2 reserved:u24=0 epoch:u32=9 play:u64=4294967312 contig:u64=4294967680 credit:u64=4294967696 underrun:u64=16 lost:u64=32 discarded:u64=48 crc_err:u64=2 boot_id:u32=0x1234567 reserved2:u32=0
+cmd_start_rx opcode:u16=4 sid:u8=0 tag:u32=3405643777 count:u64=0 prebuf:u32=0 repeat:u32=0
+cmd_start_rx_count opcode:u16=4 sid:u8=0 tag:u32=2 count:u64=4886718345 prebuf:u32=0 repeat:u32=0
+cmd_start_tx opcode:u16=4 sid:u8=1 tag:u32=3 count:u64=0 prebuf:u32=4096 repeat:u32=0
+cmd_start_loop opcode:u16=4 sid:u8=1 tag:u32=4 count:u64=256 prebuf:u32=0 repeat:u32=10
+log level:u8=2 text:str=ready
+sinfo tag:u32=3405643777 state:u8=2 zero:u8=0 zero:u16=0 index:u64=78187493530 freq:u64=5500000000 gain:i32=6000
+sinfo_ended tag:u32=2 state:u8=3 zero:u8=0 zero:u16=0 index:u64=4886718345 freq:u64=2440000000 gain:i32=7600
+txstat tag:u32=3 state:u8=2 zero:u8=0 zero:u16=0 play:u64=4294967312 credit:u64=4294967696 underrun:u64=16 lost:u64=32
+txstat_silent tag:u32=3 state:u8=5 zero:u8=0 zero:u16=0 play:u64=5000 credit:u64=20360 underrun:u64=1000 lost:u64=0

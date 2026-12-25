@@ -254,7 +254,7 @@ void espiq_ul_rest(void)
 {
     rate_work();
     /* A transmit stream that failed to start, or was stopped before its loop began, leaves the pool in its blocks. */
-    if (ul.cut != PAYLOAD && !espiq_core_tx_bytes(ul.core, ul.core->tx_sid) && !busy()) cut(PAYLOAD);
+    if (ul.cut != PAYLOAD && !espiq_core_tx_bytes(ul.core, ESPIQ_SID_TX) && !busy()) cut(PAYLOAD);
 }
 
 static void stream_leave(void) { cut(PAYLOAD); }
@@ -264,7 +264,7 @@ static void tx_prepare(void)
     const uint32_t state = espiq_irq_mask();
     drop_input();
     espiq_irq_restore(state);
-    if (ul.cut != ESPIQ_FI_BLOCK) cut(ESPIQ_FI_BLOCK);       /* a restart keeps the reports that are queued */
+    if (ul.cut != ESPIQ_FI_BLOCK) cut(ESPIQ_FI_BLOCK);
 }
 
 static void tx_enter(void) {}                                /* the interrupt works all the time */
@@ -347,7 +347,6 @@ void espiq_ul_hooks(espiq_hooks_t *h)
     h->block_release = block_release;
     h->block_send = block_send;
     h->link_baud = link_baud;
-    h->data_crc_errors = &rx.data_crc_errors;
 }
 
 bool espiq_ul_init(espiq_core_t *core, void *mem, size_t size)

@@ -23,14 +23,13 @@ section n). Licence: GPL-3.0-or-later with a linking exception for Espressif's b
    GQRX, GNU Radio, CubicSDR, …) with one generic host driver.
 2. One firmware code base for all supported ESP32s: generic components plus a thin chip layer per chip.
 3. Each chip offers the best sustainable profiles it can (rate, bandwidth, alias rejection, format) and reports them
-   honestly in its capability record (`PROTOCOL.md` 6).
+   honestly in its capabilities (`PROTOCOL.md` 5.2).
 
 **Priorities, in this order**
 
 1. **Signal quality**: no lost or duplicated samples, no unreported gaps, correct spectrum orientation, defined full
-   scale. Every profile states its measured alias rejection; **profile 0 of every stream must be clean** (alias
-   rejection ≥ 30 dB measured, `PROTOCOL.md` 6.4). Profiles that rely on sample-skipping rate dividers are listed with
-   their (low) `alias_cdb` and never as profile 0.
+   scale. The alias rejection of every profile is measured and stated in the chip document; **the first profile of
+   every stream, the default, must be clean** (≥ 30 dB).
 2. **Performance**: hot paths measured in cycles per sample, budgets written down, interrupts and drivers kept out of
    hot loops where measurements show it matters.
 3. **Readable code**: a person must be able to follow every hot loop; a trick is allowed only with a comment that
@@ -77,7 +76,7 @@ Reasons for the chip layer (details in the chip documents and the reference proj
 - **Compute**: single RV32 core without SIMD (C5 §8: the CIC2 alone uses most of the CPU at 20 MSa/s), dual cores
   with SIMD (S3, S31), slow single cores.
 - **Sample orientation**: dump word layout is common, but mirroring and lane order differ per capture path; the
-  firmware corrects it so the wire is standard (`PROTOCOL.md` 7.5).
+  firmware corrects it so the wire is standard (`PROTOCOL.md` 5.5).
 
 ### 2.3 ESP-IDF version per chip
 
@@ -116,20 +115,13 @@ use `espiq_err_t` (not `esp_err_t`), so `espiq_core` builds on the host against 
 ```c
 typedef struct espiq_chip {
     const char *name;
-    const espiq_caps_t *(*caps)(uint8_t transport, uint32_t baud); /* static const record per link */
-    espiq_err_t (*init)(void);                                     /* radio bring-up, reservations checked, RX prepared */
-    void (*alive)(void);                                           /* the control loop runs; NULL if not needed */
+    const espiq_caps_t *(*caps)(uint32_t baud);    /* static const record per link; 0: USB */
+    espiq_err_t (*init)(void);                     /* radio bring-up, reservations checked, RX prepared */
+    void (*alive)(void);                           /* the control loop runs; NULL if not needed */
     espiq_err_t (*tune)(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
     espiq_err_t (*set_gain)(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
-    espiq_err_t (*set_bandwidth)(uint8_t sid, uint32_t hz, uint32_t *actual_hz);
-    espiq_err_t (*set_corrections)(uint8_t sid, uint8_t dc_mode, uint8_t iq_mode);
-    espiq_err_t (*set_antenna)(uint8_t sid, uint8_t index);       /* NULL if one antenna */
-    espiq_err_t (*calibrate)(uint8_t sid, uint8_t what);           /* NULL if not supported */
-    espiq_err_t (*acquire_radio)(uint8_t sid);                     /* half-duplex switch RX <-> TX */
-    const espiq_rx_engine_t *rx;                                   /* NULL if no RX */
-    const espiq_tx_engine_t *tx;                                   /* NULL if no TX */
-    espiq_err_t (*temperature)(int16_t *centi_deg);                /* NULL if no sensor */
-    const espiq_reg_window_t *reg_windows;                         /* address ranges allowed for REG_READ/WRITE */
+    const espiq_rx_engine_t *rx;
+    const espiq_tx_engine_t *tx;                   /* NULL if no TX */
 } espiq_chip_t;
 ```
 
@@ -142,7 +134,7 @@ The engines own the chip's timing loop and call **inline** generic hooks:
   (filter, framing), `gap()` for raw words that were lost, `service()` while it waits (one USB packet), and `control()`
   between two harvests (host commands, reports, stop request). A live retune is executed inside `control()`; the chip's
   `tune()` pauses the capture by itself, `control()` then returns `DISCARD`, and the engine reports the time that passed
-  as a gap (`PROTOCOL.md` 9.3).
+  as a gap (`PROTOCOL.md` 6.3).
 - `espiq_rx_frames_t` (`rx->frames`) replaces `stream_prepare` and `stream_run` on a chip that filters on another core.
   The engine writes finished samples into the payload of the transport's blocks. The core (`rx_frames.c`) gives it empty
   blocks (`give()`), sends the full ones (`take()`) and serves the host meanwhile. Each block carries the index of its
@@ -218,7 +210,7 @@ espiq/
 ├── tests/
 │   ├── host/                     CMake project: unit tests of espiq_proto, espiq_dsp, espiq_core (fake chip)
 │   ├── link/                     libespiq against a simulated device on a pseudo terminal (built by host/)
-│   ├── vectors/                  golden frames, items, receiver cases and sequences (PROTOCOL.md 12)
+│   ├── vectors/                  golden frames, items, receiver cases and sequences (PROTOCOL.md 9)
 │   └── hw/                       hardware acceptance scripts (HackRF as reference), usage at the top of each
 └── tools/                        local only, not in the repository (.gitignore)
     └── c5-probe/                 proof-of-concept firmware and measurement scripts used for the analysis
@@ -274,7 +266,7 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
    frequency.
 3. Allocate ESPIQ's memory: BLOC pools, rings, DSP state (6.3). Pre-size the IDF stacks that are used (USB driver,
    TinyUSB, lwIP) so they allocate at start-up only.
-4. Start the transport; send `EVT BOOT` (or `EVT FAULT` if step 1 or 2 failed); enter the control loop.
+4. Start the transport; report what failed in step 1 or 2 as `LOG`; enter the control loop.
 
 ### 6.2 Execution model
 
@@ -283,9 +275,7 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   The transport switches to its polled mode (on USB-Serial/JTAG: FIFOs accessed directly; never while the driver ISR
   is active, C5 §9). While it waits and after every raw block the engine calls `service()`, which moves at most one FIFO
   packet to the host; between harvests it calls `control()`, which reads at most one packet, parses complete `CMD`
-  frames and answers them (live settings, `STREAM_STOP`, `GET`, `PING`). For a retune interrupts are on. A restart
-  leaves the masked loop and enters it again. C5 §8
-  shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
+  frames and answers them (live settings, `STOP`, `PING`). For a retune interrupts are on. C5 §8 shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
 - **Streaming on dual cores (ESP32, S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
   keeps FreeRTOS, the USB/Ethernet stack and the control loop. Buffers cross between the cores through lock-free
   single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
@@ -314,14 +304,14 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   queue only links them, nothing is copied. At the start of a stream the memory is cut into buffers for its frame size.
   16 KiB lie in internal RAM; while they are taken (the host pauses for longer than ≈ 25…50 ms), the filter writes into
   256 KiB of buffers in PSRAM, which costs time only after a pause (C5 §8.6). `RSP` frames overtake at a frame boundary
-  (`PROTOCOL.md` 3.5); `SINFO` and `EVT` have buffers of their own, so waiting `DATA` cannot take them.
-- **Transmit buffering on a UART**: the same queue without PSRAM. If all buffers for `SINFO` and `EVT` wait in the
+  (`PROTOCOL.md` 3.5); `SINFO` and `LOG` have buffers of their own, so waiting `DATA` cannot take them.
+- **Transmit buffering on a UART**: the same queue without PSRAM. If all buffers for `SINFO` and `LOG` wait in the
   queue, the next report waits for the line, at most as long as the queue takes to drain.
 
 ### 6.4 RX pipeline
 
 ```
-raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
+raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
   [CIC2 R2] ─▶ [halfband chain] ─▶ orientation fix + format conversion (round, saturate)
   ─▶ BLOC frame payload ─▶ transport
 ```
@@ -331,12 +321,12 @@ raw words (chip engine) ─▶ [±fs/4 shift or NCO, only for LO_OFFSET] ─▶ 
 - The ESP32 has a chain of its own: pairs, CIC2 with R = 8 and two FIRs in the loop of core 1 (ESP32 §8). A C model of
   each assembly kernel serves the host test and the self test on the chip (`-DESPIQ_SELFTEST=ON`).
 - Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
-  bandwidth, measured `alias_cdb`, formats, measured load. A profile enters the table only after its hardware tests
-  (section 9) passed; `PF_EXPERIMENTAL` marks profiles without worst-case reserve.
+  bandwidth, formats. A profile enters the table only after its hardware tests (section 9) passed; its measured alias
+  rejection and load are in the chip document.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
   Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
   lower clean input rate frees CPU time for better filters (C5 §5, §7).
-- Channel selection uses the PLL (on the C5 in kHz steps, C5 §6); a mixer is used only for `LO_OFFSET`.
+- Channel selection uses the PLL (on the C5 in kHz steps, C5 §6).
 
 ### 6.5 TX pipeline
 
@@ -350,7 +340,7 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
   (`frame_in.c`). The core only links them (the link lies in the block's headroom); the engine's interrupt reads the
   samples there, and the control task releases a block when the interrupt has moved on to the next one. Gaps need no
   memory: they are missing indices, played as zeros.
-- Credit, gap and dead-man rules are generic (`PROTOCOL.md` 10, `espiq_core/src/tx.c`). Two contexts share the list
+- Credit, gap and dead-man rules are generic (`PROTOCOL.md` 7, `espiq_core/src/tx.c`). Two contexts share the list
   without a lock: the task appends at one end, the interrupt advances at the other.
 - On USB-Serial/JTAG only the port's own interrupts are off during a TX stream and the task polls it; the engine's timer
   interrupt does the output. So a long command or a slow block in PSRAM cannot disturb it.
@@ -362,11 +352,10 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 ### 6.6 Settings and capabilities
 
 - `espiq_core` keeps one settings record per stream, validates `SET` atomically against the caps and applies it
-  through `espiq_chip_t`; live/restart classification comes from the chip's `CAP_LIVE_KEYS`.
+  through `espiq_chip_t`. What can change during a stream is the same for every chip (`PROTOCOL.md` 5.4).
 - The caps record is static const data per chip and transport (`caps.c`), encoded to items by `espiq_core`.
-- **Bands**: dual-band chips (C5: 2.4 and 5 GHz) list one frequency range per band; gain ranges, TX level limits,
-  tune times and profile validity are given per band where they differ, and every profile is measured in each band it
-  claims (`PROTOCOL.md` 6.3, 6.4). A band change is a restart (recalibration), not a live retune.
+- **Bands**: dual-band chips (C5: 2.4 and 5 GHz) list one frequency range per band; every profile is measured in each
+  of them.
 
 ---
 
@@ -375,7 +364,7 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 **Performance**
 
 - Every hot loop states its budget next to it (cycles per sample at the profile's rate) and has a counter that the
-  stream reports (`SINFO.missed`, per-phase cycle counters in debug builds).
+  stream reports in debug builds.
 - No division, floating point, indirect calls, `volatile` locals or PSRAM access inside per-sample loops; fixed-size
   blocks (unrolled by 8 or 32); ring wraps split outside the inner loop.
 - Check the disassembly of every new hot loop once and record cycles/word in the chip document.
@@ -409,12 +398,12 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
   with 2 Mbaud. A named rate is the one to use. On the chip's own USB the rate has no meaning. The search takes the
   chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and FT232R (`0403:6001`). A port that stays
   silent for 0.6 s is given back with its old settings; one that prints anything may be booting and gets 2.5 s.
-- **Auto-reset circuit**: RTS without DTR holds a board in reset, DTR without RTS pulls its boot pin. libespiq keeps
-  both lines equal and leaves them on when it closes the port (`HUPCL` off).
+- **DTR and RTS** drive the reset circuit of many boards. libespiq never uses them and keeps the system from dropping
+  them when the port closes (`HUPCL` off). The host resets a chip with `REBOOT`.
 - **Slow lines**: a write on a UART carries at most 20 ms of data (at least one frame), so a command never waits long
   behind samples. The end of a stream can come 0.9 s after the stop, behind what the device still holds.
-- **SoapyESPIQ** (C++): maps SoapySDR calls to libespiq; sample rates = the stream's profiles; gains in dB from cdB
-  with the caps' gain `kind`; a gap in the samples is one `SOAPY_SDR_OVERFLOW` from `readStream()`, except
+- **SoapyESPIQ** (C++): maps SoapySDR calls to libespiq; sample rates = the stream's profiles; gains in dB from cdB;
+  a gap in the samples is one `SOAPY_SDR_OVERFLOW` from `readStream()`, except
   the expected gap of a retune, which only shows in the time stamp.
   Only continuous profiles are offered. If the application does not read, the newest second is kept. This makes SDR++,
   GQRX and GNU Radio work. It is built when SoapySDR is installed (`libsoapysdr-dev`); without installing it,
@@ -446,7 +435,7 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 | Level | What | Where |
 |---|---|---|
 | Unit | `espiq_proto` (frames, CRC check values, resync, items), `espiq_dsp` (bit-exact against models), `espiq_core` with a fake chip (settings atomicity, stream states, TX credit rules, retries) | `tests/host`, CTest |
-| Vectors | golden byte sequences for frames, items, check values, the receiver, sample indices and the sequences of `PROTOCOL.md` 11; `espiq_proto` and `espiq_core` are tested against them | `tests/vectors` |
+| Vectors | golden byte sequences for frames, items, check values, the receiver, sample indices and the sequences of `PROTOCOL.md` 8; `espiq_proto` and `espiq_core` are tested against them | `tests/vectors` |
 | Link | libespiq against a simulated device on a pseudo terminal at UART speed: search, rates, boot, streams | `tests/link`, CTest of `host/` |
 | Build | every chip configures and builds from clean; memory guards pass | presets |
 | Hardware, per chip | HackRF as reference source and receiver; scripts take profiles, formats and gains from the capabilities | `tests/hw` |
@@ -455,15 +444,15 @@ Hardware acceptance tests (each profile, each band):
 
 | Test | Pass |
 |---|---|
-| T1 discovery | `INFO`/`CAPS` valid and match the chip document |
+| T1 discovery | `GET_INFO` valid and matches the chip document |
 | T2 orientation and level | CW at LO + offset appears at + offset on the wire; level stable within 1 dB |
 | T3 tuning | the line follows `FREQ` within the stated step and drift |
 | T4 boundaries | no raw sample lost or doubled at engine hand-offs (carrier far off-centre, raw windows) |
-| T5 folding | carriers at k × native rate ± offset and at 1.3–2 × band edge are attenuated by at least the profile's `alias_cdb` |
+| T5 folding | carriers at k × native rate ± offset and at 1.3–2 × band edge are attenuated by at least the alias rejection in the chip document |
 | T6 endurance | 10 minutes per output format: no lost frame, no missed deadline, load reported |
 | T7 gain | level follows `GAIN` monotonically; AGC behaves as reported |
-| T8 TX | line at the expected frequency, level follows `DIG_GAIN`, spectrum within limits; carrier gone after stop, dead-man and forced watchdog reset |
-| T9 protocol | atomic `SET`, live vs restart, retries with the same `seq`, resync after garbage, session takeover |
+| T8 TX | line at the expected frequency, level follows `GAIN`, spectrum within limits; carrier gone after stop, dead-man and forced watchdog reset |
+| T9 protocol | atomic `SET`, `STATE` for what cannot change during a stream, repeats with the same `seq`, resync after garbage |
 
 Transmitting tests run at minimum level, at short range or into a load, with a HackRF as receiver.
 
@@ -490,7 +479,7 @@ then profiles one by one as their tests pass.
 
 Ideas without a phase. None of them is needed for the phases above.
 
-- **Packed 12-bit format** (`PROTOCOL.md` 7.5, a later minor version). 3 bytes per IQ sample instead of 4 in `ci16`: a
+- **Packed 12-bit format** (a new number in `PROTOCOL.md` 5.5). 3 bytes per IQ sample instead of 4 in `ci16`: a
   third more samples on the same link, with about 74 dB between full scale and quantisation noise instead of 50 dB in
   `ci8`. It widens no profile, `ci8` stays the narrowest format. Useful where `ci16` does not fit, such as 250 kSa/s on
   the C5 (750 kB/s) or 83.3 kSa/s on the ESP32 at 3 Mbaud (250 kB/s). Costs: packing time on the chip, unpacking in
@@ -519,7 +508,7 @@ Ideas without a phase. None of them is needed for the phases above.
 | Undocumented hardware differs between chips | wrong assumptions | chip document first, tags per fact, hardware tests before profiles |
 | Memory traps (ROM-reserved areas, allocation during capture) | silent corruption, later crashes | reservations and linker guards per chip; no allocation during streams; fill limits in the chip layer |
 | Interrupt-masked loops | missed USB events, watchdog trips | polled transport with bounded service per block; RTC watchdog only; TX dead-man |
-| The S31 PARLIO stream skips samples at rates below its clock (S31 §3) | aliasing at its high rates | fold test; such profiles carry their measured `alias_cdb` and are not profile 0 |
+| The S31 PARLIO stream skips samples at rates below its clock (S31 §3) | aliasing at its high rates | fold test; such a profile is never the first one |
 | Host pauses while a fast TX profile runs (C5 §10.9: profile 6 needs ≈ 90 % of the USB port) | gaps in the signal | reserve on the device; several frames per write; after an underrun the library leaves a gap and builds the reserve again; slower profiles have more room |
 | Little internal RAM left on the C5 (≈ 1.2 KB, C5 §10.9) | no room for further tasks or drivers | static memory only; cold data in PSRAM; the ready line reports what is free |
 | Crystal drift (C5 §6) | narrow-band signals wander | `FREQ_CORR`, host-side tracking |

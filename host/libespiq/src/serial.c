@@ -171,20 +171,8 @@ int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max)
 
 /* ---------- the open port ---------- */
 
-/* Boards pull EN low while RTS is on and DTR off, and the boot pin low in the opposite case; equal lines do nothing.
- * open() switches both on. A program that ended with unequal lines may have left the chip in reset: one request makes
- * them equal, so the forbidden states do not appear in between. */
-static void release_reset(int fd)
-{
-    int lines;
-    if (ioctl(fd, TIOCMGET, &lines) != 0) return;            /* not a port with such lines */
-    if (!(lines & TIOCM_DTR) == !(lines & TIOCM_RTS)) return;
-    lines = TIOCM_DTR | TIOCM_RTS;
-    ioctl(fd, TIOCMBIS, &lines);
-}
-
 /* The lock keeps two ESPIQ programs from reading each other's frames; it ends with the descriptor.
- * HUPCL off, so closing does not drop DTR and RTS: a change of these lines can reset a board. */
+ * HUPCL off, so closing the port does not reset a board. */
 int serial_open(serial_port_t *p)
 {
     const int fd = open(p->path, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
@@ -206,7 +194,6 @@ int serial_open(serial_port_t *p)
     t.c_cc[VMIN] = 0;
     t.c_cc[VTIME] = 0;
     if (tcsetattr(fd, TCSANOW, &t) != 0) { close(fd); return ESPIQ_E_IO; }
-    if (!p->usb) release_reset(fd);
     tcflush(fd, TCIOFLUSH);
     return fd;
 }

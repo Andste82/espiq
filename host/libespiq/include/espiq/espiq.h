@@ -26,13 +26,14 @@ enum {
     ESPIQ_E_TIMEOUT = -2,   /* no matching RSP after all retries */
     ESPIQ_E_PROTO = -3,     /* a reply violated the protocol */
     ESPIQ_E_NOTFOUND = -4,  /* no ESPIQ device answered */
-    ESPIQ_E_VERSION = -5,   /* another protocol major version */
+    ESPIQ_E_VERSION = -5,   /* the firmware speaks another version of the protocol */
     ESPIQ_E_SPACE = -6,     /* a caller buffer was too small */
     ESPIQ_E_BUSY = -7,      /* the port is in use by another ESPIQ program */
     ESPIQ_E_BAUD = -8,      /* the named baud rate is impossible: the port, the line or the device cannot do it */
 };
 
-/* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 6.1 step 1).
+/* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 2.3). A
+ * stream that an earlier program left running is stopped.
  * port: path or path:baud. A UART device is found at 921600, 2000000 or 3000000 baud, and then both ends change to the
  * highest rate the bridge and the line can do, or to the named one (PROTOCOL.md 2.4; it resets the settings of the
  * device). On the chip's own USB (VID 303a) the rate has no meaning. Opening a UART port can reset the
@@ -54,31 +55,30 @@ uint32_t espiq_baud(const espiq_dev_t *dev);
 int espiq_command(espiq_dev_t *dev, uint16_t opcode, const void *args, size_t n, uint8_t *rsp, size_t cap,
                   size_t *rsp_len, uint16_t *status);
 
-/* GET_INFO with this host's payload limit; checks the protocol major. items/len: the raw information items. */
+/* GET_INFO: the device and what it can do, as items (PROTOCOL.md 5.2); at most 1020 bytes. Checks the version of the
+ * protocol. */
 int espiq_get_info(espiq_dev_t *dev, uint8_t *items, size_t cap, size_t *len);
 
-/* All GET_CAPS pages concatenated into one item list. */
-int espiq_get_caps(espiq_dev_t *dev, uint8_t *items, size_t cap, size_t *len);
+/* Text the device reports, for display. Optional. */
+typedef void (*espiq_log_fn)(void *ctx, uint8_t level, const char *text);
+void espiq_set_log_handler(espiq_dev_t *dev, espiq_log_fn fn, void *ctx);
 
-/* Event frames seen while waiting for replies (EVT payload), for display. Optional. */
-typedef void (*espiq_event_fn)(void *ctx, const uint8_t *payload, size_t len);
-void espiq_set_event_handler(espiq_dev_t *dev, espiq_event_fn fn, void *ctx);
+/* SET with setting items (PROTOCOL.md 5.4), or none. items receives all effective settings. */
+int espiq_set(espiq_dev_t *dev, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap, size_t *len,
+              uint16_t *status);
 
-/* SET with setting items (PROTOCOL.md 5.2). items receives the effective values, or ERR_DETAIL if *status is not OK. */
-int espiq_set(espiq_dev_t *dev, uint8_t flags, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap,
-              size_t *len, uint16_t *status);
+/* Stops the stream that runs, if any. Its last samples and its final report still have to be received. */
+int espiq_stop(espiq_dev_t *dev, uint16_t *status);
 
 /* ---------- RX streams (one at a time) ---------- */
 
 /* What the last SINFO said, plus the host's own accounting. */
 typedef struct {
-    uint32_t epoch;
     uint8_t state;           /* enum espiq_state */
-    uint8_t format;          /* enum espiq_format */
+    uint8_t format;          /* enum espiq_format, read at the start as the rate */
     uint32_t rate_num, rate_den;
     uint64_t freq_hz;
     int32_t gain_cdb;
-    uint64_t dropped, missed;
     uint64_t next;           /* expected index of the next sample */
     uint64_t received, gaps; /* samples received; samples missing between received frames */
     uint32_t bad_frames;     /* index below the expected one, or a length that is no whole sample */
@@ -87,10 +87,8 @@ typedef struct {
 /* Samples in device format, in order; index counts from the stream start. A gap shows as a jump of index. */
 typedef void (*espiq_samples_fn)(void *ctx, uint64_t index, const void *samples, uint32_t n);
 
-/* Starts stream sid with START_COUNT = count (0 = until stopped). Samples arrive through fn during this and every later
- * library call. */
-int espiq_rx_start(espiq_dev_t *dev, uint8_t sid, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status);
-int espiq_rx_stop(espiq_dev_t *dev, uint8_t sid, uint16_t *status);
+/* Receives count samples (0 = until stopped). They arrive through fn during this and every later library call. */
+int espiq_rx_start(espiq_dev_t *dev, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status);
 
 /* Receives for up to timeout_ms, or until the stream has ended. */
 int espiq_rx_poll(espiq_dev_t *dev, int timeout_ms);
@@ -100,31 +98,29 @@ const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *dev);
 
 /* ---------- TX streams (one at a time, never together with RX) ---------- */
 
-/* What the last TXSTAT said (PROTOCOL.md 10.2), plus the host's position. */
+/* What the last TXSTAT said (PROTOCOL.md 7.2), plus the host's position. */
 typedef struct {
-    uint32_t epoch;
     uint8_t state;           /* enum espiq_state */
     uint8_t format;          /* enum espiq_format, read at the start */
-    uint64_t play, contig, credit;
-    uint64_t underrun, lost, discarded, crc_err;
+    uint64_t play, credit;
+    uint64_t underrun, lost;
     uint64_t sent;           /* index of the next sample to send */
 } espiq_tx_status_t;
 
 typedef struct {
-    uint64_t count;          /* START_COUNT: length of a loop; continuous: 0 = until stopped */
-    uint32_t prebuf;         /* TX_PREBUF, 0 = as much as fits */
-    uint32_t repeat;         /* TX_REPEAT (loop), 0 = until stopped */
+    uint64_t count;          /* length of a loop; continuous: 0 = until stopped */
+    uint32_t prebuf;         /* samples before the output begins, 0 = as many as fit */
+    uint32_t repeat;         /* of a loop, 0 = until stopped */
     uint32_t fill;           /* most samples on their way to the antenna, for a short delay; 0 = as many as fit */
 } espiq_tx_start_t;
 
 /* Switches the transmitter on and waits for the first report. A second TX or RX stream must not run. */
-int espiq_tx_start(espiq_dev_t *dev, uint8_t sid, const espiq_tx_start_t *start, uint16_t *status);
-int espiq_tx_stop(espiq_dev_t *dev, uint8_t sid, uint16_t *status);
+int espiq_tx_start(espiq_dev_t *dev, const espiq_tx_start_t *start, uint16_t *status);
 
 /* Sends the next n samples in device format as the device has room for them, for up to timeout_ms. Returns the number
- * sent, which is less when the time is up or the stream has ended, or a negative ESPIQ_E_* code. After a restart of the
- * stream (a new epoch) the device expects index 0 again; sent follows by itself. After an underrun sent jumps ahead:
- * the samples go on after a gap of silence. Calls with 16 KiB or more use USB best; the fastest profiles need that. */
+ * sent, which is less when the time is up or the stream has ended, or a negative ESPIQ_E_* code. After an
+ * underrun sent jumps ahead: the samples go on after a gap of silence. Calls with 16 KiB or more use USB best;
+ * the fastest profiles need that. */
 long espiq_tx_write(espiq_dev_t *dev, const void *samples, uint32_t n, int timeout_ms);
 
 /* Receives reports for up to timeout_ms, or until the stream has ended. This also keeps the stream alive: the device

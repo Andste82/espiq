@@ -20,7 +20,7 @@
 bool espiq_fo_init(void *fast, size_t fast_size, void *spill, size_t spill_size, uint32_t payload);
 
 /* Drops all frames and cuts the memory into buffers for DATA payloads of exactly this size. So it is used fully for
- * every FRAME_SAMPLES. false: does not fit. */
+ * every size. false: does not fit. */
 bool espiq_fo_carve(uint32_t payload);
 
 /* An empty buffer with room for the header in front of its data, or NULL. The payload has *cap bytes; a CRC fits
@@ -34,7 +34,7 @@ bloc_handle_t espiq_fo_alloc(uint8_t kind, size_t *cap);
  * long. */
 bool espiq_fo_complete(bloc_handle_t b, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc);
 
-/* Queues a complete frame. RSP overtake the others at a frame boundary. DATA, SINFO and EVT stay in order, because the
+/* Queues a complete frame. RSP overtake the others at a frame boundary. The others stay in order, because the
  * indices in them refer to each other (PROTOCOL.md 3.5). */
 void espiq_fo_put(uint8_t kind, bloc_handle_t b);
 

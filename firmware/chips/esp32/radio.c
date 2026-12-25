@@ -18,7 +18,7 @@
 #define GAIN_SETTLE_US   20u
 #define AGC_END_US       200u
 
-volatile uint8_t e32_dc_mode = 2, e32_gain_changes;
+volatile uint8_t e32_gain_changes;
 static uint32_t gain_index = E32_GAIN_INDEX_MIN;
 static bool receiving;                 /* the receive path is on and FORCE is set */
 static uint8_t filter_code;            /* 0: not set yet */
@@ -135,13 +135,6 @@ espiq_err_t e32_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actu
     apply_gain();
     e32_gain_changes = e32_gain_changes + 1u;
     *actual_cdb = index * E32_GAIN_STEP_CDB;
-    return ESPIQ_OK;
-}
-
-espiq_err_t e32_set_corrections(uint8_t sid, uint8_t dc_mode, uint8_t iq_mode)
-{
-    (void)iq_mode;                     /* one mode only */
-    if (sid == 0) e32_dc_mode = dc_mode;
     return ESPIQ_OK;
 }
 

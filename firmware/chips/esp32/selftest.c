@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * The assembly kernels against their C models, bit by bit, with random and with the largest input, and their cycles.
- * Only with -DESPIQ_SELFTEST=ON; runs once after boot, the results are sent as EVT LOG.
+ * Only with -DESPIQ_SELFTEST=ON; runs once after boot, the results are sent as LOG frames.
  */
 #include <stdio.h>
 

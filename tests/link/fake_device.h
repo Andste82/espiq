@@ -28,7 +28,7 @@ typedef struct {
     uint32_t bad_frames;     /* discarded: too long, damaged */
     uint32_t longest;        /* payload of a DATA frame */
     uint64_t played, wrong;  /* TX samples received, and those with another value than expected */
-    uint64_t underrun, lost, discarded;
+    uint64_t underrun, lost, late;   /* late: samples that came behind their time, or beyond the credit */
     uint32_t overrun;        /* bytes the host did not collect in time */
 } fake_stats_t;
 

@@ -66,14 +66,16 @@ static bloc_handle_t sending;         /* the frame that is partly sent */
 static const uint8_t *send_pos;
 static uint32_t send_left;
 static bool polled, driver_empty;
+static bool full_packet;              /* the last one: the host's driver may hold it back until a shorter one comes */
 static uint32_t irq_state;
 
 /* Polled mode: moves up to one 64-byte packet to the FIFO (≈ 25 cycles per byte). */
 static void ESPIQ_HOT service(void)
 {
-    if (!sending && !espiq_fo_waiting()) return;
+    if (!sending && !espiq_fo_waiting() && !full_packet) return;
     if (!usb_serial_jtag_ll_txfifo_writable()) return;
-    for (uint32_t room = PACKET; room;) {
+    uint32_t room = PACKET;
+    while (room) {
         if (!sending) {
             sending = espiq_fo_next();
             if (!sending) break;
@@ -93,7 +95,8 @@ static void ESPIQ_HOT service(void)
             sending = NULL;
         }
     }
-    usb_serial_jtag_ll_txfifo_flush();
+    usb_serial_jtag_ll_txfifo_flush();               /* with nothing written: an empty packet */
+    full_packet = !room;
 }
 
 /* FreeRTOS catches up on every missed tick in one interrupt, ≈ 0.5 µs each: after minutes with interrupts masked the
@@ -134,7 +137,8 @@ static void enter_polled(uint32_t data_payload)
 static void send_rest(void)
 {
     const uint32_t t0 = espiq_cycles();
-    while ((sending || espiq_fo_waiting()) && espiq_cycles() - t0 < DRAIN_CYCLES) service();
+    while ((sending || espiq_fo_waiting() || full_packet) && espiq_cycles() - t0 < DRAIN_CYCLES) service();
+    full_packet = false;
     polled = false;
 }
 
@@ -371,7 +375,6 @@ static void usj_hooks(espiq_hooks_t *h)
     h->tx_relay = tx_relay;
     h->block_alloc = espiq_fi_alloc;
     h->block_release = espiq_fi_release;
-    h->data_crc_errors = &rx.data_crc_errors;
 }
 
 static void usj_wait(uint32_t ms)
@@ -390,7 +393,6 @@ static void usj_report(char *line, size_t cap)
 }
 
 const espiq_transport_t espiq_transport = {
-    .id = ESPIQ_TP_USB_CDC,
     .max_payload = MAX_PAYLOAD,
     .start = usj_start,
     .out = &usj_out,

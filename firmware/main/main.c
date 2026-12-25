@@ -13,7 +13,7 @@
 #include "espiq/platform.h"
 #include "espiq/transport.h"
 
-enum { LEVEL_ERROR = 0, LEVEL_INFO = 2 };      /* EVT LOG (PROTOCOL.md 8) */
+enum { LEVEL_ERROR = 0, LEVEL_INFO = 2 };      /* of a LOG frame (PROTOCOL.md 3.2) */
 
 static espiq_core_t core;
 static const espiq_chip_t *chip;
@@ -33,7 +33,7 @@ static void __attribute__((format(printf, 2, 3))) say(uint8_t level, const char 
     else ESP_LOGI("espiq", "%s", text);
 }
 
-/* Figures of the last continuous stream; hardware tests read them. An event has room for ESPIQ_LOG_MAX characters. */
+/* Figures of the last continuous stream; hardware tests read them. A LOG frame holds ESPIQ_LOG_MAX characters. */
 static void report_stream(uint8_t ran)
 {
     const espiq_rx_stats_t *r = chip->rx ? chip->rx->stats : NULL;
@@ -55,8 +55,7 @@ void app_main(void)
     espiq_device_info_t info = {0};
     espiq_platform_info(&info);
     info.max_payload = espiq_transport.max_payload;
-    info.transport = espiq_transport.id;
-    info.uart_baud = espiq_transport.baud;
+    info.baud = espiq_transport.baud;
 
     const espiq_err_t prepare_err = espiq_transport.prepare ? espiq_transport.prepare() : ESPIQ_OK;
     chip = espiq_chip_get();
@@ -70,10 +69,9 @@ void app_main(void)
         ESP_LOGE("espiq", "transport: %d, %d; core: %d", prepare_err, start_err, core_err);
         return;
     }
-    espiq_core_send_boot(&core);   /* EVT FAULT instead once faults are reported (phase 1) */
     if (chip_err != ESPIQ_OK) say(LEVEL_ERROR, "%s init failed: %d", chip->name, chip_err);
     if (core_err != ESPIQ_OK) say(LEVEL_ERROR, "core init: %d", core_err);
-    say(LEVEL_INFO, "%s ready, boot id %08lx, RAM free %u, largest %u", chip->name, (unsigned long)info.boot_id,
+    say(LEVEL_INFO, "%s ready, RAM free %u, largest %u", chip->name,
         (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 #ifdef ESPIQ_SELFTEST

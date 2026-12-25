@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * Serial ports of libespiq: names, USB ids, baud rates and the lines of the auto-reset circuit. Internal header.
+ * Serial ports of libespiq: names, USB ids and baud rates. Internal header.
  */
 #ifndef LIBESPIQ_SERIAL_H
 #define LIBESPIQ_SERIAL_H

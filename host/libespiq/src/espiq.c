@@ -15,7 +15,6 @@
 #include "espiq/items.h"
 #include "serial.h"
 
-#define HOST_MAX_PAYLOAD 4096u
 #define CMD_TIMEOUT_MS   500     /* PROTOCOL.md 4.2 */
 #define START_TIMEOUT_MS 3000
 #define WRITE_TIMEOUT_MS 1000    /* without the device taking a single byte */
@@ -33,41 +32,41 @@
 #define UART_PING_MS     100     /* for one rate in the first round; more in every later one */
 #define UART_SWITCH_MS   30      /* until the device has changed its rate */
 #define UART_BACK_MS     700     /* until a device that hears nothing at a new rate is back at the old one */
-#define UART_CHECKS      16      /* PINGs without a fault that make a new rate good */
-#define UART_LONG_CHECKS 40      /* and answers of up to 1 KB, 0.1 s to 0.2 s in all */
-#define TX_PING_MS       150     /* the device gives up after 500 ms of silence (10.4) */
+#define UART_CHECKS      24      /* PINGs of 1 KB without a fault that make a new rate good: 0.2 s to 0.3 s */
+#define TX_PING_MS       150     /* the device gives up after 500 ms of silence (7.4) */
 
 struct espiq_dev {
     int fd;
     char port[272];
     uint32_t baud;               /* 0: USB */
-    uint16_t max_payload;        /* INFO_MAX_PAYLOAD, 0: not asked yet */
+    uint8_t info[ESPIQ_MIN_PAYLOAD];     /* the answer to GET_INFO */
+    size_t info_len;             /* 0: not asked yet */
+    uint16_t max_payload;        /* INFO_MAX_PAYLOAD */
     bool heard;                  /* any byte arrived since the port was opened */
     uint16_t seq;
     espiq_rx_t rx;
-    uint8_t rxbuf[ESPIQ_HDR_LEN + HOST_MAX_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+    uint8_t rxbuf[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
     /* the reply being waited for */
     uint16_t want_seq;
     bool got;
     uint16_t got_op, got_status;
     uint8_t got_payload[ESPIQ_MIN_PAYLOAD];
     size_t got_len;
-    espiq_event_fn on_event;
-    void *event_ctx;
+    espiq_log_fn on_log;
+    void *log_ctx;
+    uint32_t tag;                /* of the last START: reports of other streams are ignored */
     /* RX stream */
-    uint8_t rx_sid;
-    bool rx_armed;               /* STREAM_START was sent; the first SINFO starts the accounting */
+    bool rx_armed;               /* START was sent */
     bool rx_open;                /* DATA is accepted */
     espiq_rx_status_t rx_st;
     espiq_samples_fn on_samples;
     void *samples_ctx;
     /* TX stream */
-    uint8_t tx_sid;
-    bool tx_armed, tx_open, tx_crc;
+    bool tx_armed, tx_open;
     uint32_t tx_fill;
     uint64_t tx_ahead;           /* samples of reserve to build after an underrun */
     bool tx_late;                /* jump before the next sample */
-    uint64_t tx_resume;          /* everything below was sent before the last jump */
+    uint64_t tx_resume;          /* first index sent after the last jump */
     long long tx_spoke;          /* time of the last frame to the device */
     espiq_tx_status_t tx_st;
 };
@@ -79,72 +78,49 @@ static long long now_ms(void)
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+static bool goes_on(uint8_t state) { return state == ESPIQ_STATE_RUNNING || state == ESPIQ_STATE_PREBUF; }
+
 static void on_sinfo(espiq_dev_t *d, const espiq_frame_t *f)
 {
-    if (f->len < 76 || f->sid != d->rx_sid || !(d->rx_armed || d->rx_open)) return;
     const uint8_t *p = f->payload;
     espiq_rx_status_t *s = &d->rx_st;
-    const uint64_t index = espiq_get_u64(p);
-    const uint32_t epoch = espiq_get_u32(p + 8);
-    if (d->rx_armed && p[12] == ESPIQ_STATE_IDLE) return;      /* the last report of an earlier stream */
-    if (d->rx_armed) {
-        d->rx_armed = false;
-        d->rx_open = true;
-        s->next = index;
-    } else if (epoch != s->epoch) {
-        s->next = index;                       /* the device restarted the stream */
-    }
-    s->epoch = epoch;
-    s->state = p[12];
-    s->format = p[13];
-    s->rate_num = espiq_get_u32(p + 24);
-    s->rate_den = espiq_get_u32(p + 28);
-    s->freq_hz = espiq_get_u64(p + 32);
-    s->gain_cdb = (int32_t)espiq_get_u32(p + 40);
-    s->dropped = espiq_get_u64(p + 48);
-    s->missed = espiq_get_u64(p + 56);
+    if (f->len < ESPIQ_SINFO_LEN || !espiq_rx_active(d) || espiq_get_u32(p) != d->tag) return;
+    const uint64_t index = espiq_get_u64(p + 8);
+    s->state = p[4];
+    s->freq_hz = espiq_get_u64(p + 16);
+    s->gain_cdb = (int32_t)espiq_get_u32(p + 24);
     if (index > s->next) {                     /* everything below index was sent or dropped before this report */
         s->gaps += index - s->next;
         s->next = index;
     }
-    if (s->state != ESPIQ_STATE_RUNNING && s->state != ESPIQ_STATE_PREBUF) d->rx_open = false;
+    d->rx_armed = false;
+    d->rx_open = goes_on(s->state);
 }
 
 static void on_txstat(espiq_dev_t *d, const espiq_frame_t *f)
 {
-    if (f->len < 72 || f->sid != d->tx_sid || !(d->tx_armed || d->tx_open)) return;
     const uint8_t *p = f->payload;
     espiq_tx_status_t *s = &d->tx_st;
-    const uint32_t epoch = espiq_get_u32(p + 4);
-    if (d->tx_armed && p[0] == ESPIQ_STATE_IDLE) return;       /* the last report of an earlier stream */
-    if (d->tx_armed || epoch != s->epoch) {     /* a new stream, or the device restarted it */
-        s->sent = s->discarded = d->tx_resume = 0;
-        d->tx_late = false;
-    }
-    d->tx_armed = false;
-    d->tx_open = true;
-    s->epoch = epoch;
-    s->state = p[0];
+    if (f->len < ESPIQ_TXSTAT_LEN || !espiq_tx_active(d) || espiq_get_u32(p) != d->tag) return;
+    const uint64_t play = s->play, underrun = s->underrun;
+    s->state = p[4];
     s->play = espiq_get_u64(p + 8);
-    s->contig = espiq_get_u64(p + 16);
-    s->credit = espiq_get_u64(p + 24);
-    s->underrun = espiq_get_u64(p + 32);
-    s->lost = espiq_get_u64(p + 40);
-    const uint64_t discarded = s->discarded;
-    s->discarded = espiq_get_u64(p + 48);
-    s->crc_err = espiq_get_u64(p + 56);
+    s->credit = espiq_get_u64(p + 16);
+    s->underrun = espiq_get_u64(p + 24);
+    s->lost = espiq_get_u64(p + 32);
     if (s->state == ESPIQ_STATE_PREBUF && !d->tx_ahead) d->tx_ahead = (d->tx_fill ? d->tx_fill : s->credit) / 2;
-    /* 10.3: samples below contig are discarded. If that happens, or the device has passed the host, everything still on
-     * its way is late too, and a link that is only just fast enough never catches up. So jump ahead: a gap, then a
-     * reserve again (with the next samples, tx_catch_up()). What was on its way at the last jump does not count. */
-    const bool late = s->contig > s->sent || s->discarded > discarded;
-    if (s->state == ESPIQ_STATE_RUNNING && late && s->contig >= d->tx_resume) d->tx_late = true;
-    if (s->state != ESPIQ_STATE_RUNNING && s->state != ESPIQ_STATE_PREBUF) d->tx_open = false;
+    /* 7.3: the device has passed the host, or it had to play zeros: then everything on its way is late too, and a link
+     * that is only just fast enough never catches up. So jump ahead: a gap, then a reserve again (with the next
+     * samples, tx_catch_up()). Zeros in front of the target of the last jump do not count. */
+    if (s->state == ESPIQ_STATE_RUNNING && (s->play > s->sent || (s->underrun > underrun && play >= d->tx_resume)))
+        d->tx_late = true;
+    d->tx_armed = false;
+    d->tx_open = goes_on(s->state);
 }
 
 static void on_data(espiq_dev_t *d, const espiq_frame_t *f)
 {
-    if (!d->rx_open || f->sid != d->rx_sid) return;
+    if (!d->rx_open) return;
     espiq_rx_status_t *s = &d->rx_st;
     const uint32_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
     const uint64_t index = espiq_index_near(s->next, f->aux);
@@ -162,9 +138,11 @@ static void on_frame(void *ctx, const espiq_frame_t *f)
     if (f->kind == ESPIQ_KIND_DATA) { on_data(d, f); return; }
     if (f->kind == ESPIQ_KIND_SINFO) { on_sinfo(d, f); return; }
     if (f->kind == ESPIQ_KIND_TXSTAT) { on_txstat(d, f); return; }
-    if (f->kind == ESPIQ_KIND_EVT) {
-        if (d->on_event) d->on_event(d->event_ctx, f->payload, f->len);
-        return;
+    if (f->kind == ESPIQ_KIND_LOG && f->len >= 1 && d->on_log) {
+        char text[ESPIQ_MIN_PAYLOAD];
+        memcpy(text, f->payload + 1, f->len - 1u);
+        text[f->len - 1u] = 0;
+        d->on_log(d->log_ctx, f->payload[0], text);
     }
     if (f->kind != ESPIQ_KIND_RSP || f->len < 4 || (uint16_t)f->aux != d->want_seq) return;
     d->got = true;
@@ -254,7 +232,7 @@ int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, u
         d->got = false;
         int r = send_all(d, fr, m);              /* same seq and bytes on every try */
         if (r) return r;
-        r = receive(d, opcode == ESPIQ_OP_STREAM_START ? START_TIMEOUT_MS : CMD_TIMEOUT_MS, rsp_arrived);
+        r = receive(d, opcode == ESPIQ_OP_START ? START_TIMEOUT_MS : CMD_TIMEOUT_MS, rsp_arrived);
         if (r == ESPIQ_E_TIMEOUT) continue;
         if (r) return r;
         if (d->got_op != opcode) return ESPIQ_E_PROTO;
@@ -267,7 +245,7 @@ int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, u
     return ESPIQ_E_TIMEOUT;
 }
 
-/* PING with a random token; the echo identifies the device (6.1 step 1). */
+/* PING with a random token; the echo identifies the device (2.3). */
 static int identify(espiq_dev_t *d)
 {
     uint8_t tok[8], echo[64];
@@ -302,7 +280,7 @@ static int identify_uart(espiq_dev_t *d, serial_port_t *p, bool search)
                 }
                 if (r) return r;
                 d->baud = p->rates[i];
-                espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, HOST_MAX_PAYLOAD);   /* noise of the old rate */
+                espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);   /* noise of the old rate */
             }
             int r = send_all(d, fr, m);
             if (!r) r = receive(d, wait, rsp_arrived);
@@ -324,8 +302,8 @@ static void pause_ms(int ms)
     select(0, NULL, NULL, NULL, &tv);
 }
 
-/* The line at its new rate: the longest PINGs, then the longest answers a device gives, none repeated. Drivers and USB
- * tunnels with little room lose bytes only of long frames. */
+/* The line at its new rate: the longest PINGs, none repeated. Drivers and USB tunnels with little room lose bytes only
+ * of long frames. */
 static bool line_is_good(espiq_dev_t *d)
 {
     uint8_t pl[2 + ESPIQ_PING_MAX], fr[ESPIQ_HDR_LEN + sizeof pl + ESPIQ_PCRC_LEN];
@@ -337,17 +315,6 @@ static bool line_is_good(espiq_dev_t *d)
         const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, sizeof pl, true);
         if (send_all(d, fr, m) || receive(d, UART_PING_MS, rsp_arrived) || d->got_len != ESPIQ_PING_MAX ||
             memcmp(d->got_payload, pl + 2, ESPIQ_PING_MAX)) return false;
-    }
-    espiq_put_u16(pl, ESPIQ_OP_GET_CAPS);
-    uint16_t page = 0;
-    for (int i = 0; i < UART_LONG_CHECKS; i++) {
-        espiq_put_u16(pl + 2, page);
-        d->want_seq = ++d->seq;
-        d->got = false;
-        const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, 4, true);
-        if (send_all(d, fr, m) || receive(d, UART_PING_MS, rsp_arrived) || d->got_status != ESPIQ_ST_OK ||
-            d->got_len < 2) return false;
-        page = espiq_get_u16(d->got_payload);             /* the next one, 0 after the last */
     }
     return true;
 }
@@ -368,14 +335,14 @@ static int raise_rate(espiq_dev_t *d, serial_port_t *p)
         r = espiq_command(d, ESPIQ_OP_LINK_BAUD, a, sizeof a, NULL, sizeof d->got_payload, NULL, &st);
         if (r && r != ESPIQ_E_TIMEOUT) return r;
         if (!r && st == ESPIQ_ST_OUT_OF_RANGE) continue;
-        if (!r && st != ESPIQ_ST_OK) break;                  /* a device with a fixed rate, or a stream is running */
+        if (!r && st != ESPIQ_ST_OK) break;                  /* a device with a fixed rate */
         if (!r) {
             r = serial_set_rate(d->fd, to);
             if (r) return r;
             d->baud = to;
             pause_ms(UART_SWITCH_MS);
             tcflush(d->fd, TCIFLUSH);
-            espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, HOST_MAX_PAYLOAD);
+            espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
             if (line_is_good(d)) return ESPIQ_E_OK;
             /* If it heard anything it stays at this rate: send it back. */
             espiq_put_u32(a, from);
@@ -398,8 +365,10 @@ static int try_port(espiq_dev_t *d, const char *name, bool search)
     if (d->fd < 0) return d->fd;
     d->baud = 0;
     d->heard = false;
-    espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, HOST_MAX_PAYLOAD);
+    espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
     r = p.usb ? identify(d) : identify_uart(d, &p, search);
+    uint16_t st;
+    if (!r) r = espiq_stop(d, &st);            /* whatever an earlier program left running (2.3) */
     if (!r && !p.usb) {
         serial_low_latency(&p, d->fd);
         r = raise_rate(d, &p);
@@ -421,6 +390,7 @@ int espiq_open(espiq_dev_t **out, const char *port)
     d->fd = -1;
     srand((unsigned)(now_ms() ^ getpid()));
     d->seq = (uint16_t)rand();
+    d->tag = (uint32_t)rand();
     int r = ESPIQ_E_NOTFOUND;
     if (port) {
         r = try_port(d, port, false);
@@ -449,107 +419,110 @@ void espiq_close(espiq_dev_t *d)
 const char *espiq_port(const espiq_dev_t *d) { return d->port; }
 uint32_t espiq_baud(const espiq_dev_t *d) { return d->baud; }
 
-void espiq_set_event_handler(espiq_dev_t *d, espiq_event_fn fn, void *ctx)
+void espiq_set_log_handler(espiq_dev_t *d, espiq_log_fn fn, void *ctx)
 {
-    d->on_event = fn;
-    d->event_ctx = ctx;
+    d->on_log = fn;
+    d->log_ctx = ctx;
+}
+
+/* Fills d->info. */
+static int read_info(espiq_dev_t *d)
+{
+    uint16_t st;
+    size_t n = 0;
+    if (d->info_len) return ESPIQ_E_OK;
+    const int r = espiq_command(d, ESPIQ_OP_GET_INFO, NULL, 0, d->info, sizeof d->info, &n, &st);
+    if (r) return r;
+    if (st != ESPIQ_ST_OK) return ESPIQ_E_VERSION;
+    bool known = false;
+    espiq_ir_t ir;
+    espiq_item_t it;
+    espiq_ir_init(&ir, d->info, n);
+    while (espiq_ir_next(&ir, &it)) {
+        if (it.key == ESPIQ_INFO_PROTO && it.len >= 1) known = it.value[0] == ESPIQ_PROTO_MAJOR;
+        if (it.key == ESPIQ_INFO_MAX_PAYLOAD && it.len >= 2) d->max_payload = espiq_get_u16(it.value);
+    }
+    if (!known) return ESPIQ_E_VERSION;
+    if (ir.bad) return ESPIQ_E_PROTO;
+    d->info_len = n;
+    return ESPIQ_E_OK;
 }
 
 int espiq_get_info(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
 {
-    uint8_t a[2];
-    espiq_put_u16(a, HOST_MAX_PAYLOAD);
-    uint16_t st;
-    int r = espiq_command(d, ESPIQ_OP_GET_INFO, a, 2, items, cap, len, &st);
+    const int r = read_info(d);
     if (r) return r;
-    if (st != ESPIQ_ST_OK) return ESPIQ_E_PROTO;
+    if (d->info_len > cap) return ESPIQ_E_SPACE;
+    memcpy(items, d->info, d->info_len);
+    *len = d->info_len;
+    return ESPIQ_E_OK;
+}
+
+int espiq_set(espiq_dev_t *d, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap, size_t *len,
+              uint16_t *status)
+{
+    return espiq_command(d, ESPIQ_OP_SET, set_items, n, items, cap, len, status);
+}
+
+/* Format and rate of a stream that is about to start: the reports do not repeat them. */
+static int read_mode(espiq_dev_t *d, uint8_t sid, uint8_t *format, uint32_t *num, uint32_t *den)
+{
+    uint8_t items[ESPIQ_MIN_PAYLOAD];
+    size_t n = 0;
+    uint16_t st = 0;
+    int r = read_info(d);
+    if (!r) r = espiq_set(d, NULL, 0, items, sizeof items, &n, &st);
+    if (r) return r;
+    uint32_t profile = 0x10000u;
     espiq_ir_t ir;
     espiq_item_t it;
-    espiq_ir_init(&ir, items, *len);
+    espiq_ir_init(&ir, items, n);
     while (espiq_ir_next(&ir, &it)) {
-        if (it.key == ESPIQ_INFO_PROTO && it.len >= 1 && it.value[0] != ESPIQ_PROTO_MAJOR) return ESPIQ_E_VERSION;
-        if (it.key == ESPIQ_INFO_MAX_PAYLOAD && it.len >= 2) d->max_payload = espiq_get_u16(it.value);
+        if (it.scope != sid) continue;
+        if (it.key == ESPIQ_KEY_FORMAT && it.len >= 1) *format = it.value[0];
+        if (it.key == ESPIQ_KEY_PROFILE && it.len >= 2) profile = espiq_get_u16(it.value);
     }
-    return ir.bad ? ESPIQ_E_PROTO : ESPIQ_E_OK;
-}
-
-int espiq_get_caps(espiq_dev_t *d, uint8_t *items, size_t cap, size_t *len)
-{
-    *len = 0;
-    uint16_t page = 0;
-    for (int guard = 0; guard < 256; guard++) {
-        uint8_t a[2], buf[ESPIQ_MIN_PAYLOAD];
-        espiq_put_u16(a, page);
-        size_t n = 0;
-        uint16_t st;
-        int r = espiq_command(d, ESPIQ_OP_GET_CAPS, a, 2, buf, sizeof buf, &n, &st);
-        if (r) return r;
-        if (st != ESPIQ_ST_OK || n < 2) return ESPIQ_E_PROTO;
-        if (*len + n - 2 > cap) return ESPIQ_E_SPACE;
-        memcpy(items + *len, buf + 2, n - 2);
-        *len += n - 2;
-        uint16_t next = espiq_get_u16(buf);
-        if (!next) return ESPIQ_E_OK;
-        if (next != page + 1) return ESPIQ_E_PROTO;
-        page = next;
-    }
-    return ESPIQ_E_PROTO;
-}
-
-/* What espiq_tx_write() has to know of the effective settings. */
-static void tx_settings(espiq_dev_t *d, uint8_t sid, const uint8_t *items, size_t len)
-{
-    espiq_ir_t ir;
-    espiq_item_t it;
-    espiq_ir_init(&ir, items, len);
+    espiq_ir_init(&ir, d->info, d->info_len);
     while (espiq_ir_next(&ir, &it)) {
-        if (it.scope != sid || it.len < 1) continue;
-        if (it.key == ESPIQ_KEY_FORMAT) d->tx_st.format = it.value[0];
-        if (it.key == ESPIQ_KEY_DATA_CRC) d->tx_crc = it.value[0] != 0;
+        if (it.key != ESPIQ_CAP_PROFILE || it.scope != sid || it.len < ESPIQ_PROFILE_LEN) continue;
+        if (espiq_get_u16(it.value) != profile) continue;
+        *num = espiq_get_u32(it.value + 2);
+        *den = espiq_get_u32(it.value + 6);
+        return ESPIQ_E_OK;
     }
+    return ESPIQ_E_PROTO;                      /* also: the device has no such stream */
 }
 
-int espiq_set(espiq_dev_t *d, uint8_t flags, const uint8_t *set_items, size_t n, uint8_t *items, size_t cap,
-              size_t *len, uint16_t *status)
+static int send_start(espiq_dev_t *d, uint8_t sid, uint64_t count, uint32_t prebuf, uint32_t repeat, uint16_t *status)
 {
-    uint8_t a[ESPIQ_MIN_PAYLOAD];
-    if (n + 1 > sizeof a - 2) return ESPIQ_E_SPACE;
-    a[0] = flags;
-    memcpy(a + 1, set_items, n);
-    const int r = espiq_command(d, ESPIQ_OP_SET, a, n + 1, items, cap, len, status);
-    /* a restart can give a running TX stream another format */
-    if (!r && *status == ESPIQ_ST_OK && (d->tx_armed || d->tx_open)) tx_settings(d, d->tx_sid, items, *len);
-    return r;
+    uint8_t a[ESPIQ_START_LEN];
+    a[0] = sid;
+    espiq_put_u32(a + 1, d->tag);
+    espiq_put_u64(a + 5, count);
+    espiq_put_u32(a + 13, prebuf);
+    espiq_put_u32(a + 17, repeat);
+    return espiq_command(d, ESPIQ_OP_START, a, sizeof a, NULL, ESPIQ_MIN_PAYLOAD, NULL, status);
 }
 
-int espiq_rx_start(espiq_dev_t *d, uint8_t sid, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status)
+int espiq_stop(espiq_dev_t *d, uint16_t *status)
 {
-    uint8_t a[16] = {sid}, rsp[ESPIQ_MIN_PAYLOAD];
-    size_t n = 1, len;
-    if (count) {
-        espiq_iw_t w;
-        espiq_iw_init(&w, a + 1, sizeof a - 1);
-        espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, sid);
-        espiq_iw_u64(&w, count);
-        espiq_iw_end(&w);
-        n += w.len;
-    }
-    memset(&d->rx_st, 0, sizeof d->rx_st);
-    d->rx_sid = sid;
+    return espiq_command(d, ESPIQ_OP_STOP, NULL, 0, NULL, ESPIQ_MIN_PAYLOAD, NULL, status);
+}
+
+int espiq_rx_start(espiq_dev_t *d, uint64_t count, espiq_samples_fn fn, void *ctx, uint16_t *status)
+{
+    espiq_rx_status_t *s = &d->rx_st;
+    d->rx_armed = d->rx_open = d->tx_armed = d->tx_open = false;
+    memset(s, 0, sizeof *s);
+    int r = read_mode(d, ESPIQ_SID_RX, &s->format, &s->rate_num, &s->rate_den);
+    if (r) return r;
     d->on_samples = fn;
     d->samples_ctx = ctx;
-    d->rx_open = false;
+    d->tag++;
     d->rx_armed = true;
-    int r = espiq_command(d, ESPIQ_OP_STREAM_START, a, n, rsp, sizeof rsp, &len, status);
+    r = send_start(d, ESPIQ_SID_RX, count, 0, 0, status);
     if (r || *status != ESPIQ_ST_OK) d->rx_armed = d->rx_open = false;
     return r;
-}
-
-int espiq_rx_stop(espiq_dev_t *d, uint8_t sid, uint16_t *status)
-{
-    uint8_t rsp[ESPIQ_MIN_PAYLOAD];
-    size_t len;
-    return espiq_command(d, ESPIQ_OP_STREAM_STOP, &sid, 1, rsp, sizeof rsp, &len, status);
 }
 
 int espiq_rx_poll(espiq_dev_t *d, int timeout_ms)
@@ -575,56 +548,23 @@ static uint64_t tx_free(const espiq_dev_t *d)
 
 static bool tx_room(const espiq_dev_t *d) { return !d->tx_open || tx_free(d) > 0; }
 
-int espiq_tx_start(espiq_dev_t *d, uint8_t sid, const espiq_tx_start_t *start, uint16_t *status)
+int espiq_tx_start(espiq_dev_t *d, const espiq_tx_start_t *start, uint16_t *status)
 {
-    uint8_t a[64], rsp[ESPIQ_MIN_PAYLOAD];
-    size_t len;
-    if (!d->max_payload) {                     /* the frame size depends on it (3.4) */
-        const int e = espiq_get_info(d, rsp, sizeof rsp, &len);
-        if (e) return e;
-    }
-    espiq_put_u16(a, ESPIQ_KEY_FORMAT);
-    a[2] = sid;
-    espiq_put_u16(a + 3, ESPIQ_KEY_DATA_CRC);
-    a[5] = sid;
-    int r = espiq_command(d, ESPIQ_OP_GET, a, 6, rsp, sizeof rsp, &len, status);
-    if (r || *status != ESPIQ_ST_OK) return r;
+    uint32_t num, den;
+    d->rx_armed = d->rx_open = d->tx_armed = d->tx_open = false;
     memset(&d->tx_st, 0, sizeof d->tx_st);
-    tx_settings(d, sid, rsp, len);
-    a[0] = sid;
-    espiq_iw_t w;
-    espiq_iw_init(&w, a + 1, sizeof a - 1);
-    if (start->count) {
-        espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, sid);
-        espiq_iw_u64(&w, start->count);
-        espiq_iw_end(&w);
-    }
-    if (start->prebuf) {
-        espiq_iw_begin(&w, ESPIQ_KEY_TX_PREBUF, sid);
-        espiq_iw_u32(&w, start->prebuf);
-        espiq_iw_end(&w);
-    }
-    if (start->repeat) {
-        espiq_iw_begin(&w, ESPIQ_KEY_TX_REPEAT, sid);
-        espiq_iw_u32(&w, start->repeat);
-        espiq_iw_end(&w);
-    }
-    d->tx_sid = sid;
+    int r = read_mode(d, ESPIQ_SID_TX, &d->tx_st.format, &num, &den);
+    if (r) return r;
     d->tx_fill = start->fill;
-    d->tx_ahead = 0;
+    d->tx_ahead = d->tx_resume = 0;
     d->tx_late = false;
-    d->tx_open = false;
+    d->tag++;
     d->tx_armed = true;
-    r = espiq_command(d, ESPIQ_OP_STREAM_START, a, 1 + w.len, rsp, sizeof rsp, &len, status);
+    r = send_start(d, ESPIQ_SID_TX, start->count, start->prebuf, start->repeat, status);
     if (!r && *status == ESPIQ_ST_OK) r = receive(d, CMD_TIMEOUT_MS, tx_reported);
     if (r || *status != ESPIQ_ST_OK) d->tx_armed = d->tx_open = false;
     d->tx_spoke = now_ms();
     return r;
-}
-
-int espiq_tx_stop(espiq_dev_t *d, uint8_t sid, uint16_t *status)
-{
-    return espiq_rx_stop(d, sid, status);      /* the same command; the final TXSTAT follows */
 }
 
 static int tx_ping(espiq_dev_t *d)
@@ -655,8 +595,8 @@ static void tx_catch_up(espiq_dev_t *d)
     espiq_tx_status_t *s = &d->tx_st;
     if (!d->tx_late) return;
     d->tx_late = false;
-    d->tx_resume = s->contig > s->sent ? s->contig : s->sent;
-    s->sent = d->tx_resume + d->tx_ahead;
+    d->tx_resume = (s->play > s->sent ? s->play : s->sent) + d->tx_ahead;
+    s->sent = d->tx_resume;
 }
 
 /* Payload bytes of a TX frame, and frames per write. */
@@ -678,14 +618,13 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
     const uint32_t bytes = d->tx_st.format == ESPIQ_FMT_CI8 ? 2 : 4, frame = tx_frame_bytes(d);
     const int batch = tx_batch(d);
     const long long end = now_ms() + timeout_ms;
-    const uint32_t epoch = d->tx_st.epoch;
     uint32_t done = 0;
     receive(d, 0, tx_ended);                   /* reports that have already arrived */
     while (done < n) {
         const int r = tx_wait(d, end, tx_room);
         if (r == ESPIQ_E_TIMEOUT) break;
         if (r) return r;
-        if (!d->tx_open || d->tx_st.epoch != epoch) break;
+        if (!d->tx_open) break;
         if (d->tx_late) { tx_catch_up(d); continue; }
         uint8_t fr[TX_BATCH * (ESPIQ_HDR_LEN + TX_FRAME_BYTES + ESPIQ_PCRC_LEN)];
         size_t m = 0;
@@ -693,9 +632,10 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
             uint32_t k = frame / bytes;
             if (k > n - done) k = n - done;
             if (k > tx_free(d)) k = (uint32_t)tx_free(d);
-            m += espiq_frame_encode(fr + m, sizeof fr - m, ESPIQ_KIND_DATA, d->tx_sid,
+            m += espiq_frame_encode(fr + m, sizeof fr - m, ESPIQ_KIND_DATA, ESPIQ_SID_TX,
                                     (uint32_t)d->tx_st.sent & 0xffffffu,
-                                    (const uint8_t *)samples + (size_t)done * bytes, (uint16_t)(k * bytes), d->tx_crc);
+                                    (const uint8_t *)samples + (size_t)done * bytes, (uint16_t)(k * bytes),
+                                    d->baud != 0);
             d->tx_st.sent += k;
             done += k;
         }
@@ -720,7 +660,6 @@ const espiq_tx_status_t *espiq_tx_status(const espiq_dev_t *d) { return &d->tx_s
 
 const char *espiq_status_name(uint16_t s)
 {
-    static const char *names[] = {"OK", "UNKNOWN_OPCODE", "BAD_FRAME", "UNKNOWN_KEY", "OUT_OF_RANGE", "NOT_SUPPORTED",
-                                  "RESTART_NEEDED", "BUSY_RADIO", "STATE", "HW_FAIL", "NO_RESOURCE", "BUSY_SESSION"};
+    static const char *names[] = {"OK", "UNKNOWN", "BAD_FRAME", "OUT_OF_RANGE", "STATE", "HW_FAIL"};
     return s < sizeof names / sizeof names[0] ? names[s] : "?";
 }

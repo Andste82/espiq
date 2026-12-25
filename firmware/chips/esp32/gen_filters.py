@@ -17,7 +17,7 @@ from scipy import signal
 
 IN, R, SUM = 16e6, 16, 1 << 16
 ANALOG = 19             # dB, the receiver's own filter at 8 MHz, where the pairs alone suppress (ESP32 §7.2)
-#        rate as a fraction   first: taps, D  last: taps, D  usable  k: the mean of DC_CORR runs over 2^k samples
+#        rate as a fraction   first: taps, D  last: taps, D  usable  k: the DC removal's mean runs over 2^k samples
 ROWS = [((125000, 3),         80, 12,         76, 2,         0.91,  10),
         ((250000, 7),         96, 14,         64, 2,         0.89,  10),
         ((62500, 3),         160, 24,         56, 2,         0.87,   9),
@@ -82,7 +82,7 @@ def design(rate, taps1, d1, taps, d, usable, k):
         return cic(f) * fir(first / SUM, f, IN / R)
     last = steep_filter(taps, edge, rate, fs, front)
     # Whatever comes in, the first filter's output (input raw * 32, at most 2^14) fits into 16 bits and the sum of
-    # DC_CORR, 2^k times the output (raw * 512), into 32.
+    # DC removal, 2^k times the output (raw * 512), into 32.
     spread = np.zeros(taps * d1)
     spread[::d1] = last / SUM
     assert abs(first).sum() < 2 * SUM

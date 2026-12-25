@@ -64,7 +64,7 @@ static void test_order(void)
     for (int step = 0; step < 200000; step++) {
         if (rnd() % 1000 < (step / 5000 % 2 ? 600u : 400u)) {      /* the queue fills and empties in turn */
             const uint32_t r = rnd() % 20;
-            const uint8_t kind = r == 0 ? ESPIQ_KIND_RSP : r == 1 ? ESPIQ_KIND_SINFO : r == 2 ? ESPIQ_KIND_EVT
+            const uint8_t kind = r == 0 ? ESPIQ_KIND_RSP : r == 1 ? ESPIQ_KIND_SINFO : r == 2 ? ESPIQ_KIND_LOG
                                                                                               : ESPIQ_KIND_DATA;
             const bool rsp = kind == ESPIQ_KIND_RSP;
             if (send(kind, next_in[rsp], kind == ESPIQ_KIND_DATA || rsp ? 1024 : 80)) { next_in[rsp]++; held++; }
@@ -116,12 +116,12 @@ static void test_sizes(void)
         CHECK_EQ(espiq_fo_waiting(), n * (p + 12));
         /* full of DATA: answers and reports still have room */
         CHECK(send(ESPIQ_KIND_RSP, 0, 1024) && send(ESPIQ_KIND_RSP, 1, 1024));
-        CHECK(send(ESPIQ_KIND_SINFO, n, 80) && send(ESPIQ_KIND_EVT, n + 1, 6));
+        CHECK(send(ESPIQ_KIND_SINFO, n, 80) && send(ESPIQ_KIND_LOG, n + 1, 6));
         uint8_t kind;
         CHECK_EQ(take(&kind), 0);
         CHECK_EQ(take(&kind), 1);
         for (uint32_t m = 0; m < n + 2; m++) CHECK_EQ(take(&kind), m);
-        CHECK_EQ(kind, ESPIQ_KIND_EVT);
+        CHECK_EQ(kind, ESPIQ_KIND_LOG);
         fill(p);                                    /* the next cut has to drop these */
     }
     CHECK(!espiq_fo_carve(0));

@@ -268,7 +268,8 @@ value is code 80. Level in dB against the offset from the centre [HW]:
 
 Use code 127 at 16 MSa/s, for streams and snapshots, 64 at 40 MSa/s and 32 at 80 MSa/s. Code 0 is flat over this range.
 The attenuation differs between boards: at 10 MHz with code 127 it is 28 dB on another one, and 35 dB at 11 MHz. [HW]
-→ capability: snapshots with 10, 20 and 32 MHz of usable bandwidth and 32, 27 and 34 dB of alias rejection.
+At the edge of 10, 20 and 32 MHz of usable bandwidth the alias rejection is 32, 27 and 34 dB.
+→ capability: snapshots with these bandwidths.
 
 ---
 
@@ -316,7 +317,7 @@ One turn of 8064 words lasts 120 960 cycles. Behind the CIC the rate is 1 MSa/s.
 - More than that: 250 kSa/s was computed gap-free without a UART (CIC2 with R = 8, one FIR of 64 taps, load 94 %), 500
   kSa/s missed turns (103 %). script: `dry.py`. Alias rejection and transport at 250 kSa/s are [Open].
 
-→ capability: usable bandwidth, alias rejection and load of every RX profile.
+→ capability: usable bandwidth of every RX profile.
 
 ### 8.3 Streams to the host
 
@@ -329,7 +330,6 @@ The fastest rates that a line carries, without a gap in the chip [HW]:
 | 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
 
 142.857 and 71.429 kSa/s use 97 % of the line, so a clock difference of 2 % between bridge and chip is not covered.
-→ capability: experimental.
 
 **Every frame needs a sequence number and a CRC-32.** The line to the host has no flow control for received streams and
 damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW] The bytes are lost in
@@ -479,7 +479,7 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 - The stream needs 1536 samples before it starts, to fill the ring; with fewer it runs dry at once. [HW]
 - The host may pause for 350 ms at 41.667 kSa/s, for 110 ms at 125 kSa/s and 90 ms at 142.857 kSa/s, with 15 360 samples
   of credit. [HW]
-- At 142.857 kSa/s a stream can lose samples. Cause [Open]. → capability: experimental.
+- At 142.857 kSa/s a stream can lose samples. Cause [Open].
 
 → capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band.
 

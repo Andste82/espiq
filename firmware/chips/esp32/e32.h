@@ -16,11 +16,10 @@
 espiq_err_t e32_init(void);
 espiq_err_t e32_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
 espiq_err_t e32_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
-espiq_err_t e32_set_corrections(uint8_t sid, uint8_t dc_mode, uint8_t iq_mode);
 /* The transmit chain takes the radio: the next tuning has to switch the receive path on again. */
 void e32_receiver_lost(void);
-/* For core 1 during a stream: DC_CORR of the receiver, and a number that changes with every set gain. */
-extern volatile uint8_t e32_dc_mode, e32_gain_changes;
+/* For core 1 during a stream: a number that changes with every set gain. */
+extern volatile uint8_t e32_gain_changes;
 /* What the PLL has to be set to for hz: mhz + offset / 1024 MHz, and the frequency that gives. false: too much. */
 typedef struct { uint32_t mhz; int32_t offset; uint64_t actual_hz; } e32_lo_t;
 bool e32_lo(uint64_t hz, int32_t corr_ppb, e32_lo_t *lo);
@@ -56,6 +55,6 @@ extern const espiq_tx_engine_t e32_tx_engine;
 /* tx.c: the RTC watchdog. guard: runs from now on; alive: the control loop feeds it, except while transmitting. */
 void e32_guard(void);
 void e32_alive(void);
-const espiq_caps_t *e32_caps(uint8_t transport, uint32_t baud);
+const espiq_caps_t *e32_caps(uint32_t baud);
 
 #endif

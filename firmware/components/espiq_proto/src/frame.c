@@ -14,7 +14,7 @@ uint8_t espiq_crc8(const uint8_t *p, size_t n)
 }
 
 /* Reflected CRC-32, polynomial 0xEDB88320, four bits per step: a 64-byte table instead of 1 KiB. CRC-32 is optional
- * on fast transports (PROTOCOL.md 5.5 DATA_CRC); where it is on (UART), the byte rate is low. */
+ * on fast transports (PROTOCOL.md 3.3); where it is on (UART), the byte rate is low. */
 static const uint32_t crc32_nibble[16] = {
     0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
     0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu,
@@ -90,11 +90,12 @@ static bool hdr_parse(const espiq_rx_t *rx, const uint8_t *h, espiq_frame_t *f)
     f->aux = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16);
     if (f->kind < ESPIQ_KIND_CMD || f->kind > ESPIQ_KIND_TXSTAT) return false;
     if (espiq_kind_needs_pcrc(f->kind) && !f->pcrc) return false;
-    bool has_stream = f->kind == ESPIQ_KIND_DATA || f->kind == ESPIQ_KIND_SINFO || f->kind == ESPIQ_KIND_TXSTAT;
-    if (!has_stream && f->sid != 0) return false;
+    if (f->sid >= ESPIQ_STREAMS) return false;
+    if (f->kind != ESPIQ_KIND_DATA && f->sid != (f->kind == ESPIQ_KIND_TXSTAT ? ESPIQ_SID_TX : 0u)) return false;
     if (f->len > rx->max_payload) return false;
     if (f->kind != ESPIQ_KIND_DATA && f->len > ESPIQ_MIN_PAYLOAD) return false;
-    if (f->kind == ESPIQ_KIND_DATA && rx->len_check && !rx->len_check(rx->len_ctx, f->kind, f->sid, f->len)) return false;
+    if (f->kind == ESPIQ_KIND_DATA && rx->len_check && !rx->len_check(rx->len_ctx, f->kind, f->sid, f->len))
+        return false;
     return true;
 }
 

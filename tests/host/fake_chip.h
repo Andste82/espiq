@@ -8,6 +8,7 @@ typedef struct {
     int tune, gain;
     uint64_t last_tune_hz;
     int32_t last_gain, last_corr;
+    bool automatic;
     int fail_tune;
     int snapshots, fail_snapshot;
     uint32_t last_count;
@@ -19,6 +20,5 @@ typedef struct {
 
 extern fake_calls_t fake_calls;
 extern const espiq_chip_t fake_chip;
-extern const unsigned fake_n_profiles;
 
 #endif

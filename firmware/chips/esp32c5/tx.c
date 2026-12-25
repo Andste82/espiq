@@ -117,7 +117,7 @@ static void c5_tx_feed(void) { espiq_watchdog_feed(); }
 
 static espiq_err_t set_rate(const espiq_profile_t *p, uint32_t *play)
 {
-    const uint32_t rate = p->native_num / p->native_den;
+    const uint32_t rate = p->native_hz;
     *play = C5_PLAY_RUN | C5_PLAY_LOOP;
     switch (rate) {
     case 80000000: break;
@@ -141,7 +141,7 @@ static espiq_err_t timer_at(uint64_t ticks)
 
 static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t repeats)
 {
-    const uint32_t up = (uint32_t)((uint64_t)p->native_num * p->rate_den / p->native_den / p->rate_num);
+    const uint32_t up = (uint32_t)((uint64_t)p->native_hz * p->rate_den / p->rate_num);
     if (n < 2 || (up != 1 && up != 2) || (up == 2 && n < 12) || n * up > C5_PLAY_MAX) return ESPIQ_ERR_ARG;
     if (up == 2) espiq_tx_double(c5_loop_buffer(), n, RAW_LIMIT);     /* the engine itself has no 20 MSa/s */
     if (loop_playing) {              /* the other bank holds the new content; the position goes on */
@@ -233,7 +233,7 @@ static bool ESPIQ_HOT timer_event(gptimer_handle_t t, const gptimer_alarm_event_
 static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_source_t *source, uint32_t *latency)
 {
     uint32_t play;
-    const uint32_t native = p->native_num / p->native_den;
+    const uint32_t native = p->native_hz;
     const espiq_err_t e = set_rate(p, &play);
     if (e != ESPIQ_OK) return e;
     /* words per point */

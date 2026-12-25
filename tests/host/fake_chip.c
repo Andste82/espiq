@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
- * A fake chip for espiq_core tests: two bands, three profiles (the third only in band 0, the profile list long enough
- * to span several GET_CAPS pages), a gain range per band, a temperature sensor. Records every hardware call. */
+ * A fake receiver for espiq_core tests: two bands, two continuous profiles and a snapshot. Records every hardware
+ * call. */
 #include "fake_chip.h"
 
 #include <string.h>
@@ -8,59 +8,27 @@
 fake_calls_t fake_calls;
 
 static const espiq_band_t bands[] = {
-    {.min_hz = 2400000000ull, .max_hz = 2500000000ull, .default_hz = 2440000000ull, .step_hz = 1000, .verified = 1},
-    {.min_hz = 5150000000ull, .max_hz = 5900000000ull, .default_hz = 5500000000ull, .step_hz = 1000, .verified = 0},
+    {.min_hz = 2400000000ull, .max_hz = 2500000000ull, .default_hz = 2440000000ull, .step_hz = 1000},
+    {.min_hz = 5150000000ull, .max_hz = 5900000000ull, .default_hz = 5500000000ull, .step_hz = 1000},
 };
-
-#define LONG_NAME "a profile with a long name so that the capability list needs more than one page of 1024 bytes"
 static const espiq_profile_t profiles[] = {
-    {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .alias_cdb = 3850, .flags = ESPIQ_PF_CONTINUOUS,
-     .formats = 3, .default_format = ESPIQ_FMT_CI16, .frame_default = 128, .frame_multiple = 1, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 904, .r1 = 16, .r2_log2 = 1, .halfbands = 2,
-     .bands = 3, .name = "78k ci16"},
-    {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .alias_cdb = 3000, .flags = ESPIQ_PF_CONTINUOUS,
-     .formats = 2, .default_format = ESPIQ_FMT_CI8, .frame_default = 256, .frame_multiple = 2, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .load_permille = 920, .r1 = 16, .r2_log2 = 1, .halfbands = 1,
-     .bands = 1, .name = "156k ci8 band 0 only"},
-    {.id = 7, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .alias_cdb = 3850, .flags = ESPIQ_PF_SNAPSHOT,
-     .formats = 1, .default_format = 0, .frame_default = 256, .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1,
-     .native_num = 20000000, .native_den = 1, .bands = 3, .name = LONG_NAME " (1)"},
-    {.id = 8, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_SNAPSHOT, .formats = 1, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .bands = 3, .name = LONG_NAME " (2)"},
-    {.id = 9, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_SNAPSHOT, .formats = 1, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .bands = 3, .name = LONG_NAME " (3)"},
-    {.id = 10, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_SNAPSHOT, .formats = 1, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .bands = 3, .name = LONG_NAME " (4)"},
-    {.id = 11, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_SNAPSHOT, .formats = 1, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .bands = 3, .name = LONG_NAME " (5)"},
-    {.id = 12, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_SNAPSHOT, .formats = 1, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 16380, .length_multiple = 1, .bands = 3, .name = LONG_NAME " (6)"},
+    {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .formats = 3, .native_hz = 20000000,
+     .r1 = 16, .r2_log2 = 1, .halfbands = 2},
+    {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .formats = 2, .native_hz = 20000000,
+     .r1 = 16, .r2_log2 = 1, .halfbands = 1},
+    {.id = 7, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .formats = 1, .max_samples = 16380,
+     .native_hz = 20000000},
 };
-const unsigned fake_n_profiles = sizeof profiles / sizeof profiles[0];
-
-static const espiq_gain_cap_t gains[] = {
-    {.band = ESPIQ_BAND_ALL, .min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600, .kind = ESPIQ_GAIN_RELATIVE},
-    {.band = 1, .min_cdb = 0, .max_cdb = 6000, .step_cdb = 100, .default_cdb = 5000, .kind = ESPIQ_GAIN_RELATIVE},
-};
-static const uint16_t live[] = {ESPIQ_KEY_FREQ, ESPIQ_KEY_GAIN};
-static const espiq_level_cap_t levels[] = {{ESPIQ_BAND_ALL, ESPIQ_FMT_CI16, 16384}, {ESPIQ_BAND_ALL, ESPIQ_FMT_CI8, 128}};
+static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 static const espiq_stream_caps_t streams[] = {{
-    .dir = 0, .name = "rx",
     .bands = bands, .n_bands = 2,
-    .profiles = profiles, .n_profiles = sizeof profiles / sizeof profiles[0],
-    .gains = gains, .n_gains = 2,
-    .live_keys = live, .n_live_keys = 2,
-    .agc_flags = 1, .tune_us = 1300, .band_change_us = 1300,
+    .profiles = profiles, .n_profiles = 3,
+    .gain = {.min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600, .agc = true},
     .levels = levels, .n_levels = 2,
-    .dc_modes = 0x3, .iq_modes = 0x3,
 }};
-static const uint16_t sensors[] = {ESPIQ_KEY_TEMP};
-static const espiq_caps_t caps = {
-    .streams = streams, .n_streams = 1, .sensors = sensors, .n_sensors = 1,
-    .throughput_up = 800000, .throughput_down = 500000,
-};
+static const espiq_caps_t caps = {.streams = streams, .n_streams = 1};
 
-static const espiq_caps_t *f_caps(uint8_t t, uint32_t baud) { (void)t; (void)baud; return &caps; }
+static const espiq_caps_t *f_caps(uint32_t baud) { (void)baud; return &caps; }
 
 static espiq_err_t f_tune(uint8_t sid, uint64_t hz, int32_t corr, uint64_t *actual)
 {
@@ -75,13 +43,13 @@ static espiq_err_t f_tune(uint8_t sid, uint64_t hz, int32_t corr, uint64_t *actu
 
 static espiq_err_t f_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual)
 {
-    (void)sid; (void)automatic;
+    (void)sid;
     fake_calls.gain++;
     fake_calls.last_gain = cdb;
+    fake_calls.automatic = automatic;
     *actual = cdb;
     return ESPIQ_OK;
 }
-
 /* Word k: I = k mod 1024 - 512, Q = 3, junk in the ignored bits. */
 static espiq_err_t f_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
 {
@@ -118,7 +86,6 @@ static espiq_err_t f_stream(const espiq_profile_t *p, const espiq_rx_sink_t *sin
 }
 static const espiq_rx_engine_t rx_engine = {.mirrored = true, .snapshot = f_snapshot, .stream_run = f_stream};
 
-static espiq_err_t f_temp(int16_t *t) { *t = 3150; return ESPIQ_OK; }
 
 const espiq_chip_t fake_chip = {
     .name = "fake",
@@ -126,5 +93,4 @@ const espiq_chip_t fake_chip = {
     .tune = f_tune,
     .set_gain = f_gain,
     .rx = &rx_engine,
-    .temperature = f_temp,
 };

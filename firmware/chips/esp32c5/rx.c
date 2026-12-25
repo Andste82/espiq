@@ -23,7 +23,7 @@ static int rate_code(uint32_t hz)
 
 static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
 {
-    const int code = rate_code(p->native_num / p->native_den);
+    const int code = rate_code(p->native_hz);
     if (code < 0 || n < 1 || n > C5_SNAPSHOT_MAX) return ESPIQ_ERR_ARG;
     volatile uint32_t *buf = (volatile uint32_t *)C5_BANK1_UPPER;
 
@@ -185,7 +185,7 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
 /* Clocks, lanes and rate (§3.4). adctrig prints through stdio, which aborts while interrupts are masked. */
 static espiq_err_t c5_stream_prepare(const espiq_profile_t *p)
 {
-    const int code = rate_code(p->native_num / p->native_den);
+    const int code = rate_code(p->native_hz);
     if (code < 0) return ESPIQ_ERR_ARG;
     adctrig(255, 0, 0, (uint32_t)code * 2, 0, 0, 0, 0, 0);
     return ESPIQ_OK;
@@ -193,7 +193,7 @@ static espiq_err_t c5_stream_prepare(const espiq_profile_t *p)
 
 static espiq_err_t c5_stream_run(const espiq_profile_t *p, const espiq_rx_sink_t *sink)
 {
-    const uint32_t rate = p->native_num / p->native_den, cpu_hz = esp_rom_get_cpu_ticks_per_us() * 1000000u;
+    const uint32_t rate = p->native_hz, cpu_hz = esp_rom_get_cpu_ticks_per_us() * 1000000u;
     if (cpu_hz % rate) return ESPIQ_ERR_ARG;
     rx_stats = (espiq_rx_stats_t){0};
     ring_start();

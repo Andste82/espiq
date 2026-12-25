@@ -60,10 +60,11 @@ static port_t *line = &ports[0], *other;      /* other: NULL if this chip has on
 volatile void *e32_line = &UART0;
 
 static espiq_core_t *core;
+#define LISTEN_MAX  64u       /* longest command taken there; a host begins with a short PING */
 static struct {                               /* at the other port */
     volatile bool on, heard;                  /* its interrupt is enabled; a valid command came */
     espiq_rx_t rx;
-    uint8_t buf[ESPIQ_HDR_LEN + ESPIQ_PING_MAX + 2 + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+    uint8_t buf[ESPIQ_HDR_LEN + LISTEN_MAX + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
 } listen;
 static TaskHandle_t task;
 static BaseType_t woken;                      /* interrupt: it made the task ready */
@@ -234,7 +235,7 @@ static void watch_other(void)
     }
     if (!listen.on) {
         const uint32_t state = espiq_irq_mask();
-        espiq_rx_init(&listen.rx, listen.buf, sizeof listen.buf, ESPIQ_PING_MAX + 2);
+        espiq_rx_init(&listen.rx, listen.buf, sizeof listen.buf, LISTEN_MAX);
         listen.on = true;
         open_port(other->hw, ESPIQ_UL_BAUD);
         espiq_irq_restore(state);
@@ -349,7 +350,6 @@ static void uart_report(char *line, size_t cap)
 }
 
 const espiq_transport_t espiq_transport = {
-    .id = ESPIQ_TP_UART,
     .baud = ESPIQ_UL_BAUD,
     .max_payload = ESPIQ_MIN_PAYLOAD,
     .log_events = true,

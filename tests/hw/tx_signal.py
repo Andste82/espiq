@@ -165,7 +165,7 @@ def one(args, profile):
     if loop:
         p.send_signal(signal.SIGINT)
     out = p.communicate(timeout=20)[0].strip()
-    check(p.returncode == 0 and "underrun 0, lost 0, discarded 0" in out, "%s: %s" % (name, out))
+    check(p.returncode == 0 and "underrun 0, lost 0," in out, "%s: %s" % (name, out))
     x, _ = receive(lo_rx, 2 * N, hw_rate)
     left = near(spectrum(x), f_top, hw_rate)[1]
     check(left < line - 35, "%s: after the end %.1f dB below the tone" % (name, line - left))

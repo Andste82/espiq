@@ -22,10 +22,9 @@ extern "C" {
 #endif
 
 typedef struct {
-    uint8_t id;                       /* enum espiq_transport_id */
     uint32_t baud;                    /* 0 for USB */
-    uint16_t max_payload;             /* INFO_MAX_PAYLOAD */
-    bool log_events;                  /* the device has no other port for text: statistics go out as EVT LOG */
+    uint16_t max_payload;             /* the largest DATA frame it takes */
+    bool log_events;                  /* the device has no other port for text: statistics go out as LOG frames */
     espiq_err_t (*prepare)(void);     /* what has to happen before the chip's radio init; NULL: nothing */
     espiq_err_t (*start)(espiq_core_t *core);   /* after espiq_core_init(), before the first frame */
     const espiq_out_t *out;

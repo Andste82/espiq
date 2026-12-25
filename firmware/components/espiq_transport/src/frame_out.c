@@ -11,10 +11,10 @@
 
 /* The host has at most one command outstanding (PROTOCOL.md): one buffer to write, two for repeated answers. */
 #define RSP_FRAMES    3u
-/* SINFO and EVT have buffers of their own, so waiting DATA cannot take them. More than these only wait in a long pause
+/* Reports and LOG have buffers of their own, so waiting DATA cannot take them. More than these only wait in a long pause
  * of the host; then they use the spill memory like DATA. */
 #define INFO_FRAMES   10u
-#define INFO_PAYLOAD  88u
+#define INFO_PAYLOAD  88u      /* LOG */
 
 typedef struct { bloc_handle_t head, tail; } list_t;
 

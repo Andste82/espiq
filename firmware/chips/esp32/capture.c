@@ -27,7 +27,7 @@ static uint32_t select_rate(uint32_t rate)
 espiq_err_t e32_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
 {
     if (n < 1 || n > E32_SNAPSHOT_MAX) return ESPIQ_ERR_RANGE;
-    const uint32_t ctrl = select_rate(p->native_num / p->native_den) | n;
+    const uint32_t ctrl = select_rate(p->native_hz) | n;
     reg_write(E32_DUMP_CTRL_REG, 0);
     e32_bank_mode(E32_BANKS_BOTH);
     /* Only the pulse is masked: the engine stops by itself, and the UART cannot wait as long as a burst takes. */

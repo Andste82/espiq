@@ -29,7 +29,7 @@ typedef struct {
     uint32_t rate_num, rate_den;
     e32_rx_fir_t first;                /* taps 0: there is none. d divides E32_TURN_CIC */
     e32_rx_fir_t last;
-    uint8_t dc_log2;                   /* DC_CORR 2 follows the mean of 2^dc_log2 samples */
+    uint8_t dc_log2;                   /* the DC removal follows the mean of 2^dc_log2 samples */
 } e32_rx_filter_t;
 
 /* Settings of a stream; written before core 1 starts. */

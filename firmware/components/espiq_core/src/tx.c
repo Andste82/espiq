@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * Transmit streams (PROTOCOL.md 10): the samples between the host and the chip's engine, credit, reports, dead-man
+ * Transmit streams (PROTOCOL.md 7): the samples between the host and the chip's engine, credit, reports, dead-man
  * rule.
  *
  * Two contexts share espiq_tx_run_t: the control task appends blocks of samples; the engine's interrupt reads them in
@@ -13,9 +13,8 @@
 #include "core_internal.h"
 #include "espiq/platform.h"
 
-#define TXSTAT_LEN    72u
-#define DEADMAN_MS    500u     /* 10.4 */
-#define LOOP_STAT_MS  100u     /* 10.2 */
+#define DEADMAN_MS    500u     /* 7.4 */
+#define LOOP_STAT_MS  100u     /* 7.2 */
 #define PULL_MAX      16u      /* samples per piece in the interrupt, for its stack */
 
 /* A 64-bit counter of the interrupt. The task may be interrupted between the two halves, so it reads twice. */
@@ -26,12 +25,16 @@ static uint64_t read_counter(const volatile uint64_t *v)
     return b;
 }
 
-static const espiq_stream_caps_t *caps_of(const espiq_core_t *c, uint8_t sid) { return &c->caps->streams[sid]; }
-
-/* The index the host must not reach (10.2). */
-static uint64_t credit(const espiq_core_t *c, uint8_t sid)
+static const espiq_stream_caps_t *tx_caps(const espiq_core_t *c) { return &c->caps->streams[ESPIQ_SID_TX]; }
+static const espiq_profile_t *tx_profile(const espiq_core_t *c)
 {
-    const espiq_stream_caps_t *s = caps_of(c, sid);
+    return espiq_find_profile(tx_caps(c), c->set[ESPIQ_SID_TX].profile);
+}
+
+/* The index the host must not reach (7.2). */
+static uint64_t credit(const espiq_core_t *c)
+{
+    const espiq_stream_caps_t *s = tx_caps(c);
     if (c->tx.loop) return c->tx.count;
     return read_counter(&c->tx.play) + s->tx_ring - s->tx_reserve;
 }
@@ -43,25 +46,21 @@ static void catch_up(espiq_tx_run_t *t)
     if (play > t->contig) t->contig = play;
 }
 
-void espiq_tx_report(espiq_core_t *c, uint8_t sid)
+void espiq_tx_report(espiq_core_t *c)
 {
     espiq_tx_run_t *t = &c->tx;
     size_t cap;
     uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_TXSTAT, &cap);
-    if (!p || cap < TXSTAT_LEN) { c->dropped_out++; return; }
+    if (!p || cap < ESPIQ_TXSTAT_LEN) { c->dropped_out++; return; }
     if (!t->loop) catch_up(t);
-    memset(p, 0, TXSTAT_LEN);
-    p[0] = c->state[sid];
-    espiq_put_u32(p + 4, c->epoch[sid]);
+    memset(p, 0, ESPIQ_TXSTAT_LEN);
+    espiq_put_u32(p, c->tag);
+    p[4] = c->state[ESPIQ_SID_TX];
     espiq_put_u64(p + 8, read_counter(&t->play));
-    espiq_put_u64(p + 16, t->contig);
-    espiq_put_u64(p + 24, credit(c, sid));
-    espiq_put_u64(p + 32, read_counter(&t->underrun));
-    espiq_put_u64(p + 40, t->lost);
-    espiq_put_u64(p + 48, t->discarded);
-    espiq_put_u64(p + 56, c->hooks.data_crc_errors ? *c->hooks.data_crc_errors - t->crc_before : 0u);
-    espiq_put_u32(p + 64, c->info.boot_id);
-    c->out.commit(c->out.ctx, ESPIQ_KIND_TXSTAT, sid, 0, TXSTAT_LEN, true);
+    espiq_put_u64(p + 16, credit(c));
+    espiq_put_u64(p + 24, read_counter(&t->underrun));
+    espiq_put_u64(p + 32, t->lost);
+    c->out.commit(c->out.ctx, ESPIQ_KIND_TXSTAT, ESPIQ_SID_TX, 0, ESPIQ_TXSTAT_LEN, true);
     t->stat_ms = c->now_ms;
     t->stat_due = false;
 }
@@ -106,7 +105,7 @@ static void append(espiq_tx_run_t *t, espiq_block_t *b)
 
 uint32_t espiq_core_tx_bytes(const espiq_core_t *c, uint8_t sid)
 {
-    return sid < c->caps->n_streams && caps_of(c, sid)->dir == 1 && espiq_stream_active(c, sid) ? c->tx.bytes : 0u;
+    return sid == ESPIQ_SID_TX && espiq_stream_active(c, sid) ? c->tx.bytes : 0u;
 }
 
 void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t *list)
@@ -115,9 +114,9 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
     t->heard = true;
     if (!espiq_core_tx_bytes(c, f->sid)) { release_list(c, list); return; }
     if (!t->loop) catch_up(t);
-    uint64_t end = credit(c, f->sid);
+    uint64_t end = credit(c);
     if (t->count && end > t->count) end = t->count;
-    uint64_t index = espiq_index_near(t->contig, f->aux);     /* 10.2 */
+    uint64_t index = espiq_index_near(t->contig, f->aux);     /* 7.2 */
     while (list) {
         espiq_block_t *b = list;
         list = b->next;
@@ -128,13 +127,8 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
             b->first += cut;
             b->n -= cut;
             index += cut;
-            t->discarded += cut;
         }
-        if (b->n && index + b->n > end) {
-            const uint16_t keep = index < end ? (uint16_t)(end - index) : 0u;
-            t->discarded += b->n - keep;
-            b->n = keep;
-        }
+        if (b->n && index + b->n > end) b->n = index < end ? (uint16_t)(end - index) : 0u;
         if (b->n) {
             t->lost += index - t->contig;                  /* a gap plays as zeros */
             b->index = (uint32_t)index;
@@ -266,43 +260,40 @@ static const void *tx_span(void *ctx, uint32_t most, uint32_t *n)
 
 /* ---------- start, stop, supervision ---------- */
 
-static int32_t gain_of(const espiq_core_t *c, uint8_t sid)
+static int32_t gain_of(const espiq_core_t *c)
 {
-    return espiq_tx_gain(c->chip->tx->raw_full, c->set[sid].dig_gain_cdb);
+    return espiq_tx_gain(c->chip->tx->raw_full, c->set[ESPIQ_SID_TX].gain_cdb);
 }
 
 /* The loop's samples from their blocks into the engine's free buffer, at the gain of now. */
-static espiq_err_t play_loop(espiq_core_t *c, uint8_t sid)
+static espiq_err_t play_loop(espiq_core_t *c)
 {
     const espiq_tx_engine_t *tx = c->chip->tx;
     const uint32_t n = (uint32_t)c->tx.count;
-    const int32_t gain = gain_of(c, sid);
+    const int32_t gain = gain_of(c);
     uint32_t *words = tx->loop_buffer(), at = 0;
     for (const espiq_block_t *b = c->tx.oldest; b; b = b->next) {
         while (at < b->index) words[at++] = 0;             /* a gap */
-        espiq_tx_raw((const uint8_t *)(b + 1) + b->first * c->tx.bytes, c->set[sid].format, b->n, gain, tx->raw_limit,
-                     words + at);
+        espiq_tx_raw((const uint8_t *)(b + 1) + b->first * c->tx.bytes, c->set[ESPIQ_SID_TX].format, b->n, gain,
+                     tx->raw_limit, words + at);
         at += b->n;
     }
-    return tx->loop_play(espiq_find_profile(caps_of(c, sid), c->set[sid].profile), n, c->tx.repeat);
+    return tx->loop_play(tx_profile(c), n, c->tx.repeat);
 }
 
-void espiq_tx_set_gain(espiq_core_t *c, uint8_t sid)
+void espiq_tx_set_gain(espiq_core_t *c)
 {
-    if (c->tx.loop) { if (c->state[sid] == ESPIQ_STATE_RUNNING) play_loop(c, sid); }
-    else c->tx.interp.gain = gain_of(c, sid);
+    if (c->tx.loop) { if (c->state[ESPIQ_SID_TX] == ESPIQ_STATE_RUNNING) play_loop(c); }
+    else c->tx.interp.gain = gain_of(c);
 }
 
-uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t prebuf, uint32_t repeat)
+uint16_t espiq_tx_start(espiq_core_t *c, uint64_t count, uint32_t prebuf, uint32_t repeat)
 {
-    const espiq_stream_caps_t *s = caps_of(c, sid);
+    const espiq_stream_caps_t *s = tx_caps(c);
     const espiq_tx_engine_t *tx = c->chip->tx;
-    espiq_stream_settings_t *st = &c->set[sid];
-    const espiq_profile_t *p = espiq_find_profile(s, st->profile);
+    espiq_stream_settings_t *st = &c->set[ESPIQ_SID_TX];
+    const espiq_profile_t *p = tx_profile(c);
     espiq_tx_run_t *t = &c->tx;
-    t->bytes = 0;                     /* a restart: the transport's interrupt must not take samples meanwhile */
-    __asm__ volatile("" ::: "memory");
-    release_all(c);                   /* the engine is off */
     if (c->hooks.tx_prepare) c->hooks.tx_prepare();
     espiq_err_t e = tx->on(p, st->wanted_hz, c->freq_corr_ppb, &st->freq_hz);
     if (e != ESPIQ_OK) {
@@ -310,22 +301,20 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint8_t sid, uint64_t count, uint32_t p
         return espiq_status_of(e);
     }
     memset(t, 0, sizeof *t);
-    c->tx_sid = sid;
     t->count = count;
     t->repeat = repeat;
-    t->loop = p->flags & ESPIQ_PF_LOOP;
+    t->loop = p->max_samples != 0;
     const uint32_t most = s->tx_ring - s->tx_reserve;
     t->prebuf = !prebuf || prebuf > most ? most : prebuf < tx->prebuf_min ? tx->prebuf_min : prebuf;
     if (count && t->prebuf > count) t->prebuf = (uint32_t)count;
-    t->crc_before = c->hooks.data_crc_errors ? *c->hooks.data_crc_errors : 0u;
-    /* 10.2: an eighth of the play time of the credit window */
+    /* 7.2: an eighth of the play time of the credit window */
     const uint64_t period = (uint64_t)most * p->rate_den * 1000u / 8u / p->rate_num;
     t->period_ms = t->loop ? LOOP_STAT_MS : period < 2 ? 2 : period > LOOP_STAT_MS ? LOOP_STAT_MS : (uint32_t)period;
     t->heard = true;                  /* the dead-man time begins with the first poll after this command */
-    espiq_tx_interp_init(&t->interp, gain_of(c, sid), tx->raw_limit);
+    espiq_tx_interp_init(&t->interp, gain_of(c), tx->raw_limit);
     __asm__ volatile("" ::: "memory");     /* from here on the transport's interrupt accepts samples; same core */
     t->bytes = espiq_format_bytes(st->format);
-    c->state[sid] = ESPIQ_STATE_PREBUF;
+    c->state[ESPIQ_SID_TX] = ESPIQ_STATE_PREBUF;
     return ESPIQ_ST_OK;
 }
 
@@ -334,24 +323,21 @@ void espiq_tx_stop(espiq_core_t *c)
     c->chip->tx->off();
     release_all(c);
     /* the radio belongs to the receiver again */
-    for (uint8_t sid = 0; sid < c->caps->n_streams; sid++) {
-        espiq_stream_settings_t *st = &c->set[sid];
-        if (caps_of(c, sid)->dir != 0) continue;
-        if (c->chip->tune) c->chip->tune(sid, st->wanted_hz, c->freq_corr_ppb, &st->freq_hz);
-        if (c->chip->set_gain) c->chip->set_gain(sid, st->gain_cdb, st->gain_mode != 0, &st->gain_cdb);
-    }
+    espiq_stream_settings_t *rx = &c->set[ESPIQ_SID_RX];
+    if (c->chip->tune) c->chip->tune(ESPIQ_SID_RX, rx->wanted_hz, c->freq_corr_ppb, &rx->freq_hz);
+    if (c->chip->set_gain) c->chip->set_gain(ESPIQ_SID_RX, rx->gain_cdb, rx->gain_mode != 0, &rx->gain_cdb);
 }
 
-static void finish(espiq_core_t *c, uint8_t sid, uint8_t state, uint16_t reason)
+static void finish(espiq_core_t *c, uint8_t state)
 {
     espiq_tx_stop(c);
-    c->state[sid] = state;
-    espiq_stream_announce(c, sid, reason);
-    c->state[sid] = ESPIQ_STATE_IDLE;
+    c->state[ESPIQ_SID_TX] = state;
+    espiq_tx_report(c);
+    c->state[ESPIQ_SID_TX] = ESPIQ_STATE_IDLE;
 }
 
 /* One round of supervision. */
-static void supervise(espiq_core_t *c, uint8_t sid)
+static void supervise(espiq_core_t *c)
 {
     espiq_tx_run_t *t = &c->tx;
     const espiq_tx_engine_t *tx = c->chip->tx;
@@ -362,45 +348,39 @@ static void supervise(espiq_core_t *c, uint8_t sid)
         t->heard = false;
         t->heard_ms = c->now_ms;
     } else if (c->now_ms - t->heard_ms > DEADMAN_MS) {
-        finish(c, sid, ESPIQ_STATE_ABORTED, 4);
+        finish(c, ESPIQ_STATE_SILENT);
         return;
     }
-    if (c->state[sid] == ESPIQ_STATE_PREBUF) {
+    if (c->state[ESPIQ_SID_TX] == ESPIQ_STATE_PREBUF) {
         if (t->contig >= (t->loop ? t->count : t->prebuf)) {
-            const espiq_profile_t *p = espiq_find_profile(caps_of(c, sid), c->set[sid].profile);
             const espiq_tx_source_t source = {.ctx = c, .pull = tx_pull, .relay = c->hooks.tx_relay, .span = tx_span,
-                                              .gain = &t->interp.gain, .format = c->set[sid].format};
-            c->state[sid] = ESPIQ_STATE_RUNNING;
-            e = t->loop ? play_loop(c, sid) : tx->stream_start(p, &source, &t->latency);
+                                              .gain = &t->interp.gain, .format = c->set[ESPIQ_SID_TX].format};
+            c->state[ESPIQ_SID_TX] = ESPIQ_STATE_RUNNING;
+            e = t->loop ? play_loop(c) : tx->stream_start(tx_profile(c), &source, &t->latency);
             t->stat_due = true;
         }
     } else if (t->loop ? tx->loop_done() : read_counter(&t->tail) >= t->latency + ESPIQ_TX_DELAY) {
-        finish(c, sid, ESPIQ_STATE_ENDED, 1);
+        finish(c, ESPIQ_STATE_ENDED);
         return;
     }
     if (e != ESPIQ_OK) {
-        finish(c, sid, ESPIQ_STATE_ABORTED, 2);
+        finish(c, ESPIQ_STATE_FAULT);
         return;
     }
-    if (t->stat_due || c->now_ms - t->stat_ms >= t->period_ms) espiq_tx_report(c, sid);
+    if (t->stat_due || c->now_ms - t->stat_ms >= t->period_ms) espiq_tx_report(c);
 }
 
-void espiq_tx_run(espiq_core_t *c, uint8_t sid)
+void espiq_tx_run(espiq_core_t *c)
 {
     c->hooks.tx_enter();
     c->run.in_loop = true;
-    while (espiq_stream_active(c, sid) && !c->reboot_due) {
-        c->hooks.tx_receive();                              /* may run any command, STREAM_STOP and SET included */
+    while (espiq_stream_active(c, ESPIQ_SID_TX)) {
+        c->hooks.tx_receive();                              /* may run any command, STOP and SET included */
         c->hooks.service();
         c->now_ms = c->hooks.now_ms();
-        if (espiq_stream_active(c, sid)) supervise(c, sid);
+        if (espiq_stream_active(c, ESPIQ_SID_TX)) supervise(c);
     }
     c->run.in_loop = false;
-    if (c->reboot_due && espiq_stream_active(c, sid)) finish(c, sid, ESPIQ_STATE_IDLE, 0);
     c->hooks.tx_leave();
     c->ran = ESPIQ_RAN_TX;
-    if (c->reboot_due) {
-        c->reboot_due = false;
-        c->hooks.reboot(0);
-    }
 }

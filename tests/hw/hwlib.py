@@ -30,14 +30,17 @@ def cli(*args):
     return [ESPIQ] + (["-p", PORT] if PORT else []) + [str(a) for a in args]
 
 
+# dB: what folds into the usable band of an RX profile is weaker by this much (HARDWARE-ACCESS-*.md); 30 for all others
+ALIAS = {"ESP32-C5": {0: 38.5, 2: 10, 3: 19},
+         "ESP32": {0: 50, 1: 50, 2: 50, 3: 34, 4: 27, 5: 32, 8: 45, 9: 50, 10: 50, 11: 50, 12: 47}}
 _caps = None
 tuned = 0.0              # Hz: what the device reported for the last capture; its grid can be coarser than 1 kHz
 
 
 def caps():
     """What the device says about itself: .chip, .uart and per direction .rx, .tx: .bands (Hz), .gain (dB: least,
-    most, step, default), .full (full scale per format), .profiles by id (.rate, .usable, .alias, .kind,
-    .formats)."""
+    most, step, default), .full (full scale per format), .profiles by id (.rate, .usable, .kind, .formats,
+    and for rx .alias)."""
     global _caps
     if _caps:
         return _caps
@@ -47,19 +50,19 @@ def caps():
     _caps = types.SimpleNamespace(chip=re.search(r"chip +(\S+)", info.stdout)[1], uart="UART" in info.stdout)
     side = None
     for line in text.stdout.splitlines():
-        if m := re.match(r"stream \d+: (RX|TX)", line):
+        if m := re.match(r"(RX|TX)$", line):
             side = types.SimpleNamespace(bands=[], gain=None, full={}, profiles={})
             setattr(_caps, m[1].lower(), side)
         elif m := re.match(r" +band \d+: ([\d.]+)-([\d.]+) MHz", line):
             side.bands.append((float(m[1]) * 1e6, float(m[2]) * 1e6))
-        elif m := re.match(r" +profile (\d+): ([\d.]+) kSa/s, usable ([\d.]+) kHz, alias rejection ([\d.]+) dB, "
-                           r"(\w+).*?, formats([ \w]+),", line):
+        elif m := re.match(r" +profile (\d+): ([\d.]+) kSa/s, usable ([\d.]+) kHz, formats([ \w]+), (\w+)", line):
             side.profiles[int(m[1])] = types.SimpleNamespace(
-                rate=float(m[2]) * 1e3, usable=float(m[3]) * 1e3, alias=float(m[4]), kind=m[5], formats=m[6].split())
-        elif m := re.match(r" +gain \(band \w+\): (-?[\d.]+)\.\.(-?[\d.]+) dB step ([\d.]+), default (-?[\d.]+)", line):
-            side.gain = side.gain or tuple(map(float, m.groups()))
-        elif m := re.match(r" +full scale format (\d): (\d+)", line):
-            side.full.setdefault(("ci16", "ci8")[int(m[1])], int(m[2]))
+                rate=float(m[2]) * 1e3, usable=float(m[3]) * 1e3, kind=m[5], formats=m[4].split(),
+                alias=ALIAS.get(_caps.chip, {}).get(int(m[1]), 30))
+        elif m := re.match(r" +gain: (-?[\d.]+)\.\.(-?[\d.]+) dB step ([\d.]+), default (-?[\d.]+)", line):
+            side.gain = tuple(map(float, m.groups()))
+        elif m := re.match(r" +full scale (\w+): (\d+)", line):
+            side.full[m[1]] = int(m[2])
     return _caps
 
 
@@ -82,7 +85,7 @@ def capture(profile, lo, n, gain=76, fmt="ci16"):
     for _ in range(3 if caps().uart else 1):
         r = subprocess.run(cli("rx", "-P", profile, "-n", n, "-f", round(lo), "-g", gain, "-F", fmt, "-o", path),
                            capture_output=True, text=True, timeout=30)
-        if not r.returncode or "gaps 0," in r.stdout or "dropped 0," not in r.stdout:
+        if not r.returncode or "gaps 0," in r.stdout:
             break
         print("      a frame was damaged on the line: " + r.stdout.strip(), flush=True)
     if r.returncode:

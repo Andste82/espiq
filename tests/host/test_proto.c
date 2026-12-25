@@ -14,7 +14,7 @@
 typedef struct {
     int n;
     espiq_frame_t f[16];
-    uint8_t data[16][256];
+    uint8_t data[16][1024];
 } cap_t;
 
 static void on_frame(void *ctx, const espiq_frame_t *f)
@@ -22,7 +22,7 @@ static void on_frame(void *ctx, const espiq_frame_t *f)
     cap_t *c = ctx;
     if (c->n >= 16) return;
     c->f[c->n] = *f;
-    memcpy(c->data[c->n], f->payload, f->len < 256 ? f->len : 256);
+    memcpy(c->data[c->n], f->payload, f->len < 1024 ? f->len : 1024);
     c->f[c->n].payload = c->data[c->n];
     c->n++;
 }

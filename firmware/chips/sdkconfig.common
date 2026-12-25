@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
 # Options shared by all chips. Reasons: docs/HARDWARE-ACCESS-ESP32C5.md §2.3, §2.7 and PLAN.md 6. The console is up to
-# each chip: it must not be the protocol port (PROTOCOL.md 2.1 rule 2).
+# each chip: it must not be the protocol port (PROTOCOL.md 2.1).
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_FREERTOS_HZ=1000
 # masked hot loops starve both watchdogs; the RTC watchdog guards transmitting paths instead

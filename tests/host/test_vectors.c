@@ -45,7 +45,6 @@ static void field(espiq_iw_t *w, const char *f)
     const char *type = strchr(f, ':') + 1, *value = strchr(type, '=') + 1;
     const uint64_t v = *value == '-' ? (uint64_t)strtoll(value, NULL, 0) : strtoull(value, NULL, 0);
     if (!strncmp(type, "str", 3)) espiq_iw_str(w, value);
-    else if (!strncmp(type, "u24", 3)) { espiq_iw_u16(w, (uint16_t)v); espiq_iw_u8(w, (uint8_t)(v >> 16)); }
     else if (!strncmp(type + 1, "64", 2)) espiq_iw_u64(w, v);
     else if (!strncmp(type + 1, "32", 2)) espiq_iw_u32(w, (uint32_t)v);
     else if (!strncmp(type + 1, "16", 2)) espiq_iw_u16(w, (uint16_t)v);
@@ -67,15 +66,9 @@ static void test_crc(void) { lines("crc.txt", 5, each_crc); }
 
 static const struct { const char *name; uint16_t key; } keys[] = {
 #define K(prefix, name) {#name, ESPIQ_##prefix##name}
-    K(, INFO_PROTO), K(, INFO_CHIP), K(, INFO_FW), K(, INFO_BUILD), K(, INFO_SERIAL), K(, INFO_REF_CLOCK),
-    K(, INFO_MAX_PAYLOAD), K(, INFO_TRANSPORT), K(, INFO_FLAGS), K(, INFO_BOOT_ID), K(KEY_, ERR_DETAIL),
-    K(, CAP_STREAM), K(, CAP_FREQ_RANGE), K(, CAP_PROFILE), K(, CAP_GAIN), K(, CAP_BW_RANGE), K(, CAP_BW_VALUE),
-    K(, CAP_LIVE_KEYS), K(, CAP_AGC), K(, CAP_TUNE_TIME), K(, CAP_ANTENNA), K(, CAP_TX_BUFFER), K(, CAP_LEVEL),
-    K(, CAP_CORR), K(, CAP_DUPLEX), K(, CAP_SENSORS), K(, CAP_THROUGHPUT), K(KEY_, FREQ), K(KEY_, FREQ_CORR),
-    K(KEY_, PROFILE), K(KEY_, FORMAT), K(KEY_, BANDWIDTH), K(KEY_, GAIN_MODE), K(KEY_, GAIN), K(KEY_, DIG_GAIN),
-    K(KEY_, LO_OFFSET), K(KEY_, DC_CORR), K(KEY_, IQ_CORR), K(KEY_, ANTENNA), K(KEY_, FRAME_SAMPLES),
-    K(KEY_, DATA_CRC), K(KEY_, SINFO_PERIOD), K(KEY_, TEMP), K(KEY_, START_COUNT), K(KEY_, TX_PREBUF),
-    K(KEY_, TX_REPEAT),
+    K(, INFO_PROTO), K(, INFO_CHIP), K(, INFO_FW), K(, INFO_SERIAL), K(, INFO_MAX_PAYLOAD), K(, CAP_FREQ_RANGE),
+    K(, CAP_PROFILE), K(, CAP_GAIN), K(, CAP_LEVEL), K(KEY_, FREQ), K(KEY_, FREQ_CORR), K(KEY_, PROFILE),
+    K(KEY_, FORMAT), K(KEY_, GAIN_MODE), K(KEY_, GAIN),
 };
 #define N_KEYS (sizeof keys / sizeof keys[0])
 static unsigned keys_seen;
@@ -139,7 +132,7 @@ static void each_payload(int n, char **w)
     CHECK(espiq_iw_end(&iw));
     CHECK(iw.len - 4 == len - 12 && !memcmp(got + 4, want + 8, len - 12));
 }
-static void test_payloads(void) { lines("payloads.txt", 7, each_payload); }
+static void test_payloads(void) { lines("payloads.txt", 9, each_payload); }
 
 /* The receiver has to accept exactly the frames of a list, one after the other. */
 typedef struct { const char *left; int extra; } expect_t;
@@ -174,7 +167,7 @@ static void each_stream(int n, char **w)
         CHECK_EQ(rx.crc_errors, strtoul(w[4], NULL, 10));
     }
 }
-static void test_receiver(void) { lines("receiver.txt", 15, each_stream); }
+static void test_receiver(void) { lines("receiver.txt", 16, each_stream); }
 
 static void each_index(int n, char **w)
 {
@@ -222,14 +215,13 @@ static void each_step(int n, char **w)
         if (host) CHECK(s.next <= s.credit);
         break;
     case ESPIQ_KIND_SINFO:
-        CHECK_EQ(s.f.len, 80);
-        CHECK_EQ(espiq_get_u64(s.p), s.next);
-        CHECK_EQ(espiq_get_u64(s.p + 48), s.gaps);
+        CHECK_EQ(s.f.len, ESPIQ_SINFO_LEN);
+        CHECK_EQ(espiq_get_u64(s.p + 8), s.next);
         break;
     case ESPIQ_KIND_TXSTAT:
-        CHECK_EQ(s.f.len, 72);
-        CHECK_EQ(espiq_get_u64(s.p + 16), s.next);
-        s.credit = espiq_get_u64(s.p + 24);
+        CHECK_EQ(s.f.len, ESPIQ_TXSTAT_LEN);
+        CHECK(espiq_get_u64(s.p + 8) <= s.next);
+        s.credit = espiq_get_u64(s.p + 16);
         CHECK_EQ(s.credit, espiq_get_u64(s.p + 8) + 384);      /* ring - reserve */
         break;
     default: CHECK(!host); break;
@@ -237,8 +229,9 @@ static void each_step(int n, char **w)
 }
 static void test_sequences(void)
 {
-    lines("sequence_rx.txt", 20, each_step);
-    CHECK_EQ(s.next, 96);
+    lines("sequence_rx.txt", 19, each_step);
+    CHECK_EQ(s.next, 1280);
+    CHECK_EQ(s.gaps, 256);
     memset(&s, 0, sizeof s);
     lines("sequence_tx.txt", 20, each_step);
     CHECK_EQ(s.next, 512);

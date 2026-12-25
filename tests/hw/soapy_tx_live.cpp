@@ -54,8 +54,8 @@ try {
         }
         if (bad >= 3) { std::printf("%.3f broken 0\n", seconds()); break; }
     }
-    d->deactivateStream(s);
     std::printf("%.3f end 0\n", seconds());
+    d->deactivateStream(s);
     d->closeStream(s);
     d->setFrequencyCorrection(SOAPY_SDR_TX, 0, 0);
     SoapySDR::Device::unmake(d);

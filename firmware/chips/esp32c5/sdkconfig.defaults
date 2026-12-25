@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
 # ESP32-C5 options; reasons in docs/HARDWARE-ACCESS-ESP32C5.md §2.3.
 CONFIG_IDF_TARGET="esp32c5"
-# logs on UART0; the native USB port carries only protocol frames (PROTOCOL.md 2.1 rule 2)
+# logs on UART0; the native USB port carries only protocol frames (PROTOCOL.md 2.1)
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

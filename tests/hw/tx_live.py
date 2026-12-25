@@ -62,9 +62,9 @@ print("      crystal %+.1f ppm" % (crystal / args.mhz))
 levels, before = {}, None
 for (t, name, hz), after in zip(steps, steps[1:]):
     k, end = (first + round((q - steps[0][0]) * 100) for q in (t, after[0]))
-    # The tone begins up to 0.2 s after the first step, when the buffer of the device is full, and that buffer is played
-    # to its end or thrown away at a change: only the middle of a step belongs to it with certainty.
-    around = range(max(k - 40, 0), end - 30)
+    # The tone begins up to 0.4 s (at 921600 baud) after the first step, when the buffer of the device is full, and that
+    # buffer is played to its end or thrown away at a change: only the middle of a step belongs to it with certainty.
+    around = range(max(k - 50, 0), end - 50)
     line = {n: tone(spectra[n], hz + crystal, 3)[0] for n in around}
     late = [line[n] for n in around if n >= k + 80]
     levels[name] = level = sorted(late)[len(late) // 2]

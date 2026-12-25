@@ -44,15 +44,13 @@ constexpr double TX_SECONDS = 0.15;       /* samples on their way to the antenna
 constexpr double TX_SECONDS_UART = 0.25;  /* the bridge and its driver hold up to 50 ms of them */
 /* The end of a stream comes behind all samples the device still holds: up to 0.9 s at 921600 baud. */
 constexpr int END_MS = 2000;
-constexpr double TX_LOWEST_DB = -40;      /* below, the 10-bit converter has no amplitude left */
 constexpr auto RETUNE_WINDOW = std::chrono::milliseconds(300);   /* a gap this soon after a retune belongs to it */
 
-struct Band { double min, max, def; };
-struct Profile { uint16_t id; double rate, usable; uint8_t formats; bool experimental; std::string name; };
-struct Gain { double min, max, step, def; };
+struct Band { double min, max; };
+struct Profile { uint16_t id; double rate, usable; uint8_t formats; };
 
 struct Block {
-    uint64_t index;              /* of the first sample, in the time of its epoch */
+    uint64_t index;              /* of the first sample, counted from the last start */
     double rate;
     bool gap;                    /* samples are missing before this block */
     std::vector<int16_t> iq;
@@ -84,7 +82,7 @@ struct Side {
     uint8_t sid = 0;
     std::vector<Band> bands;
     std::vector<Profile> profiles;
-    std::map<uint8_t, Gain> gains;            /* by band; ESPIQ_BAND_ALL for all others */
+    SoapySDR::Range gain{0, 0};
     bool agc = false;
     double full_scale = 32768;                /* of 16-bit samples */
     int ci8_scale = 256;                      /* ci8 to the scale of ci16 */
@@ -130,13 +128,9 @@ public:
             const auto format = args.find("format");
             if (format != args.end())
                 wanted_ = 1u << (format->second == "ci8" ? ESPIQ_FMT_CI8 : ESPIQ_FMT_CI16);
-            uint16_t st;
-            for (uint8_t sid = 0; sid < 2; sid++)
-                espiq_rx_stop(dev_, sid, &st); /* whatever an earlier host left running (PROTOCOL.md 2.3) */
             read_caps();
-            read_correction();
             for (Side &d : side_)
-                if (d.exists) select_profile(d, d.profiles.front(), 0);
+                if (d.exists) select_profile(d, d.profiles.front());
         } catch (...) {
             espiq_close(dev_);
             throw;
@@ -164,13 +158,12 @@ public:
     /* ---------- gain ---------- */
     std::vector<std::string> listGains(const int dir, const size_t) const override
     {
-        if (dir == SOAPY_SDR_TX) return {"DIG"};
-        return side(dir).gains.empty() ? std::vector<std::string>{} : std::vector<std::string>{"RF"};
+        return {dir == SOAPY_SDR_TX ? "DIG" : "RF"};
     }
     bool hasGainMode(const int dir, const size_t) const override { return side(dir).agc; }
     void setGainMode(const int dir, const size_t, const bool automatic) override
     {
-        if (side(dir).agc) set(Items(side(dir).sid).u8(ESPIQ_KEY_GAIN_MODE, automatic), 0, "gain mode");
+        if (side(dir).agc) set(Items(side(dir).sid).u8(ESPIQ_KEY_GAIN_MODE, automatic), "gain mode");
     }
     bool getGainMode(const int dir, const size_t) const override
     {
@@ -178,23 +171,22 @@ public:
     }
     void setGain(const int dir, const size_t, const std::string &, const double db) override
     {
-        const SoapySDR::Range r = gain_range(dir);
+        const SoapySDR::Range &r = side(dir).gain;
         const int32_t v = static_cast<int32_t>(std::lround(std::min(std::max(db, r.minimum()), r.maximum()) * 100));
-        const uint16_t key = dir == SOAPY_SDR_TX ? ESPIQ_KEY_DIG_GAIN : ESPIQ_KEY_GAIN;
-        set(Items(side(dir).sid).i32(key, v), 0, "gain");
+        set(Items(side(dir).sid).i32(ESPIQ_KEY_GAIN, v), "gain");
     }
     /* One element per direction. SoapySDR's own overall gain starts at 0 dB and never goes below: wrong for transmit.
      * */
     void setGain(const int dir, const size_t ch, const double db) override { setGain(dir, ch, "", db); }
     double getGain(const int dir, const size_t ch) const override { return getGain(dir, ch, ""); }
-    SoapySDR::Range getGainRange(const int dir, const size_t) const override { return gain_range(dir); }
+    SoapySDR::Range getGainRange(const int dir, const size_t) const override { return side(dir).gain; }
     double getGain(const int dir, const size_t, const std::string &) const override
     {
         return cached([&] { return side(dir).gain_cdb / 100.0; });
     }
     SoapySDR::Range getGainRange(const int dir, const size_t, const std::string &) const override
     {
-        return gain_range(dir);
+        return side(dir).gain;
     }
 
     /* ---------- frequency ---------- */
@@ -206,8 +198,8 @@ public:
                       const SoapySDR::Kwargs &) override
     {
         if (name != "RF") throw std::runtime_error("ESPIQ: no frequency component " + name);
-        set(Items(side(dir).sid).u64(ESPIQ_KEY_FREQ, static_cast<uint64_t>(std::llround(hz))), 0,
-            "frequency", true);
+        set(Items(side(dir).sid).u64(ESPIQ_KEY_FREQ, static_cast<uint64_t>(std::llround(hz))), "frequency",
+            true);
     }
     double getFrequency(const int dir, const size_t, const std::string &) const override
     {
@@ -223,12 +215,11 @@ public:
     /* ---------- frequency correction: one crystal for both directions ----------
      * ppm: the error of the crystal, positive if it is fast, as other drivers take it. FREQ_CORR counts the other way
      * round. */
-    bool hasFrequencyCorrection(const int, const size_t) const override { return correctable_; }
+    bool hasFrequencyCorrection(const int, const size_t) const override { return true; }
     void setFrequencyCorrection(const int, const size_t, const double ppm) override
     {
-        if (!correctable_) throw std::runtime_error("ESPIQ: the device has no frequency correction");
         const int32_t ppb = static_cast<int32_t>(std::lround(-1000 * ppm));
-        set(Items(ESPIQ_SCOPE_DEVICE).i32(ESPIQ_KEY_FREQ_CORR, ppb), 0, "frequency correction", true);
+        set(Items(ESPIQ_SCOPE_DEVICE).i32(ESPIQ_KEY_FREQ_CORR, ppb), "frequency correction", true);
     }
     double getFrequencyCorrection(const int, const size_t) const override
     {
@@ -253,19 +244,19 @@ public:
     void setSampleRate(const int dir, const size_t, const double rate) override
     {
         /* Of profiles with the same rate: the one with the format asked for (device argument format=ci16 or ci8), else
-         * the proven one. */
+         * the first one. */
         const auto nearer = [rate, this](const Profile &a, const Profile &b) {
             const double da = std::fabs(a.rate - rate), db = std::fabs(b.rate - rate);
             if (da != db) return da < db;
             const bool fa = (a.formats & wanted_) != 0, fb = (b.formats & wanted_) != 0;
-            return fa != fb ? fa : a.experimental < b.experimental;
+            return fa && !fb;
         };
         Side &d = side(dir);
         if (!d.exists) throw std::runtime_error("ESPIQ: the device cannot transmit");
         const Profile &p = *std::min_element(d.profiles.begin(), d.profiles.end(), nearer);
         if (std::fabs(p.rate - rate) > 1)
             SoapySDR::logf(SOAPY_SDR_WARNING, "ESPIQ: no profile with %.0f Sa/s, using %.0f", rate, p.rate);
-        select_profile(d, p, ESPIQ_SET_ALLOW_RESTART);
+        select_profile(d, p);
     }
     double getSampleRate(const int dir, const size_t) const override
     {
@@ -322,7 +313,6 @@ public:
         }
         active_ = d;
         if (d == &side_[SOAPY_SDR_TX]) return start_tx();
-        uint16_t st = 0;
         {
             Lock lock(*this);
             {
@@ -330,16 +320,9 @@ public:
                 queue_.clear();
                 queued_ = 0;
             }
-            have_index_ = false;
             failed_ = false;
-            const uint64_t n = flags & SOAPY_SDR_END_BURST ? count : 0;
-            const int r = espiq_rx_start(dev_, d->sid, n, [](void *c, uint64_t i, const void *s, uint32_t k) {
-                static_cast<SoapyESPIQ *>(c)->on_samples(i, s, k);
-            }, this, &st);
-            if (r || st) {
-                SoapySDR::logf(SOAPY_SDR_ERROR, "ESPIQ: start failed: %d, %s", r, espiq_status_name(st));
-                return SOAPY_SDR_STREAM_ERROR;
-            }
+            rx_count_ = flags & SOAPY_SDR_END_BURST ? count : 0;
+            if (!begin_rx()) return SOAPY_SDR_STREAM_ERROR;
         }
         running_ = true;
         reader_ = std::thread([this] { read_loop(); });
@@ -462,61 +445,35 @@ private:
         return d.profiles.at(0);
     }
 
-    SoapySDR::Range gain_range(int dir) const
-    {
-        const Side &d = side(dir);
-        if (dir == SOAPY_SDR_TX) return SoapySDR::Range(TX_LOWEST_DB, 0);
-        if (d.gains.empty()) return SoapySDR::Range(0, 0);
-        const double f = cached([&] { return static_cast<double>(d.freq); });
-        for (size_t b = 0; b < d.bands.size(); b++) {
-            const auto g = d.gains.find(static_cast<uint8_t>(b));
-            if (f >= d.bands[b].min && f <= d.bands[b].max && g != d.gains.end())
-                return SoapySDR::Range(g->second.min, g->second.max, g->second.step);
-        }
-        const auto all = d.gains.find(ESPIQ_BAND_ALL);
-        const Gain &g = all != d.gains.end() ? all->second : d.gains.begin()->second;
-        return SoapySDR::Range(g.min, g.max, g.step);
-    }
-
     void read_caps()
     {
-        std::vector<uint8_t> buf(65536);
+        uint8_t buf[1024];
         size_t n;
         int32_t level[2][2] = {{32768, 128}, {32768, 128}};   /* full scale by direction and format */
-        std::map<uint8_t, int> dir_of;
-        if (espiq_get_caps(dev_, buf.data(), buf.size(), &n)) throw std::runtime_error("ESPIQ: no capabilities");
+        if (espiq_get_info(dev_, buf, sizeof buf, &n)) throw std::runtime_error("ESPIQ: no capabilities");
         espiq_ir_t r;
         espiq_item_t it;
-        espiq_ir_init(&r, buf.data(), n);
+        espiq_ir_init(&r, buf, n);
         while (espiq_ir_next(&r, &it)) {
             const uint8_t *v = it.value;
-            if (it.key == ESPIQ_CAP_STREAM && it.len >= 1) {      /* the first item of every stream */
-                const int dir = v[0] ? SOAPY_SDR_TX : SOAPY_SDR_RX;
-                if (side_[dir].exists) continue;                  /* one channel per direction */
-                side_[dir].exists = true;
-                side_[dir].sid = it.scope;
-                dir_of[it.scope] = dir;
-            }
-            const auto known = dir_of.find(it.scope);
-            if (known == dir_of.end()) continue;
-            Side &d = side_[known->second];
-            if (it.key == ESPIQ_CAP_FREQ_RANGE && it.len >= 29)
-                d.bands.push_back({static_cast<double>(espiq_get_u64(v)), static_cast<double>(espiq_get_u64(v + 8)),
-                                  static_cast<double>(espiq_get_u64(v + 16))});
-            if (it.key == ESPIQ_CAP_PROFILE && it.len >= 44 && (espiq_get_u16(v + 16) & ESPIQ_PF_CONTINUOUS))
+            if (it.scope != ESPIQ_SID_RX && it.scope != ESPIQ_SID_TX) continue;
+            const int dir = it.scope == ESPIQ_SID_TX ? SOAPY_SDR_TX : SOAPY_SDR_RX;
+            Side &d = side_[dir];
+            d.exists = true;
+            d.sid = it.scope;
+            if (it.key == ESPIQ_CAP_FREQ_RANGE && it.len >= 16)
+                d.bands.push_back({static_cast<double>(espiq_get_u64(v)), static_cast<double>(espiq_get_u64(v + 8))});
+            if (it.key == ESPIQ_CAP_PROFILE && it.len >= ESPIQ_PROFILE_LEN && espiq_get_u32(v + 15) == 0)
                 d.profiles.push_back({espiq_get_u16(v),
                                       static_cast<double>(espiq_get_u32(v + 2)) / espiq_get_u32(v + 6),
-                                     static_cast<double>(espiq_get_u32(v + 10)), v[18],
-                                     (espiq_get_u16(v + 16) & ESPIQ_PF_EXPERIMENTAL) != 0,
-                                     text(v + 44, it.len - 44u)});
-            if (it.key == ESPIQ_CAP_GAIN && it.len >= 18)
-                d.gains[v[0]] = {static_cast<int32_t>(espiq_get_u32(v + 1)) / 100.0,
-                                static_cast<int32_t>(espiq_get_u32(v + 5)) / 100.0,
-                                static_cast<int32_t>(espiq_get_u32(v + 9)) / 100.0,
-                                static_cast<int32_t>(espiq_get_u32(v + 13)) / 100.0};
-            if (it.key == ESPIQ_CAP_AGC && it.len >= 1) d.agc = v[0] & 1;
-            if (it.key == ESPIQ_CAP_LEVEL && it.len >= 6 && v[1] < 2)
-                level[known->second][v[1]] = static_cast<int32_t>(espiq_get_u32(v + 2));
+                                      static_cast<double>(espiq_get_u32(v + 10)), v[14]});
+            if (it.key == ESPIQ_CAP_GAIN && it.len >= 17) {
+                const auto db = [v](int at) { return static_cast<int32_t>(espiq_get_u32(v + at)) / 100.0; };
+                d.gain = SoapySDR::Range(db(0), db(4), db(8));
+                d.agc = v[16] != 0;
+            }
+            if (it.key == ESPIQ_CAP_LEVEL && it.len >= 5 && v[0] < 2)
+                level[dir][v[0]] = static_cast<int32_t>(espiq_get_u32(v + 1));
         }
         for (int dir = 0; dir < 2; dir++) {
             Side &d = side_[dir];
@@ -527,63 +484,43 @@ private:
         if (!side_[SOAPY_SDR_RX].exists) throw std::runtime_error("ESPIQ: no continuous receive profile");
     }
 
-    /* The device keeps the correction of an earlier program. */
-    void read_correction()
-    {
-        uint8_t info[1024], out[16];
-        const uint8_t ask[3] = {ESPIQ_KEY_FREQ_CORR & 0xff, ESPIQ_KEY_FREQ_CORR >> 8, ESPIQ_SCOPE_DEVICE};
-        size_t n = 0;
-        uint16_t st = 0;
-        espiq_ir_t r;
-        espiq_item_t it;
-        if (espiq_get_info(dev_, info, sizeof info, &n)) return;
-        espiq_ir_init(&r, info, n);
-        while (espiq_ir_next(&r, &it))
-            if (it.key == ESPIQ_INFO_FLAGS && it.len >= 4)
-                correctable_ = (espiq_get_u32(it.value) & ESPIQ_DF_FREQ_CORR) != 0;
-        if (!correctable_ || espiq_command(dev_, ESPIQ_OP_GET, ask, sizeof ask, out, sizeof out, &n, &st) || st) return;
-        espiq_ir_init(&r, out, n);
-        if (espiq_ir_next(&r, &it) && it.len >= 4) corr_ppb_ = static_cast<int32_t>(espiq_get_u32(it.value));
-    }
-
     /* The richest format the profile has; the queue is 16 bit either way. */
-    void select_profile(Side &d, const Profile &p, uint8_t flags)
+    void select_profile(Side &d, const Profile &p)
     {
         const uint8_t usable = p.formats & wanted_ ? p.formats & wanted_ : p.formats;
         const uint8_t format = usable & (1u << ESPIQ_FMT_CI16) ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
-        const Items items = Items(d.sid).u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format);
-        Lock lock(*this);
-        const bool sending = &d == &side_[SOAPY_SDR_TX] && active_ == &d && espiq_tx_active(dev_);
-        if (sending) {       /* its reserve has to fit the new rate; the other threads wait for dev_mutex_ meanwhile */
-            uint16_t st;
-            espiq_tx_stop(dev_, d.sid, &st);
-            espiq_tx_poll(dev_, END_MS);
-        }
-        apply(items, flags, p.name.c_str());
-        if (sending && !begin_tx()) throw std::runtime_error("ESPIQ: the transmit stream did not start again");
+        set(Items(d.sid).u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format), "sample rate");
     }
 
-    /* SET with the effective values kept. A setting that needs a restart gets one: the application asked for it. */
-    void set(const Items &items, uint8_t flags, const char *what, bool retune = false)
+    /* SET with the effective values kept. What the device cannot change while a stream runs, it gets between a stop and
+     * a new start (PROTOCOL.md 6.3); the other threads wait for dev_mutex_ meanwhile. */
+    void set(const Items &items, const char *what, bool retune = false)
     {
         Lock lock(*this);
-        apply(items, flags, what, retune);
-    }
-
-    /* dev_mutex_ held */
-    void apply(const Items &items, uint8_t flags, const char *what, bool retune = false)
-    {
         uint8_t out[1024];
         size_t n = 0;
         uint16_t st = 0;
         /* Before SET: samples from after the gap can arrive while it waits for the reply. */
         if (retune) retune_until_ = std::chrono::steady_clock::now() + RETUNE_WINDOW;
-        int r = espiq_set(dev_, flags, items.data(), items.size(), out, sizeof out, &n, &st);
-        if (!r && st == ESPIQ_ST_RESTART_NEEDED)
-            r = espiq_set(dev_, ESPIQ_SET_ALLOW_RESTART, items.data(), items.size(), out, sizeof out, &n, &st);
+        int r = espiq_set(dev_, items.data(), items.size(), out, sizeof out, &n, &st);
+        const bool sending = espiq_tx_active(dev_);
+        const bool restart = !r && st == ESPIQ_ST_STATE && (sending || espiq_rx_active(dev_));
+        if (restart) {
+            r = espiq_stop(dev_, &st);
+            if (!r) r = sending ? espiq_tx_poll(dev_, END_MS) : espiq_rx_poll(dev_, END_MS);
+            if (!r) r = espiq_set(dev_, items.data(), items.size(), out, sizeof out, &n, &st);
+        }
+        if (!r && !st) remember(out, n);     /* before the start: the reserve of begin_tx() has to fit the new rate */
+        if (restart && !(sending ? begin_tx() : begin_rx()))
+            throw std::runtime_error("ESPIQ: the stream did not start again");
         if (r || st)
             throw std::runtime_error(std::string("ESPIQ: ") + what + " not accepted: " +
                                      (r ? "no answer" : espiq_status_name(st)));
+    }
+
+    /* The settings in the answer to SET */
+    void remember(const uint8_t *out, size_t n)
+    {
         std::lock_guard<std::mutex> l(settings_mutex_);
         espiq_ir_t ir;
         espiq_item_t it;
@@ -596,7 +533,6 @@ private:
             Side &d = *to;
             if (it.key == ESPIQ_KEY_FREQ && it.len >= 8) d.freq = espiq_get_u64(it.value);
             if (it.key == ESPIQ_KEY_GAIN && it.len >= 4) d.gain_cdb = static_cast<int32_t>(espiq_get_u32(it.value));
-            if (it.key == ESPIQ_KEY_DIG_GAIN && it.len >= 4) d.gain_cdb = static_cast<int32_t>(espiq_get_u32(it.value));
             if (it.key == ESPIQ_KEY_GAIN_MODE && it.len >= 1) d.gain_mode = it.value[0] != 0;
             if (it.key == ESPIQ_KEY_PROFILE && it.len >= 2) d.profile_id = espiq_get_u16(it.value);
         }
@@ -614,12 +550,9 @@ private:
         } else {
             std::memcpy(b.iq.data(), samples, 4u * n);
         }
-        /* A retune or a restart leaves an expected gap: the time stamp shows it. Any other one is an overflow. */
-        if (have_index_ && s->epoch == epoch_ && index != next_ &&
-            std::chrono::steady_clock::now() > retune_until_)
-            b.gap = true;
+        /* A retune leaves an expected gap: the time stamp shows it. Any other one is an overflow. */
+        if (have_index_ && index != next_ && std::chrono::steady_clock::now() > retune_until_) b.gap = true;
         have_index_ = true;
-        epoch_ = s->epoch;
         next_ = index + n;
 
         std::lock_guard<std::mutex> q(queue_mutex_);
@@ -631,6 +564,18 @@ private:
             queue_.front().gap = true;
         }
         arrived_.notify_one();
+    }
+
+    /* dev_mutex_ held */
+    bool begin_rx()
+    {
+        uint16_t st = 0;
+        have_index_ = false;
+        const int r = espiq_rx_start(dev_, rx_count_, [](void *c, uint64_t i, const void *s, uint32_t k) {
+            static_cast<SoapyESPIQ *>(c)->on_samples(i, s, k);
+        }, this, &st);
+        if (r || st) SoapySDR::logf(SOAPY_SDR_ERROR, "ESPIQ: start failed: %d, %s", r, espiq_status_name(st));
+        return !r && !st;
     }
 
     /* ---------- transmit ---------- */
@@ -668,7 +613,7 @@ private:
         espiq_tx_start_t start = {};
         start.fill = start.prebuf = prebuf_ = static_cast<uint32_t>(
             profile(side_[SOAPY_SDR_TX]).rate * (espiq_baud(dev_) ? TX_SECONDS_UART : TX_SECONDS));
-        const int r = espiq_tx_start(dev_, side_[SOAPY_SDR_TX].sid, &start, &st);
+        const int r = espiq_tx_start(dev_, &start, &st);
         if (r || st) SoapySDR::logf(SOAPY_SDR_ERROR, "ESPIQ: start failed: %d, %s", r, espiq_status_name(st));
         return !r && !st;
     }
@@ -687,7 +632,6 @@ private:
     void report_loop()
     {
         uint64_t seen = 0;
-        uint32_t epoch = 0;
         while (running_) {
             while (waiting_ && running_) std::this_thread::sleep_for(std::chrono::microseconds(50));
             {
@@ -695,11 +639,8 @@ private:
                 const int r = espiq_tx_poll(dev_, 0);
                 const espiq_tx_status_t *s = espiq_tx_status(dev_);
                 std::lock_guard<std::mutex> q(queue_mutex_);
-                if (s->epoch != epoch) { epoch = s->epoch; seen = 0; }
-                if (s->underrun > seen) {
-                    seen = s->underrun;
-                    underrun_ = true;
-                }
+                if (s->underrun > seen) underrun_ = true;
+                seen = s->underrun;               /* a new start counts from 0 */
                 if (r || !espiq_tx_active(dev_)) {
                     if (running_) SoapySDR::log(SOAPY_SDR_ERROR, "ESPIQ: the transmit stream was lost");
                     failed_ = true;
@@ -725,7 +666,7 @@ private:
         }
         uint16_t st;
         Lock lock(*this);
-        espiq_tx_stop(dev_, side_[SOAPY_SDR_TX].sid, &st);
+        espiq_stop(dev_, &st);
         espiq_tx_poll(dev_, END_MS);
     }
 
@@ -737,12 +678,11 @@ private:
             std::lock_guard<std::mutex> l(dev_mutex_);
             if (!running_) break;
             const uint64_t before = espiq_rx_status(dev_)->received;
-            const uint32_t epoch = espiq_rx_status(dev_)->epoch;
             const int r = espiq_rx_poll(dev_, 5);
             const espiq_rx_status_t *s = espiq_rx_status(dev_);
-            silent = s->received == before && s->epoch == epoch ? silent + 1 : 0;
+            silent = s->received == before ? silent + 1 : 0;
             const bool ended = !espiq_rx_active(dev_);
-            /* 9.4: silence means a lost device; 400 polls are 2 s */
+            /* 6.2: silence means a lost device; 400 polls are 2 s */
             if (r || silent > 400 || (ended && s->state != ESPIQ_STATE_ENDED)) {
                 SoapySDR::log(SOAPY_SDR_ERROR, "ESPIQ: the stream was lost");
                 std::lock_guard<std::mutex> q(queue_mutex_);
@@ -769,7 +709,7 @@ private:
         uint16_t st;
         Lock lock(*this);
         if (!espiq_rx_active(dev_)) return;
-        espiq_rx_stop(dev_, side_[SOAPY_SDR_RX].sid, &st);
+        espiq_stop(dev_, &st);
         espiq_rx_poll(dev_, END_MS);           /* the queued samples and the final report */
     }
 
@@ -779,7 +719,6 @@ private:
     SoapySDR::Kwargs info_;
     unsigned wanted_ = 0;                      /* format bits asked for; 0: any */
     Side side_[2];                             /* by SoapySDR direction */
-    bool correctable_ = false;
     int32_t corr_ppb_ = 0;                    /* needs settings_mutex_ */
     mutable std::mutex settings_mutex_;
     std::atomic<Side *> active_{nullptr};      /* whose stream runs */
@@ -788,9 +727,9 @@ private:
     std::atomic<bool> running_{false}, failed_{false};
     bool underrun_ = false;                    /* queue_mutex_ */
     uint32_t prebuf_ = 0;
-    bool have_index_ = false;                  /* these four: dev_mutex_ */
+    uint64_t rx_count_ = 0;                    /* these four: dev_mutex_ */
+    bool have_index_ = false;
     std::chrono::steady_clock::time_point retune_until_{};
-    uint32_t epoch_ = 0;
     uint64_t next_ = 0;
 
     std::mutex queue_mutex_;

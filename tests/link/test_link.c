@@ -230,7 +230,7 @@ static void set(espiq_dev_t *d, uint8_t sid, uint16_t profile, uint8_t format)
     espiq_iw_init(&w, b, sizeof b);
     espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, sid); espiq_iw_u16(&w, profile); espiq_iw_end(&w);
     espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, sid); espiq_iw_u8(&w, format); espiq_iw_end(&w);
-    CHECK_EQ(espiq_set(d, 0, b, w.len, out, sizeof out, &n, &st), ESPIQ_E_OK);
+    CHECK_EQ(espiq_set(d, b, w.len, out, sizeof out, &n, &st), ESPIQ_E_OK);
     CHECK_EQ(st, ESPIQ_ST_OK);
 }
 
@@ -262,19 +262,20 @@ static void test_rx(void)
     for (int i = 0; i < 3; i++) {
         seen_t seen = {.format = run[i].format};
         set(d, 0, run[i].profile, run[i].format);
-        CHECK_EQ(espiq_rx_start(d, 0, run[i].count, on_samples, &seen, &st), ESPIQ_E_OK);
+        CHECK_EQ(espiq_rx_start(d, run[i].count, on_samples, &seen, &st), ESPIQ_E_OK);
         CHECK_EQ(st, ESPIQ_ST_OK);
         for (int k = 0; k < 10; k++) {
             CHECK_EQ(espiq_rx_poll(d, 50), ESPIQ_E_OK);
             CHECK_EQ(espiq_command(d, ESPIQ_OP_PING, "x", 1, NULL, 64, NULL, &st), ESPIQ_E_OK);
         }
-        if (!run[i].count) CHECK_EQ(espiq_rx_stop(d, 0, &st), ESPIQ_E_OK);
+        if (!run[i].count) CHECK_EQ(espiq_stop(d, &st), ESPIQ_E_OK);
         espiq_rx_poll(d, 4000);
         const espiq_rx_status_t *q = espiq_rx_status(d);
         CHECK(!espiq_rx_active(d));
+        CHECK(q->rate_num == (run[i].profile ? 62500 : 125000) && q->rate_den == 3 && q->format == run[i].format);
         CHECK_EQ(q->state, run[i].count ? ESPIQ_STATE_ENDED : ESPIQ_STATE_IDLE);
         CHECK(q->received > 0 && (!run[i].count || q->received == run[i].count));
-        CHECK_EQ(q->gaps + q->dropped + q->bad_frames + seen.wrong, 0);
+        CHECK_EQ(q->gaps + q->bad_frames + seen.wrong, 0);
     }
     espiq_close(d);
     fake_stop(f);
@@ -289,7 +290,7 @@ static void send_stream(fake_t *f, uint16_t profile, uint8_t format, double rate
     if (!d) return;
     set(d, 1, profile, format);
     const espiq_tx_start_t start = {.count = (uint64_t)(rate * seconds), .fill = fill, .prebuf = fill};
-    CHECK_EQ(espiq_tx_start(d, 1, &start, &st), ESPIQ_E_OK);
+    CHECK_EQ(espiq_tx_start(d, &start, &st), ESPIQ_E_OK);
     CHECK_EQ(st, ESPIQ_ST_OK);
     const espiq_tx_status_t *q = espiq_tx_status(d);
     const uint32_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;
@@ -309,7 +310,7 @@ static void send_stream(fake_t *f, uint16_t profile, uint8_t format, double rate
     CHECK_EQ(q->state, ESPIQ_STATE_ENDED);
     const fake_stats_t s = fake_stats(f);
     CHECK_EQ(s.played, start.count);
-    CHECK_EQ(s.wrong + s.lost + s.discarded + s.underrun + s.bad_frames, 0);
+    CHECK_EQ(s.wrong + s.lost + s.late + s.underrun + s.bad_frames, 0);
     CHECK_EQ(s.longest, espiq_baud(d) ? 1024 : 2048);
     if (espiq_baud(d)) CHECK(longest < 0.1);           /* the call ends near its time-out, not after all 16 KiB */
     espiq_close(d);
@@ -338,11 +339,8 @@ static void test_usb(void)
         uint16_t st = 0xffff;
         set(d, 1, 0, ESPIQ_FMT_CI16);
         const espiq_tx_start_t start = {.count = 78125};
-        CHECK_EQ(espiq_tx_start(d, 1, &start, &st), ESPIQ_E_OK);
+        CHECK_EQ(espiq_tx_start(d, &start, &st), ESPIQ_E_OK);
         const espiq_tx_status_t *q = espiq_tx_status(d);
-        set(d, 1, 0, ESPIQ_FMT_CI8);                     /* while it runs */
-        CHECK_EQ(q->format, ESPIQ_FMT_CI8);
-        set(d, 1, 0, ESPIQ_FMT_CI16);
         CHECK_EQ(q->format, ESPIQ_FMT_CI16);
         static uint8_t block[8192 * 4];
         while (espiq_tx_active(d) && q->sent < start.count) {
@@ -356,10 +354,30 @@ static void test_usb(void)
         CHECK_EQ(q->state, ESPIQ_STATE_ENDED);
         CHECK_EQ(s.longest, 2048);
         CHECK_EQ(s.played, 78125);
-        CHECK_EQ(s.wrong + s.lost + s.discarded + s.underrun + s.bad_frames, 0);
+        CHECK_EQ(s.wrong + s.lost + s.late + s.underrun + s.bad_frames, 0);
     }
     espiq_close(d);
     unplug("ttyACM0");
+    fake_stop(f);
+}
+
+/* A stream that an earlier program left running: a new one gets the device in order. */
+static void test_left_running(void)
+{
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600});
+    seen_t seen = {.format = ESPIQ_FMT_CI8};
+    for (int i = 0; i < 2; i++) {
+        espiq_dev_t *d = NULL;
+        uint16_t st = 0xffff;
+        CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+        if (!d) break;
+        seen.next = 0;
+        CHECK_EQ(espiq_rx_start(d, 0, on_samples, &seen, &st), ESPIQ_E_OK);
+        CHECK_EQ(st, ESPIQ_ST_OK);
+        espiq_rx_poll(d, 100);
+        CHECK(seen.next > 0 && !seen.wrong);
+        espiq_close(d);
+    }
     fake_stop(f);
 }
 
@@ -388,6 +406,7 @@ int main(void)
     RUN(test_rx);
     RUN(test_tx);
     RUN(test_usb);
+    RUN(test_left_running);
     RUN(test_lost_replies);
     rmdir("sys");
     rmdir("dev");

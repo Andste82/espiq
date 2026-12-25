@@ -19,24 +19,17 @@
 
 static const espiq_band_t bands[] = {{.min_hz = 2400000000u, .max_hz = 2480000000u, .default_hz = 2440000000u,
     .step_hz = 1000}};
-static const espiq_profile_t rx_p[] = {{.id = 0, .rate_num = 78125, .rate_den = 1, .flags = ESPIQ_PF_CONTINUOUS,
-    .formats = 1,
-    .frame_default = 128, .frame_multiple = 1, .native_num = 20000000, .native_den = 1, .r1 = 16, .r2_log2 = 1,
-        .halfbands = 2, .bands = 1, .name = "rx"}};
+static const espiq_profile_t rx_p[] = {{.id = 0, .rate_num = 78125, .rate_den = 1, .formats = 1,
+    .native_hz = 20000000, .r1 = 16, .r2_log2 = 1, .halfbands = 2}};
 static const espiq_profile_t tx_p[] = {
-    {.id = 0, .rate_num = 64000, .rate_den = 1, .flags = ESPIQ_PF_CONTINUOUS, .formats = 3, .frame_default = 256,
-     .frame_multiple = 1, .native_num = 40000000, .native_den = 1, .bands = 1, .name = "stream"},
-    {.id = 2, .rate_num = 20000000, .rate_den = 1, .flags = ESPIQ_PF_LOOP, .formats = 3, .frame_default = 256,
-     .frame_multiple = 1, .max_samples = 4000, .length_multiple = 4, .native_num = 20000000, .native_den = 1,
-         .bands = 1, .name = "loop"}};
-static const uint16_t tx_live[] = {ESPIQ_KEY_DIG_GAIN};
+    {.id = 0, .rate_num = 64000, .rate_den = 1, .formats = 3, .native_hz = 40000000},
+    {.id = 2, .rate_num = 20000000, .rate_den = 1, .formats = 3, .max_samples = 4000, .native_hz = 20000000}};
 static const espiq_stream_caps_t streams[] = {
-    {.dir = 0, .name = "rx", .bands = bands, .n_bands = 1, .profiles = rx_p, .n_profiles = 1, .dc_modes = 2,
-        .iq_modes = 2},
-    {.dir = 1, .name = "tx", .bands = bands, .n_bands = 1, .profiles = tx_p, .n_profiles = 2, .live_keys = tx_live,
-     .n_live_keys = 1, .tx_ring = RING, .tx_reserve = RESERVE, .dc_modes = 2, .iq_modes = 2}};
+    {.bands = bands, .n_bands = 1, .profiles = rx_p, .n_profiles = 1, .gain = {.max_cdb = 6000, .step_cdb = 100}},
+    {.bands = bands, .n_bands = 1, .profiles = tx_p, .n_profiles = 2, .gain = {.min_cdb = -4000, .step_cdb = 1},
+     .tx_ring = RING, .tx_reserve = RESERVE}};
 static const espiq_caps_t caps = {.streams = streams, .n_streams = 2};
-static const espiq_caps_t *f_caps(uint8_t t, uint32_t baud) { (void)t; (void)baud; return &caps; }
+static const espiq_caps_t *f_caps(uint32_t baud) { (void)baud; return &caps; }
 
 static struct {
     bool on, playing;
@@ -96,9 +89,7 @@ static uint8_t rxbuf[8 + 2048 + 12];
 static uint8_t link_[1 << 20];
 static uint32_t link_w, link_r, now, chunk;
 static void (*step)(void);
-static struct { uint8_t state; uint64_t play, contig, credit, underrun, lost, discarded, crc_err; uint32_t epoch, n;
-    } st;
-static struct { uint8_t state; uint16_t reason; int n; } evt;
+static struct { uint8_t state; uint64_t play, credit, underrun, lost; uint32_t tag, n; } st;
 static uint16_t rsp_status, rsp_op;
 static uint32_t rsp_seq;
 static uint8_t outbuf[2][1100];
@@ -111,14 +102,10 @@ static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_
     (void)ctx; (void)pcrc;
     const uint8_t *p = outbuf[0];
     if (kind == ESPIQ_KIND_TXSTAT) {
-        CHECK_EQ(sid, 1); CHECK_EQ(len, 72);
-        st.state = p[0]; st.epoch = espiq_get_u32(p + 4); st.play = espiq_get_u64(p + 8);
-        st.contig = espiq_get_u64(p + 16);
-        st.credit = espiq_get_u64(p + 24); st.underrun = espiq_get_u64(p + 32); st.lost = espiq_get_u64(p + 40);
-        st.discarded = espiq_get_u64(p + 48); st.crc_err = espiq_get_u64(p + 56); st.n++;
-        CHECK_EQ(espiq_get_u32(p + 64), 77);
-        CHECK(st.contig >= st.play);
-    } else if (kind == ESPIQ_KIND_EVT) { evt.state = p[3]; evt.reason = espiq_get_u16(p + 4); evt.n++; }
+        CHECK_EQ(sid, 1); CHECK_EQ(len, ESPIQ_TXSTAT_LEN);
+        st.tag = espiq_get_u32(p); st.state = p[4]; st.play = espiq_get_u64(p + 8); st.credit = espiq_get_u64(p + 16);
+        st.underrun = espiq_get_u64(p + 24); st.lost = espiq_get_u64(p + 32); st.n++;
+    }
     else if (kind == ESPIQ_KIND_RSP) { rsp_op = espiq_get_u16(p); rsp_status = espiq_get_u16(p + 2); rsp_seq = aux; }
     return true;
 }
@@ -182,7 +169,7 @@ static void h_receive(void)          /* one millisecond passes per call */
     pump(4096);
 }
 static int reboots;
-static void h_reboot(uint8_t m) { (void)m; CHECK_EQ(depth, 0); CHECK(!chip.on); reboots++; }
+static void h_reboot(void) { CHECK_EQ(depth, 0); CHECK(!chip.on); reboots++; }
 
 static void frame(uint8_t kind, uint8_t sid, uint32_t aux, const void *p, uint16_t n, bool crc)
 {
@@ -195,23 +182,27 @@ static void cmd(uint16_t op, const void *args, size_t n)
     espiq_put_u16(p, op); if (n) memcpy(p + 2, args, n);
     frame(ESPIQ_KIND_CMD, 0, ++seq, p, (uint16_t)(n + 2), true);
 }
-static void set(uint8_t flags, uint16_t key, uint32_t v, unsigned len)
+static void set(uint16_t key, uint32_t v, unsigned len)
 {
-    uint8_t a[64] = {flags}; espiq_iw_t w;
-    espiq_iw_init(&w, a + 1, sizeof a - 1); espiq_iw_begin(&w, key, 1);
-    if (len == 1) espiq_iw_u8(&w, (uint8_t)v); else if (len == 2) espiq_iw_u16(&w, (uint16_t)v); else espiq_iw_u32(&w,
-        v);
-    espiq_iw_end(&w); cmd(ESPIQ_OP_SET, a, 1 + w.len);
+    uint8_t a[64];
+    espiq_iw_t w;
+    espiq_iw_init(&w, a, sizeof a);
+    espiq_iw_begin(&w, key, 1);
+    for (unsigned k = 0; k < len; k++) espiq_iw_u8(&w, (uint8_t)(v >> 8 * k));
+    espiq_iw_end(&w);
+    cmd(ESPIQ_OP_SET, a, w.len);
 }
-static void start(uint64_t count, uint32_t prebuf, uint32_t repeat)
+static uint32_t tag;
+static void start_stream(uint8_t sid, uint64_t count, uint32_t prebuf, uint32_t repeat)
 {
-    uint8_t a[64] = {1}; espiq_iw_t w;
-    espiq_iw_init(&w, a + 1, sizeof a - 1);
-    if (count) { espiq_iw_begin(&w, ESPIQ_KEY_START_COUNT, 1); espiq_iw_u64(&w, count); espiq_iw_end(&w); }
-    if (prebuf) { espiq_iw_begin(&w, ESPIQ_KEY_TX_PREBUF, 1); espiq_iw_u32(&w, prebuf); espiq_iw_end(&w); }
-    if (repeat) { espiq_iw_begin(&w, ESPIQ_KEY_TX_REPEAT, 1); espiq_iw_u32(&w, repeat); espiq_iw_end(&w); }
-    cmd(ESPIQ_OP_STREAM_START, a, 1 + w.len);
+    uint8_t a[ESPIQ_START_LEN] = {sid};
+    espiq_put_u32(a + 1, ++tag);
+    espiq_put_u64(a + 5, count);
+    espiq_put_u32(a + 13, prebuf);
+    espiq_put_u32(a + 17, repeat);
+    cmd(ESPIQ_OP_START, a, sizeof a);
 }
+static void start(uint64_t count, uint32_t prebuf, uint32_t repeat) { start_stream(1, count, prebuf, repeat); }
 static uint16_t run_cmd(void) { rsp_status = 0xffff; pump(1u << 30); return rsp_status; }
 
 /* ---------- the host's side of a stream ---------- */
@@ -244,12 +235,11 @@ static void feeder(void)
 
 static void setup(void)
 {
-    espiq_device_info_t info = {.max_payload = 2048, .transport = ESPIQ_TP_USB_CDC, .boot_id = 77};
+    espiq_device_info_t info = {.max_payload = 2048};
     const espiq_out_t out = {o_begin, o_commit, NULL};
     const espiq_hooks_t hooks = {.reboot = h_reboot, .service = h_service, .tx_receive = h_receive, .tx_enter = h_enter,
-        .tx_leave = h_leave, .block_alloc = espiq_fi_alloc, .block_release = espiq_fi_release, .now_ms = h_now,
-        .data_crc_errors = &rx.data_crc_errors};
-    memset(&chip, 0, sizeof chip); memset(&st, 0, sizeof st); memset(&evt, 0, sizeof evt); memset(&host, 0,
+        .tx_leave = h_leave, .block_alloc = espiq_fi_alloc, .block_release = espiq_fi_release, .now_ms = h_now};
+    memset(&chip, 0, sizeof chip); memset(&st, 0, sizeof st); memset(&host, 0,
         sizeof host);
     n_pulled = link_r = link_w = 0; step = NULL; chunk = 64; depth = 0;
     for (uint32_t k = 0; k < 2 * MAXS; k++) wave[k] = (int16_t)((int32_t)(rnd() % 256) - 128) * 128;
@@ -287,15 +277,14 @@ static void test_stream(void)
         chunk = v == 5 ? 1 : 64;
         host.bytes = v & 1 ? 2 : 4; host.crc = v != 2; host.frame = v == 3 ? 1000 : v == 4 ? 100 : 256;
         host.target = v == 5 ? 5000 : 50000;
-        if (v & 1) { set(0, ESPIQ_KEY_FORMAT, 1, 1); CHECK_EQ(run_cmd(), ESPIQ_ST_OK); }
+        if (v & 1) { set(ESPIQ_KEY_FORMAT, 1, 1); CHECK_EQ(run_cmd(), ESPIQ_ST_OK); }
         start(host.target, v == 4 ? 2000 : 0, 0);
         CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
-        CHECK_EQ(st.state, ESPIQ_STATE_PREBUF); CHECK_EQ(st.credit, RING - RESERVE); CHECK_EQ(evt.state,
-            ESPIQ_STATE_PREBUF);
+        CHECK_EQ(st.state, ESPIQ_STATE_PREBUF); CHECK_EQ(st.credit, RING - RESERVE); CHECK_EQ(st.tag, tag);
         step = feeder;
         espiq_core_poll(&core, now);
-        CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(evt.reason, 1); CHECK_EQ(st.play, host.target);
-        CHECK_EQ(st.underrun, 0); CHECK_EQ(st.lost, 0); CHECK_EQ(st.discarded, 0); CHECK_EQ(st.crc_err, 0);
+        CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, host.target); CHECK_EQ(st.tag, tag);
+        CHECK_EQ(st.underrun, 0); CHECK_EQ(st.lost, 0);
         CHECK(n_pulled >= host.target + 30);
         CHECK_EQ(compare(wave, (uint32_t)host.target, 0), 0);
         CHECK(!chip.on); CHECK_EQ(chip.ons, 1); CHECK(chip.tunes == 2);
@@ -305,7 +294,7 @@ static void test_stream(void)
 
 /* Frames lost, repeated, damaged; the clock of the samples must not move. */
 static int16_t want[2 * MAXS];
-static uint32_t fault_lost, fault_crc, fault_dup;
+static uint32_t fault_lost, fault_crc;
 static void faulty_feeder(void)
 {
     static uint32_t n;
@@ -319,7 +308,7 @@ static void faulty_feeder(void)
             fault_crc++; fault_lost += host.frame; memset(want + 2 * host.sent, 0, 4 * host.frame);
         } else {
             send_samples(host.sent, host.frame);
-            if (n % 11 == 3) { send_samples(host.sent, host.frame); fault_dup += host.frame; }
+            if (n % 11 == 3) send_samples(host.sent, host.frame);
         }
         host.sent += host.frame;
     }
@@ -352,15 +341,14 @@ static void test_faults(void)
 {
     setup();
     memcpy(want, wave, sizeof want);
-    fault_lost = fault_crc = fault_dup = 0;
+    fault_lost = fault_crc = 0;
     host.target = 256 * 200;
     start(host.target, 4000, 0);
     CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
     step = faulty_feeder;
     espiq_core_poll(&core, now);
     CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, host.target); CHECK_EQ(st.underrun, 0);
-    CHECK(fault_crc > 5); CHECK_EQ(st.crc_err, fault_crc); CHECK_EQ(st.lost, fault_lost); CHECK_EQ(st.discarded,
-        fault_dup);
+    CHECK(fault_crc > 5); CHECK_EQ(st.lost, fault_lost);
     CHECK_EQ(compare(want, (uint32_t)host.target, 0), 0);
 }
 
@@ -382,8 +370,7 @@ static void test_underrun(void)
     step = stalling_feeder;
     espiq_core_poll(&core, now);
     CHECK_EQ(st.state, ESPIQ_STATE_ENDED);
-    CHECK(st.underrun > 5000); CHECK_EQ(st.discarded, st.underrun); CHECK_EQ(st.lost, 0); CHECK_EQ(st.play,
-        host.target);
+    CHECK(st.underrun > 5000); CHECK_EQ(st.lost, 0); CHECK_EQ(st.play, host.target);
     uint32_t zeros = 0, run = 0;
     for (uint32_t k = 0; k < n_pulled; k++) { run = pulled[4 * k] ? 0 : run + 1; if (run > zeros) zeros = run; }
     CHECK(zeros + 20 > st.underrun && zeros < st.underrun + 20);
@@ -394,58 +381,60 @@ static void test_underrun(void)
     CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
     step = stalling_feeder;
     espiq_core_poll(&core, now);
-    CHECK_EQ(st.state, ESPIQ_STATE_ABORTED); CHECK_EQ(evt.reason, 4); CHECK(!chip.on);
+    CHECK_EQ(st.state, ESPIQ_STATE_SILENT); CHECK(!chip.on);
     /* counted from the last frame, which is still on the link when the stall begins */
     CHECK(now - stall_from >= 500 && now - stall_from < 540);
 }
 
 static void controller(void)
 {
+    static const uint8_t corr[] = {0x21, 0, 0xff, 4, 1, 0, 0, 0},
+        rx_freq[] = {0x20, 0, 0, 8, 0x80, 0x08, 0x08, 0x92, 0, 0, 0, 0};       /* 2450 MHz */
     static uint32_t t0;
     if (st.state == ESPIQ_STATE_PREBUF) t0 = now;
     feeder();
-    if (now - t0 == 50) set(0, ESPIQ_KEY_DIG_GAIN, (uint32_t)-2000, 4);                   /* live */
+    if (now - t0 == 50) set(ESPIQ_KEY_GAIN, (uint32_t)-2000, 4);                   /* live */
     if (now - t0 == 51) CHECK_EQ(rsp_status, ESPIQ_ST_OK);
-    if (now - t0 == 60) set(0, ESPIQ_KEY_FORMAT, 1, 1);
-    if (now - t0 == 61) CHECK_EQ(rsp_status, ESPIQ_ST_RESTART_NEEDED);
-    if (now - t0 == 70 && st.epoch == 1) set(1, ESPIQ_KEY_FORMAT, 1, 1);
-    if (now - t0 == 90 && st.epoch == 2) cmd(ESPIQ_OP_STREAM_STOP, "\1", 1);
-}
-static void restart_feeder(void)
-{
-    if (st.epoch == 2 && host.bytes == 4) {
-        CHECK_EQ(st.state, ESPIQ_STATE_PREBUF); CHECK_EQ(evt.reason, 5);
-        host.sent = 0; host.bytes = 2; n_pulled = 0;
-    }
-    controller();
+    if (now - t0 == 60) set(ESPIQ_KEY_FORMAT, 1, 1);
+    if (now - t0 == 61) CHECK_EQ(rsp_status, ESPIQ_ST_STATE);
+    if (now - t0 == 65) set(ESPIQ_KEY_FREQ, 0, 8);
+    if (now - t0 == 66) CHECK_EQ(rsp_status, ESPIQ_ST_STATE);
+    if (now - t0 == 70) cmd(ESPIQ_OP_SET, corr, sizeof corr);
+    if (now - t0 == 71) CHECK_EQ(rsp_status, ESPIQ_ST_STATE);
+    if (now - t0 == 75) cmd(ESPIQ_OP_SET, rx_freq, sizeof rx_freq);     /* the receiver: tuned when the stream ends */
+    if (now - t0 == 76) { CHECK_EQ(rsp_status, ESPIQ_ST_OK); CHECK_EQ(chip.rx_hz, 2440000000u); }
+    if (now - t0 == 80) cmd(ESPIQ_OP_REBOOT, NULL, 0);
+    if (now - t0 == 81) CHECK_EQ(rsp_status, ESPIQ_ST_STATE);
+    if (now - t0 == 90) cmd(ESPIQ_OP_STOP, NULL, 0);
 }
 static void test_control(void)
 {
     setup();
+    reboots = 0;
     host.target = 60000;
     start(0, 3000, 0);
     CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
     start(0, 0, 0);
     CHECK_EQ(run_cmd(), ESPIQ_ST_STATE);
-    cmd(ESPIQ_OP_STREAM_START, "\0", 1);
-    CHECK_EQ(run_cmd(), ESPIQ_ST_NOT_SUPPORTED);       /* this fake cannot receive */
-    step = restart_feeder;
+    start_stream(0, 0, 0, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_STATE);
+    step = controller;
     espiq_core_poll(&core, now);
-    CHECK_EQ(st.epoch, 2); CHECK_EQ(st.state, ESPIQ_STATE_IDLE); CHECK_EQ(evt.reason, 0); CHECK(!chip.on);
+    CHECK_EQ(st.state, ESPIQ_STATE_IDLE); CHECK(!chip.on); CHECK_EQ(reboots, 0);
     CHECK_EQ(st.lost, 0); CHECK_EQ(st.underrun, 0);
-    CHECK_EQ(chip.ons, 2);
-    CHECK_EQ(compare(wave, 4000, -2000), 0);           /* the level stays across the restart */
-}
-
-static void reboot_step(void) { feeder(); static uint32_t n; if (++n == 40) cmd(ESPIQ_OP_REBOOT, "\0", 1); }
-static void test_reboot(void)
-{
-    setup();
-    reboots = 0; host.target = 60000;
-    start(0, 3000, 0);
+    CHECK_EQ(chip.ons, 1);
+    CHECK_EQ(chip.rx_hz, 2450000000u);
+    cmd(ESPIQ_OP_STOP, NULL, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);                  /* nothing runs any more */
+    n_pulled = 0; host.sent = 0;                       /* the level stays for the next stream */
+    host.target = 4000;
+    start(4000, 3000, 0);
     CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
-    step = reboot_step;
+    step = feeder;
     espiq_core_poll(&core, now);
+    CHECK_EQ(compare(wave, 4000, -2000), 0);
+    cmd(ESPIQ_OP_REBOOT, NULL, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
     CHECK_EQ(reboots, 1);
 }
 
@@ -473,14 +462,14 @@ static void looper(void)
     if (now % 100 == 0) cmd(ESPIQ_OP_PING, "x", 1);
     if (now - t0 == 50) { CHECK_EQ(chip.loops, 1); CHECK_EQ(chip.loop_n, 4000); CHECK_EQ(chip.repeats, 9);
         CHECK_EQ(loop_bad(150. / 16384), 0); }
-    if (now - t0 == 60) set(0, ESPIQ_KEY_DIG_GAIN, (uint32_t)-2000, 4);
+    if (now - t0 == 60) set(ESPIQ_KEY_GAIN, (uint32_t)-2000, 4);
     if (now - t0 == 70) { CHECK_EQ(chip.loops, 2); CHECK_EQ(loop_bad(15. / 16384), 0); }
     if (now - t0 == 900) { CHECK(st.n > 8 && st.n < 14); chip.loop_over = true; }
 }
 static void test_loop(void)
 {
     setup();
-    set(0, ESPIQ_KEY_PROFILE, 2, 2);
+    set(ESPIQ_KEY_PROFILE, 2, 2);
     CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
     start(4004, 0, 0); CHECK_EQ(run_cmd(), ESPIQ_ST_OUT_OF_RANGE);
     start(3998, 0, 0); CHECK_EQ(run_cmd(), ESPIQ_ST_OUT_OF_RANGE);
@@ -526,7 +515,7 @@ static answer_t send(const uint8_t *b, size_t n)
 static void test_sequence(void)
 {
     setup();
-    play_sequence(VECTORS "/sequence_tx.txt", "get_caps_1", send);     /* one page is enough for this device */
+    play_sequence(VECTORS "/sequence_tx.txt", send);
     CHECK_EQ(chip.ons, 1);
     CHECK_EQ(chip.hz, 2441000000u);
     CHECK(!chip.on);
@@ -539,7 +528,6 @@ int main(void)
     RUN(test_faults);
     RUN(test_underrun);
     RUN(test_control);
-    RUN(test_reboot);
     RUN(test_loop);
     RUN(test_memory);
     RUN(test_sequence);
