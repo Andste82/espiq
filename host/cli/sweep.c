@@ -7,7 +7,6 @@
 #include "sweep.h"
 
 #include <math.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,9 +38,6 @@ typedef struct {
 } device_t;
 
 typedef struct { int16_t *iq; size_t room; } sink_t;
-
-static volatile sig_atomic_t interrupted;
-static void on_sigint(int s) { (void)s; interrupted = 1; }
 
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
@@ -238,7 +234,6 @@ int cmd_sweep(espiq_dev_t *d, int argc, char **argv)
         fprintf(stderr, "%.3f to %.3f MHz: %zu bins of %.0f Hz, %d steps, profile %u\n", o.start / 1e6,
                 (o.start + width * (double)bins) / 1e6, bins, width, steps, dev.id);
     }
-    signal(SIGINT, on_sigint);
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     long done = 0;

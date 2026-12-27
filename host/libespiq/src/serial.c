@@ -32,8 +32,6 @@
 #define PID_CH340     0x7523
 #define PID_CH341     0x5523
 
-#define START_RATE    921600       /* of every device (PROTOCOL.md 2.2) */
-
 static const struct { uint32_t rate; speed_t speed; } speeds[] = {
     {9600, B9600}, {19200, B19200}, {38400, B38400}, {57600, B57600}, {115200, B115200}, {230400, B230400},
 #ifdef B3000000
@@ -121,25 +119,12 @@ int serial_describe(serial_port_t *p, const char *name)
     if (p->usb) return ESPIQ_E_OK;
     if (!p->fixed) {
         /* A CH340 is good for 2 Mbaud. A bridge that cannot do 3 says so (cp210x), or the change of the rate fails. */
-        static const uint32_t rates[] = {3000000, 2000000, START_RATE};
+        static const uint32_t rates[] = {3000000, 2000000, SERIAL_START_RATE};
         const int skip = p->vid == VID_WCH && (p->pid == PID_CH340 || p->pid == PID_CH341);
         p->nwanted = (int)(sizeof rates / sizeof rates[0]) - skip;
         memcpy(p->wanted, rates + skip, (size_t)p->nwanted * sizeof rates[0]);
     }
-    serial_search_rates(p);
     return ESPIQ_E_OK;
-}
-
-/* Where the last program left it, or where it starts, or elsewhere. */
-void serial_search_rates(serial_port_t *p)
-{
-    const uint32_t order[] = {p->wanted[0], START_RATE, 2000000, 3000000};
-    p->nrates = 0;
-    for (size_t i = 0; i < sizeof order / sizeof order[0] && p->nrates < SERIAL_RATES; i++) {
-        bool known = false;
-        for (int k = 0; k < p->nrates; k++) known |= p->rates[k] == order[i];
-        if (!known) p->rates[p->nrates++] = order[i];
-    }
 }
 
 int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max)
@@ -185,7 +170,7 @@ int serial_open(serial_port_t *p)
     if (tcgetattr(fd, &p->before) != 0) { close(fd); return ESPIQ_E_IO; }
     struct termios t = p->before;
     speed_t speed = B115200;                      /* no effect on USB CDC */
-    if (!p->usb) find_speed(p->rates[0], &speed);
+    if (!p->usb) find_speed(SERIAL_START_RATE, &speed);
     cfmakeraw(&t);
     t.c_cflag &= ~(tcflag_t)(HUPCL | CRTSCTS | CSTOPB);
     t.c_cflag |= CLOCAL | CREAD;

@@ -9,27 +9,23 @@
 #include <stdint.h>
 #include <termios.h>
 
-#define SERIAL_RATES 4
+#define SERIAL_START_RATE 921600     /* of every device after a reset (PROTOCOL.md 2.2) */
+#define SERIAL_RATES      3
 
 typedef struct {
     char path[256];                 /* without :baud */
     uint16_t vid, pid;              /* 0: not a USB port, or not known */
     bool usb;                       /* the chip's own USB: baud rates mean nothing */
     bool fixed;                     /* the caller named the rate: wanted[0] */
-    uint32_t rates[SERIAL_RATES];   /* at which the device may be found, in this order */
-    int nrates;
     uint32_t wanted[SERIAL_RATES];  /* to change to, the best first (PROTOCOL.md 2.4) */
     int nwanted;
     struct termios before;          /* settings found by serial_open() */
 } serial_port_t;
 
-/* The rates to look for a device at, the most likely one first. */
-void serial_search_rates(serial_port_t *p);
-
 /* name: path[:baud]. Does not open the port. Returns 0 or ESPIQ_E_BAUD. */
 int serial_describe(serial_port_t *p, const char *name);
 
-/* Opens and locks the port, raw 8N1. Returns the descriptor or a negative ESPIQ_E_* code. */
+/* Opens and locks the port, raw 8N1, at SERIAL_START_RATE. Returns the descriptor or a negative ESPIQ_E_* code. */
 int serial_open(serial_port_t *p);
 
 /* Sets the rate. ESPIQ_E_BAUD: the port or its bridge cannot do it. */

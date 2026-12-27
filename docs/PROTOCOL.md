@@ -33,8 +33,7 @@ the output of the boot ROM, are skipped (3.3).
 ### 2.2 Finding a device
 
 A host tries the serial ports the user names, or those with the USB ids of Espressif and of the usual bridges. Only the
-right answer to a `PING` shows that an ESPIQ device is there. At a UART the host tries 921 600 baud and the rates it
-would choose itself (2.4), because an earlier program may have left the device there.
+right answer to a `PING` shows that an ESPIQ device is there. At a UART the host sends it at 921 600 baud.
 
 ### 2.3 Connecting
 
@@ -56,6 +55,8 @@ The host knows its bridge, so it proposes the rate:
    bytes only of long frames.
 3. If no valid frame arrives within 500 ms after the change, the device returns to 921 600 baud. A host that finds the
    line bad asks for the old rate, waits 700 ms and looks for the device again.
+4. Before the host closes the port, it stops the stream and sends `LINK_BAUD` with 921 600, so that the next program
+   finds the device. Without this the device keeps its rate until a reset.
 
 A change of the rate sets all settings to their defaults, and the capabilities can be others: the host reads them again.
 

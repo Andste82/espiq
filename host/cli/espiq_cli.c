@@ -114,6 +114,9 @@ static int cmd_caps(espiq_dev_t *d)
     return ir.bad;
 }
 
+volatile sig_atomic_t interrupted;
+static void on_signal(int s) { (void)s; interrupted = 1; }
+
 static int cmd_reboot(espiq_dev_t *d)
 {
     uint16_t st = ESPIQ_ST_OK;
@@ -126,7 +129,8 @@ static int cmd_reboot(espiq_dev_t *d)
 static int cmd_ping(espiq_dev_t *d, int count)
 {
     double sum = 0, mx = 0;
-    for (int i = 0; i < count; i++) {
+    int i = 0;
+    for (; i < count && !interrupted; i++) {
         struct timespec a, b;
         uint16_t st;
         clock_gettime(CLOCK_MONOTONIC, &a);
@@ -137,7 +141,7 @@ static int cmd_ping(espiq_dev_t *d, int count)
         sum += ms;
         if (ms > mx) mx = ms;
     }
-    printf("%d pings: mean %.2f ms, max %.2f ms\n", count, sum / count, mx);
+    if (i) printf("%d pings: mean %.2f ms, max %.2f ms\n", i, sum / i, mx);
     return 0;
 }
 
@@ -177,7 +181,7 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
     const uint64_t first = samples;
     const double t0 = seconds_now();
     double t = t0, next = t0;
-    while (!r && espiq_rx_active(d) && t - t0 < seconds) {
+    while (!r && espiq_rx_active(d) && t - t0 < seconds && !interrupted) {
         r = espiq_rx_poll(d, 20);
         t = seconds_now();
         if (r || t < next) continue;
@@ -187,7 +191,7 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
         if (now - t > ping) ping = now - t;
         t = now;
     }
-    const double rate = (double)(samples - first) / (t - t0);
+    const double rate = t > t0 ? (double)(samples - first) / (t - t0) : 0;
     const bool alive = espiq_rx_active(d);
     if (!r) r = espiq_stop(d, &st);
     if (!r) r = espiq_rx_poll(d, END_MS);
@@ -210,7 +214,7 @@ static int cmd_bench(espiq_dev_t *d, double seconds)
     espiq_ir_t ir;
     espiq_item_t it;
     espiq_ir_init(&ir, items, n);
-    while (espiq_ir_next(&ir, &it)) {
+    while (!interrupted && espiq_ir_next(&ir, &it)) {
         const uint8_t *v = it.value;
         if (it.key != ESPIQ_CAP_PROFILE || it.scope != ESPIQ_SID_RX || it.len < ESPIQ_PROFILE_LEN) continue;
         if (espiq_get_u32(v + 15)) continue;               /* a snapshot */
@@ -231,9 +235,6 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
     s->failed |= fwrite(samples, s->bytes, n, s->f) != n;
     s->written += n;
 }
-
-static volatile sig_atomic_t interrupted;
-static void on_sigint(int s) { (void)s; interrupted = 1; }
 
 /* ppm: error of the crystal, NAN = leave the device's setting. FREQ_CORR counts the other way round. */
 void put_correction(espiq_iw_t *w, double ppm)
@@ -290,8 +291,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     if (r || st) fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st));
     const espiq_rx_status_t *q = espiq_rx_status(d);
     int silent = 0;
-    signal(SIGINT, on_sigint);
-    while (!r && !st && espiq_rx_active(d) && silent < 5 && !interrupted) {
+    while (!r && !st && espiq_rx_active(d) && silent < 5 && !interrupted && !s.failed) {
         uint64_t before = q->next;
         r = espiq_rx_poll(d, 200);
         silent = q->next == before ? silent + 1 : 0;
@@ -379,7 +379,6 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     r = espiq_tx_start(d, &start, &st);
     if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
     const espiq_tx_status_t *q = espiq_tx_status(d);
-    signal(SIGINT, on_sigint);
     size_t at = 0;
     unsigned long long total = 0;
     bool eof = loop;
@@ -439,6 +438,11 @@ int main(int argc, char **argv)
                         "PORT: a path, for a UART also path:baud. Without -p known USB ports are searched.\n");
         return 2;
     }
+    /* However the program ends, it has to reach espiq_close(). */
+    const struct sigaction stop = {.sa_handler = on_signal};      /* no SA_RESTART: a blocked read ends too */
+    sigaction(SIGINT, &stop, NULL);
+    sigaction(SIGTERM, &stop, NULL);
+    signal(SIGPIPE, SIG_IGN);
     espiq_dev_t *d;
     int r = espiq_open(&d, port);
     if (r == ESPIQ_E_BUSY) { fprintf(stderr, "the ESPIQ device is in use by another program\n"); return 1; }

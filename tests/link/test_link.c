@@ -69,29 +69,40 @@ static void unplug(const char *tty)
     snprintf(p, sizeof p, "usb_%s", tty); rmdir(p);
 }
 
+static void set(espiq_dev_t *d, uint8_t sid, uint16_t profile, uint8_t format)
+{
+    uint8_t b[64], out[1024];
+    size_t n;
+    uint16_t st = 0xffff;
+    espiq_iw_t w;
+    espiq_iw_init(&w, b, sizeof b);
+    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, sid); espiq_iw_u16(&w, profile); espiq_iw_end(&w);
+    espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, sid); espiq_iw_u8(&w, format); espiq_iw_end(&w);
+    CHECK_EQ(espiq_set(d, b, w.len, out, sizeof out, &n, &st), ESPIQ_E_OK);
+    CHECK_EQ(st, ESPIQ_ST_OK);
+}
+
+static void ignore(void *ctx, uint64_t index, const void *samples, uint32_t n)
+{
+    (void)ctx; (void)index; (void)samples; (void)n;
+}
+
 /* ---------- names and rates ---------- */
 
-static void test_rates(void)
+static void test_names(void)
 {
-    static const uint32_t rates[] = {921600, 2000000, 3000000};
-    for (int i = 0; i < 3; i++) {
-        fake_t *f = fake_start(&(fake_config_t){.baud = rates[i]});
-        espiq_dev_t *d = NULL;
-        char want[300];
-        snprintf(want, sizeof want, "%s:%u", fake_path(f), rates[i]);
-        CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);         /* found without naming it */
-        if (d) {
-            CHECK_EQ(espiq_baud(d), rates[i]);
-            CHECK(!strcmp(espiq_port(d), want));
-        }
-        espiq_dev_t *second = NULL;
-        CHECK_EQ(espiq_open(&second, want), ESPIQ_E_BUSY);
-        espiq_close(d);
-        d = NULL;
-        CHECK_EQ(espiq_open(&d, want), ESPIQ_E_OK);                 /* the name leads back to it */
-        espiq_close(d);
-        fake_stop(f);
-    }
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600});
+    espiq_dev_t *d = NULL, *second = NULL;
+    char want[300];
+    snprintf(want, sizeof want, "%s:921600", fake_path(f));
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (d) CHECK(espiq_baud(d) == 921600 && !strcmp(espiq_port(d), want));
+    CHECK_EQ(espiq_open(&second, want), ESPIQ_E_BUSY);
+    espiq_close(d);
+    d = NULL;
+    CHECK_EQ(espiq_open(&d, want), ESPIQ_E_OK);                     /* the name leads back to it */
+    espiq_close(d);
+    fake_stop(f);
 }
 
 static void test_wrong_rate(void)
@@ -116,8 +127,6 @@ static void test_raise(void)
         {{.baud = 921600, .fastest = 3000000}, "55d4", "", ESPIQ_E_OK, 3000000},
         {{.baud = 921600, .fastest = 3000000}, "7523", "", ESPIQ_E_OK, 2000000},       /* a CH340 */
         {{.baud = 921600, .fastest = 2000000}, "55d4", "", ESPIQ_E_OK, 2000000},
-        {{.baud = 3000000, .fastest = 3000000}, "55d4", "", ESPIQ_E_OK, 3000000},      /* left there */
-        {{.baud = 3000000, .fastest = 3000000}, "55d4", ":921600", ESPIQ_E_OK, 921600},
         {{.baud = 921600, .fastest = 3000000}, "55d4", ":2000000", ESPIQ_E_OK, 2000000},
         {{.baud = 921600, .fastest = 3000000, .boot_ms = 900}, "55d4", "", ESPIQ_E_OK, 3000000},
         {{.baud = 921600, .fastest = 3000000, .deaf_at = 3000000}, "55d4", "", ESPIQ_E_OK, 2000000},
@@ -141,7 +150,13 @@ static void test_raise(void)
             snprintf(want, sizeof want, "dev/ttyUSB0:%u", run[i].baud);
             CHECK(!strcmp(espiq_port(d), want));
             CHECK_EQ(espiq_command(d, ESPIQ_OP_PING, "x", 1, NULL, 64, NULL, &st), ESPIQ_E_OK);
+            set(d, 0, 0, ESPIQ_FMT_CI8);
+            CHECK_EQ(espiq_rx_start(d, 0, ignore, NULL, &st), ESPIQ_E_OK);
         }
+        espiq_close(d);                                             /* with a stream running */
+        CHECK_EQ(fake_baud(f), 921600);
+        d = NULL;
+        CHECK_EQ(espiq_open(&d, name), run[i].want);                /* the next program */
         espiq_close(d);
         unplug("ttyUSB0");
         fake_stop(f);
@@ -220,19 +235,6 @@ static void test_search(void)
 }
 
 /* ---------- streams ---------- */
-
-static void set(espiq_dev_t *d, uint8_t sid, uint16_t profile, uint8_t format)
-{
-    uint8_t b[64], out[1024];
-    size_t n;
-    uint16_t st = 0xffff;
-    espiq_iw_t w;
-    espiq_iw_init(&w, b, sizeof b);
-    espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, sid); espiq_iw_u16(&w, profile); espiq_iw_end(&w);
-    espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, sid); espiq_iw_u8(&w, format); espiq_iw_end(&w);
-    CHECK_EQ(espiq_set(d, b, w.len, out, sizeof out, &n, &st), ESPIQ_E_OK);
-    CHECK_EQ(st, ESPIQ_ST_OK);
-}
 
 typedef struct { uint64_t next, wrong; uint8_t format; } seen_t;
 
@@ -322,7 +324,7 @@ static void test_tx(void)
     send_stream(f, 0, ESPIQ_FMT_CI8, 125000 / 3.0, 3, 0);
     send_stream(f, 2, ESPIQ_FMT_CI16, 62500 / 3.0, 2, (uint32_t)(0.25 * 62500 / 3));
     fake_stop(f);
-    f = fake_start(&(fake_config_t){.baud = 3000000});
+    f = fake_start(&(fake_config_t){.baud = 921600, .fastest = 3000000});
     send_stream(f, 0, ESPIQ_FMT_CI8, 125000, 2, 0);
     fake_stop(f);
 }
@@ -398,7 +400,7 @@ int main(void)
 {
     char dir[] = "/tmp/espiq_link_XXXXXX";
     if (!mkdtemp(dir) || chdir(dir) || mkdir("sys", 0700) || mkdir("dev", 0700)) { perror(dir); return 2; }
-    RUN(test_rates);
+    RUN(test_names);
     RUN(test_wrong_rate);
     RUN(test_raise);
     RUN(test_boot);

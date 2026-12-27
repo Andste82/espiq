@@ -29,7 +29,7 @@
  * reset (the boot ROM prints text) and has no ESPIQ device at this rate. */
 #define UART_BOOT_MS     2500
 #define UART_SILENT_MS   600
-#define UART_PING_MS     100     /* for one rate in the first round; more in every later one */
+#define UART_PING_MS     100     /* for the first PING; more for every later one */
 #define UART_SWITCH_MS   30      /* until the device has changed its rate */
 #define UART_BACK_MS     700     /* until a device that hears nothing at a new rate is back at the old one */
 #define UART_CHECKS      24      /* PINGs of 1 KB without a fault that make a new rate good: 0.2 s to 0.3 s */
@@ -240,6 +240,7 @@ int espiq_command(espiq_dev_t *d, uint16_t opcode, const void *args, size_t n, u
         if (rsp && d->got_len) memcpy(rsp, d->got_payload, d->got_len);
         if (rsp_len) *rsp_len = d->got_len;
         if (status) *status = d->got_status;
+        if (opcode == ESPIQ_OP_REBOOT && d->got_status == ESPIQ_ST_OK && d->baud) d->baud = SERIAL_START_RATE;
         return ESPIQ_E_OK;
     }
     return ESPIQ_E_TIMEOUT;
@@ -257,9 +258,8 @@ static int identify(espiq_dev_t *d)
     return st == ESPIQ_ST_OK && n == sizeof tok && memcmp(echo, tok, n) == 0 ? ESPIQ_E_OK : ESPIQ_E_PROTO;
 }
 
-/* The same on a UART: the rate may have to be found, and the board may be booting. One PING per rate in turn, all with
- * one token, so a late answer counts too. */
-static int identify_uart(espiq_dev_t *d, serial_port_t *p, bool search)
+/* The same on a UART, where the board may be booting. All PINGs have one token, so a late answer counts too. */
+static int identify_uart(espiq_dev_t *d, bool search)
 {
     uint8_t pl[2 + 8], fr[ESPIQ_HDR_LEN + sizeof pl + ESPIQ_PCRC_LEN];
     const long long start = now_ms();
@@ -267,32 +267,14 @@ static int identify_uart(espiq_dev_t *d, serial_port_t *p, bool search)
     for (size_t i = 2; i < sizeof pl; i++) pl[i] = (uint8_t)(rand() >> 7);
     d->want_seq = ++d->seq;
     const size_t m = espiq_frame_encode(fr, sizeof fr, ESPIQ_KIND_CMD, 0, d->seq, pl, sizeof pl, true);
-    d->got = false;
     for (int wait = UART_PING_MS;; wait += UART_PING_MS / 2) {
-        for (int i = 0; i < p->nrates; i++) {
-            if (d->baud != p->rates[i]) {
-                int r = serial_set_rate(d->fd, p->rates[i]);
-                if (r == ESPIQ_E_BAUD) {                /* the bridge cannot do it */
-                    p->nrates--;
-                    memmove(&p->rates[i], &p->rates[i + 1], (size_t)(p->nrates - i) * sizeof p->rates[0]);
-                    i--;
-                    continue;
-                }
-                if (r) return r;
-                d->baud = p->rates[i];
-                espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);   /* noise of the old rate */
-            }
-            int r = send_all(d, fr, m);
-            if (!r) r = receive(d, wait, rsp_arrived);
-            if (r == ESPIQ_E_TIMEOUT) continue;
-            if (r) return r;
-            if (d->got_op == ESPIQ_OP_PING && d->got_status == ESPIQ_ST_OK && d->got_len == sizeof pl - 2 &&
-                memcmp(d->got_payload, pl + 2, d->got_len) == 0) return ESPIQ_E_OK;
-            d->got = false;
-        }
-        if (!p->nrates) return ESPIQ_E_BAUD;
-        const long long took = now_ms() - start;
-        if (took >= (search && !d->heard ? UART_SILENT_MS : UART_BOOT_MS)) return ESPIQ_E_TIMEOUT;
+        d->got = false;
+        int r = send_all(d, fr, m);
+        if (!r) r = receive(d, wait, rsp_arrived);
+        if (r && r != ESPIQ_E_TIMEOUT) return r;
+        if (!r && d->got_op == ESPIQ_OP_PING && d->got_status == ESPIQ_ST_OK && d->got_len == sizeof pl - 2 &&
+            memcmp(d->got_payload, pl + 2, d->got_len) == 0) return ESPIQ_E_OK;
+        if (now_ms() - start >= (search && !d->heard ? UART_SILENT_MS : UART_BOOT_MS)) return ESPIQ_E_TIMEOUT;
     }
 }
 
@@ -319,38 +301,49 @@ static bool line_is_good(espiq_dev_t *d)
     return true;
 }
 
-/* PROTOCOL.md 2.4: from the rate the device was found at to the best one both ends and the line can do. */
-static int raise_rate(espiq_dev_t *d, serial_port_t *p)
+static int change_port_rate(espiq_dev_t *d, uint32_t rate)
+{
+    const int r = serial_set_rate(d->fd, rate);
+    if (r) return r;
+    d->baud = rate;
+    pause_ms(UART_SWITCH_MS);
+    tcflush(d->fd, TCIFLUSH);
+    espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
+    return ESPIQ_E_OK;
+}
+
+static int link_baud(espiq_dev_t *d, uint32_t rate, uint16_t *st)
+{
+    uint8_t a[4];
+    espiq_put_u32(a, rate);
+    return espiq_command(d, ESPIQ_OP_LINK_BAUD, a, sizeof a, NULL, sizeof d->got_payload, NULL, st);
+}
+
+/* PROTOCOL.md 2.4: to the best rate both ends and the line can do. */
+static int raise_rate(espiq_dev_t *d, const serial_port_t *p)
 {
     for (int i = 0; i < p->nwanted; i++) {
-        const uint32_t from = d->baud, to = p->wanted[i];
-        if (to == from) return ESPIQ_E_OK;
+        const uint32_t to = p->wanted[i];
+        if (to == d->baud) return ESPIQ_E_OK;
         const int can = serial_set_rate(d->fd, to);          /* asks the bridge; nothing is on the line */
-        int r = serial_set_rate(d->fd, from);
+        int r = serial_set_rate(d->fd, d->baud);
         if (r) return r;
         if (can == ESPIQ_E_BAUD) continue;
-        uint8_t a[4];
         uint16_t st = 0;
-        espiq_put_u32(a, to);
-        r = espiq_command(d, ESPIQ_OP_LINK_BAUD, a, sizeof a, NULL, sizeof d->got_payload, NULL, &st);
+        r = link_baud(d, to, &st);
         if (r && r != ESPIQ_E_TIMEOUT) return r;
         if (!r && st == ESPIQ_ST_OUT_OF_RANGE) continue;
         if (!r && st != ESPIQ_ST_OK) break;                  /* a device with a fixed rate */
         if (!r) {
-            r = serial_set_rate(d->fd, to);
+            r = change_port_rate(d, to);
             if (r) return r;
-            d->baud = to;
-            pause_ms(UART_SWITCH_MS);
-            tcflush(d->fd, TCIFLUSH);
-            espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
             if (line_is_good(d)) return ESPIQ_E_OK;
             /* If it heard anything it stays at this rate: send it back. */
-            espiq_put_u32(a, from);
-            espiq_command(d, ESPIQ_OP_LINK_BAUD, a, sizeof a, NULL, sizeof d->got_payload, NULL, &st);
+            link_baud(d, SERIAL_START_RATE, &st);
         }
         pause_ms(UART_BACK_MS);
-        serial_search_rates(p);
-        r = identify_uart(d, p, false);
+        r = change_port_rate(d, SERIAL_START_RATE);
+        if (!r) r = identify_uart(d, false);
         if (r) return r;
     }
     return p->fixed ? ESPIQ_E_BAUD : ESPIQ_E_OK;
@@ -363,10 +356,10 @@ static int try_port(espiq_dev_t *d, const char *name, bool search)
     if (r) return r;
     d->fd = serial_open(&p);
     if (d->fd < 0) return d->fd;
-    d->baud = 0;
+    d->baud = p.usb ? 0 : SERIAL_START_RATE;
     d->heard = false;
     espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
-    r = p.usb ? identify(d) : identify_uart(d, &p, search);
+    r = p.usb ? identify(d) : identify_uart(d, search);
     uint16_t st;
     if (!r) r = espiq_stop(d, &st);            /* whatever an earlier program left running (2.3) */
     if (!r && !p.usb) {
@@ -412,6 +405,9 @@ int espiq_open(espiq_dev_t **out, const char *port)
 void espiq_close(espiq_dev_t *d)
 {
     if (!d) return;
+    uint16_t st;
+    /* The next program looks for the device at this rate (PROTOCOL.md 2.4). */
+    if (d->baud && d->baud != SERIAL_START_RATE && !espiq_stop(d, &st)) link_baud(d, SERIAL_START_RATE, &st);
     if (d->fd >= 0) close(d->fd);
     free(d);
 }

@@ -393,11 +393,12 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 
 - **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
   accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
-- **Serial ports** are named `path` or `path:baud`. libespiq looks for the device at the usual rates and
-  then raises the rate (`PROTOCOL.md` 2.4): 3 Mbaud, or 2 Mbaud if the bridge or the line cannot do that; a CH340 starts
-  with 2 Mbaud. A named rate is the one to use. On the chip's own USB the rate has no meaning. The search takes the
-  chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and FT232R (`0403:6001`). A port that stays
-  silent for 0.6 s is given back with its old settings; one that prints anything may be booting and gets 2.5 s.
+- **Serial ports** are named `path` or `path:baud`. libespiq looks for the device at 921 600 baud and then raises the
+  rate (`PROTOCOL.md` 2.4): 3 Mbaud, or 2 Mbaud if the bridge or the line cannot do that; a CH340 starts with 2 Mbaud.
+  A named rate is the one to use. Closing the port takes the device back to 921 600 baud. On the chip's own USB the
+  rate has no meaning. The search takes the chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and
+  FT232R (`0403:6001`). A port that stays silent for 0.6 s is given back with its old settings; one that prints
+  anything may be booting and gets 2.5 s.
 - **DTR and RTS** drive the reset circuit of many boards. libespiq never uses them and keeps the system from dropping
   them when the port closes (`HUPCL` off). The host resets a chip with `REBOOT`.
 - **Slow lines**: a write on a UART carries at most 20 ms of data (at least one frame), so a command never waits long
