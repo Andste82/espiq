@@ -407,6 +407,142 @@ static void controller(void)
     if (now - t0 == 81) CHECK_EQ(rsp_status, ESPIQ_ST_STATE);
     if (now - t0 == 90) cmd(ESPIQ_OP_STOP, NULL, 0);
 }
+static void again_feeder(void)
+{
+    static uint32_t rounds;
+    if (!host.sent) {
+        rounds = 0;
+        for (; host.sent < host.target; host.sent += host.frame) {
+            const uint32_t at = link_w;
+            send_samples(host.sent, host.frame);
+            if (host.sent + host.frame == host.target) link_[at + 100] ^= 4;
+        }
+    } else if (++rounds == 50) {
+        CHECK_EQ(chip.loops, 0);
+        send_samples(host.target - host.frame, host.frame);
+    } else if (rounds == 100) {
+        CHECK_EQ(chip.loops, 1);
+        cmd(ESPIQ_OP_STOP, NULL, 0);
+    }
+}
+
+/* The end of the credit window is lost: the output begins all the same, and the host can go on. */
+static void lossy_feeder(void)
+{
+    while (host.sent < host.target && host.sent < st.credit) {
+        const uint32_t at = link_w;
+        const uint64_t end = host.sent + host.frame;
+        send_samples(host.sent, host.frame);
+        if (end == RING - RESERVE) link_[at + 100] ^= 4;
+        host.sent = end;
+    }
+}
+static void test_lost_end(void)
+{
+    setup();
+    host.target = 51200;
+    start(host.target, 0, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    step = lossy_feeder;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.lost, host.frame); CHECK_EQ(st.underrun, 0);
+
+    /* a loop: the last frame comes once more */
+    setup();
+    set(ESPIQ_KEY_PROFILE, 2, 2); CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    start(1024, 0, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    host.target = 1024;
+    step = again_feeder;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(chip.loops, 1); CHECK_EQ(st.lost, 0);
+}
+
+/* Frames that do not fill their blocks: the memory is full before the credit is used up. */
+static void test_odd_frames(void)
+{
+    static const uint32_t sizes[] = {250, 252, 500, 200};
+    for (uint32_t k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+        setup();
+        host.frame = sizes[k]; host.target = 60000;
+        start(host.target, 0, 0);
+        CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+        step = feeder;
+        espiq_core_poll(&core, now);
+        CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, host.target);
+    }
+}
+
+/* More than 2^32 samples of silence from the host: then new samples are played, and nothing old. */
+static uint32_t loud(uint32_t n)
+{
+    static int32_t out[ESPIQ_TX_UP * 8];
+    uint32_t sum = 0;
+    for (uint32_t k = 0; k < n; k += 8) {
+        take_samples(8, out);
+        for (uint32_t i = 0; i < ESPIQ_TX_UP * 8; i++) sum += out[i] != 0;
+    }
+    return sum;
+}
+static void silent_step(void)
+{
+    static uint8_t p[1024];
+    if (!host.sent) { send_samples(0, 512); host.sent = 512; return; }
+    if (!chip.playing || host.target) return;
+    host.target = 1;
+    loud(1024);
+    for (int k = 0; k < 6; k++) {
+        core.tx.play += 1u << 30;                          /* as if so many had been pulled */
+        CHECK_EQ(loud(64), 0);
+    }
+    const uint64_t at = core.tx.play + 64;
+    sample_bytes(0, 256, p);
+    frame(ESPIQ_KIND_DATA, 1, (uint32_t)at & 0xffffff, p, sizeof p, true);
+    pump(1u << 30);
+    const uint64_t underrun = core.tx.underrun;
+    loud(64);
+    CHECK(loud(256) > 512);
+    CHECK_EQ(core.tx.underrun, underrun);
+    loud(64);
+    CHECK_EQ(core.tx.underrun, underrun + 64);
+    cmd(ESPIQ_OP_STOP, NULL, 0);
+}
+static void test_long_silence(void)
+{
+    setup();
+    start(0, 400, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    step = silent_step;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(host.target, 1);
+}
+
+/* Bytes lost inside a frame, fewer than the next one has: that one is not lost with it. */
+static void hole_step(void)
+{
+    if (host.sent) return;
+    send_samples(0, 256);
+    const uint32_t at = link_w, lost = host.target;
+    send_samples(256, 256);
+    memmove(link_ + at + 300, link_ + at + 300 + lost, link_w - at - 300 - lost);
+    link_w -= lost;
+    cmd(ESPIQ_OP_STOP, NULL, 0);
+    host.sent = now;
+}
+static void test_lost_bytes(void)
+{
+    for (uint32_t lost = 1; lost < 14; lost++) {
+        setup();
+        start(0, 0, 0);
+        CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+        host.target = lost;
+        step = hole_step;
+        espiq_core_poll(&core, now);
+        CHECK_EQ(rsp_op, ESPIQ_OP_STOP); CHECK_EQ(rsp_status, ESPIQ_ST_OK);
+        CHECK(now - host.sent < 5); CHECK(!chip.on);
+    }
+}
+
 static void test_control(void)
 {
     setup();
@@ -527,6 +663,10 @@ int main(void)
     RUN(test_prebuf);
     RUN(test_faults);
     RUN(test_underrun);
+    RUN(test_lost_end);
+    RUN(test_odd_frames);
+    RUN(test_long_silence);
+    RUN(test_lost_bytes);
     RUN(test_control);
     RUN(test_loop);
     RUN(test_memory);
@@ -535,6 +675,10 @@ int main(void)
     RUN(test_stream);
     RUN(test_faults);
     RUN(test_underrun);
+    RUN(test_lost_end);
+    RUN(test_odd_frames);
+    RUN(test_long_silence);
+    RUN(test_lost_bytes);
     RUN(test_control);
     return test_summary();
 }

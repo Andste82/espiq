@@ -117,6 +117,7 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
     uint64_t end = credit(c);
     if (t->count && end > t->count) end = t->count;
     uint64_t index = espiq_index_near(t->contig, f->aux);     /* 7.2 */
+    const uint64_t behind = index + f->len / t->bytes;
     while (list) {
         espiq_block_t *b = list;
         list = b->next;
@@ -139,6 +140,7 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
         }
         index = next;
     }
+    if (index < behind) t->full = true;
 }
 
 espiq_block_t *espiq_core_to_blocks(const espiq_core_t *c, const espiq_frame_t *f)
@@ -172,6 +174,13 @@ void espiq_tx_data(espiq_core_t *c, const espiq_frame_t *f)
 
 /* ---------- samples out, in the engine's interrupt ---------- */
 
+/* The last block was played and nothing follows. It stays in the list, so its index moves along: 32 bits would wrap. */
+static inline void use_up(espiq_block_t *b, uint64_t play)
+{
+    b->n = 0;
+    b->index = (uint32_t)play;
+}
+
 static void ESPIQ_HOT tx_pull(void *ctx, uint32_t n, int32_t *out)
 {
     espiq_tx_run_t *t = &((espiq_core_t *)ctx)->tx;
@@ -196,6 +205,7 @@ static void ESPIQ_HOT tx_pull(void *ctx, uint32_t n, int32_t *out)
                 if (k > (uint32_t)-at) k = (uint32_t)-at;
             } else if (at >= b->n) {
                 t->underrun += k;
+                use_up(b, play + k);
             } else {
                 if (k > b->n - (uint32_t)at) k = b->n - (uint32_t)at;
                 const uint32_t first = 2u * (b->first + (uint32_t)at);
@@ -248,6 +258,7 @@ static const void *tx_span(void *ctx, uint32_t most, uint32_t *n)
         if (k > (uint32_t)-at) k = (uint32_t)-at;
     } else if (at >= b->n) {
         t->underrun += k;
+        use_up(b, play + k);
     } else {
         if (k > b->n - (uint32_t)at) k = b->n - (uint32_t)at;
         p = (const uint8_t *)(b + 1) + t->bytes * (b->first + (uint32_t)at);
@@ -305,7 +316,9 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint64_t count, uint32_t prebuf, uint32
     t->repeat = repeat;
     t->loop = p->max_samples != 0;
     const uint32_t most = s->tx_ring - s->tx_reserve;
-    t->prebuf = !prebuf || prebuf > most ? most : prebuf < tx->prebuf_min ? tx->prebuf_min : prebuf;
+    /* Below the credit, so that the host can go on after a loss at the end: the next samples show the gap. */
+    const uint32_t full = most - most / 8u;
+    t->prebuf = !prebuf || prebuf > full ? full : prebuf < tx->prebuf_min ? tx->prebuf_min : prebuf;
     if (count && t->prebuf > count) t->prebuf = (uint32_t)count;
     /* 7.2: an eighth of the play time of the credit window */
     const uint64_t period = (uint64_t)most * p->rate_den * 1000u / 8u / p->rate_num;
@@ -352,7 +365,9 @@ static void supervise(espiq_core_t *c)
         return;
     }
     if (c->state[ESPIQ_SID_TX] == ESPIQ_STATE_PREBUF) {
-        if (t->contig >= (t->loop ? t->count : t->prebuf)) {
+        /* Frames that do not fill their blocks can use up the memory before prebuf is reached. */
+        const bool enough = t->full && !t->loop && t->contig >= tx->prebuf_min;
+        if (enough || t->contig >= (t->loop ? t->count : t->prebuf)) {
             const espiq_tx_source_t source = {.ctx = c, .pull = tx_pull, .relay = c->hooks.tx_relay, .span = tx_span,
                                               .gain = &t->interp.gain, .format = c->set[ESPIQ_SID_TX].format};
             c->state[ESPIQ_SID_TX] = ESPIQ_STATE_RUNNING;

@@ -61,6 +61,30 @@ bool espiq_fo_init(void *fast, size_t fast_size, void *spill, size_t spill_size,
         && espiq_fo_carve(payload);
 }
 
+static bool is_fast(bloc_handle_t b)
+{
+    return (uint8_t *)b >= (uint8_t *)fast_mem && (uint8_t *)b < (uint8_t *)fast_mem + fast_bytes;
+}
+
+/* The host has paused so long that all memory waits for it. A report is worth more than old samples: the end of a
+ * stream is reported only once. So it takes the place of the oldest frame in the fast memory; the next index shows the
+ * gap. */
+static bloc_handle_t replace_oldest(void)
+{
+    bloc_handle_t before = NULL, b = stream_list.head;
+    while (b && !is_fast(b)) {
+        before = b;
+        b = *link_of(b);
+    }
+    if (!b) return NULL;
+    if (before) *link_of(before) = *link_of(b);
+    else stream_list.head = *link_of(b);
+    if (stream_list.tail == b) stream_list.tail = before;
+    waiting -= bloc_len(b);
+    bloc_release(b);
+    return bloc_alloc(&fast_pool, HEADROOM);
+}
+
 bloc_handle_t ESPIQ_HOT espiq_fo_alloc(uint8_t kind, size_t *cap)
 {
     bloc_handle_t b;
@@ -69,7 +93,10 @@ bloc_handle_t ESPIQ_HOT espiq_fo_alloc(uint8_t kind, size_t *cap)
     } else {
         const bool data = kind == ESPIQ_KIND_DATA;
         b = bloc_alloc(data ? &fast_pool : &info_pool, HEADROOM);
-        if (!b && spill_mem && (data || data_payload >= INFO_PAYLOAD)) b = bloc_alloc(&spill_pool, HEADROOM);
+        if (!b && spill_mem && (data || data_payload >= INFO_PAYLOAD)) {
+            b = bloc_alloc(&spill_pool, HEADROOM);
+            if (!b && !data) b = replace_oldest();
+        }
     }
     if (b) *cap = bloc_tailroom(b) - ESPIQ_PCRC_LEN;
     return b;

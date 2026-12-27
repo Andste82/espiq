@@ -178,6 +178,27 @@ static void test_rejections(void)
     CHECK_EQ(c.n, 0);
 }
 
+/* A small receiver: a frame that is too long for it must not stop it. */
+static void small_frame(void *ctx, const espiq_frame_t *f) { *(uint32_t *)ctx += f->len; }
+static void test_small_buffer(void)
+{
+    uint8_t mem[ESPIQ_HDR_LEN + 64 + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN], out[512];
+    static const uint8_t payload[400];
+    espiq_rx_t rx;
+    uint32_t got = 0;
+    espiq_rx_init(&rx, mem, sizeof mem, 64);
+    for (uint16_t len = 60; len < 400; len += 5) {
+        size_t n = espiq_frame_encode(out, sizeof out, ESPIQ_KIND_CMD, 0, 1, payload, len, true);
+        CHECK_EQ(espiq_rx_feed(&rx, out, n, small_frame, &got), n);
+        CHECK_EQ(got, len <= 64 ? len : 0);
+        got = 0;
+        n = espiq_frame_encode(out, sizeof out, ESPIQ_KIND_CMD, 0, 2, payload, 10, true);
+        CHECK_EQ(espiq_rx_feed(&rx, out, n, small_frame, &got), n);
+        CHECK_EQ(got, 10);
+        got = 0;
+    }
+}
+
 static void test_items(void)
 {
     uint8_t buf[64];
@@ -224,6 +245,7 @@ int main(void)
     RUN(test_false_sync_lookahead);
     RUN(test_p0_pending);
     RUN(test_rejections);
+    RUN(test_small_buffer);
     RUN(test_items);
     return test_summary();
 }

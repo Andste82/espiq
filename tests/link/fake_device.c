@@ -40,7 +40,7 @@ struct fake {
     node_t *now;                          /* being sent */
     size_t sent;
     double boot_end;
-    int rsps;
+    int rsps, cmds;
     uint32_t baud, wanted;                /* now; after the RSP */
     double trial_end;                     /* > 0: nothing valid yet at the new rate */
     settings_t set[2];
@@ -216,6 +216,7 @@ static void tx_data(fake_t *f, const espiq_frame_t *q)
     if (q->len > f->stats.longest) f->stats.longest = q->len;
     if (!running(f, TX_SID) || q->sid != TX_SID) return;
     const int32_t delta = (int32_t)((q->aux - (uint32_t)f->contig) << 8) >> 8;
+    if (delta + (int32_t)n == 0) return;      /* the last one once more (7.1) */
     if (delta < 0 || f->contig + (uint32_t)delta + n > f->play + RING - RESERVE) { f->stats.late += n; return; }
     f->stats.lost += (uint32_t)delta;
     f->contig += (uint32_t)delta;
@@ -287,6 +288,7 @@ static uint16_t set_items(fake_t *f, const uint8_t *p, size_t n, espiq_iw_t *w)
             return ESPIQ_ST_STATE;
     espiq_ir_init(&r, p, n);
     while (espiq_ir_next(&r, &it)) {
+        if (it.scope == ESPIQ_SCOPE_DEVICE && it.key == ESPIQ_KEY_FREQ_CORR) continue;
         if (it.scope > 1) return ESPIQ_ST_UNKNOWN;
         settings_t *s = &f->set[it.scope];
         if (it.key == ESPIQ_KEY_FREQ) {
@@ -295,6 +297,7 @@ static uint16_t set_items(fake_t *f, const uint8_t *p, size_t n, espiq_iw_t *w)
             s->freq = hz;
         } else if (it.key == ESPIQ_KEY_GAIN) s->gain = (int32_t)espiq_get_u32(it.value);
         else if (it.key == ESPIQ_KEY_FORMAT) s->format = it.value[0];
+        else if (it.key == ESPIQ_KEY_GAIN_MODE) continue;
         else if (it.key == ESPIQ_KEY_PROFILE) {
             s->profile = espiq_get_u16(it.value);
             s->format = profile(f, it.scope)->formats & 1 ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
@@ -326,9 +329,16 @@ static uint16_t start(fake_t *f, const uint8_t *a)
 static void on_frame(void *ctx, const espiq_frame_t *q)
 {
     fake_t *f = ctx;
+    if (f->cfg.lose_cmd && running(f, TX_SID) && q->kind == ESPIQ_KIND_CMD && q->len >= 2 &&
+        espiq_get_u16(q->payload) != ESPIQ_OP_PING && ++f->cmds % f->cfg.lose_cmd == 0)
+        return;
     f->heard = now_s();
     f->trial_end = 0;
-    if (q->kind == ESPIQ_KIND_DATA) { tx_data(f, q); return; }
+    if (q->kind == ESPIQ_KIND_DATA) {
+        if (f->cfg.lose_end && f->contig + q->len / sample_bytes(f, TX_SID) == f->cfg.lose_end) f->cfg.lose_end = 0;
+        else tx_data(f, q);
+        return;
+    }
     if (q->kind != ESPIQ_KIND_CMD || q->len < 2 || f->cfg.mute) return;
     uint8_t out[ESPIQ_MIN_PAYLOAD];
     const uint16_t op = espiq_get_u16(q->payload);
@@ -469,6 +479,32 @@ uint32_t fake_baud(fake_t *f)
     const uint32_t baud = f->baud;
     pthread_mutex_unlock(&f->lock);
     return baud;
+}
+
+void fake_skip(fake_t *f, uint32_t n)
+{
+    pthread_mutex_lock(&f->lock);
+    f->next += n;
+    pthread_mutex_unlock(&f->lock);
+}
+
+static settings_t settings(fake_t *f, int sid)
+{
+    pthread_mutex_lock(&f->lock);
+    const settings_t s = f->set[sid];
+    pthread_mutex_unlock(&f->lock);
+    return s;
+}
+
+uint64_t fake_frequency(fake_t *f, int sid) { return settings(f, sid).freq; }
+int32_t fake_gain(fake_t *f, int sid) { return settings(f, sid).gain; }
+
+void fake_reset(fake_t *f)
+{
+    pthread_mutex_lock(&f->lock);
+    f->state[0] = f->state[1] = ESPIQ_STATE_IDLE;
+    set_rate(f, f->baud ? 921600 : 0);
+    pthread_mutex_unlock(&f->lock);
 }
 
 void fake_stop(fake_t *f)

@@ -74,15 +74,38 @@ static void test_order(void)
             const bool rsp_waits = next_in[1] != next_out[1];
             const uint32_t number = take(&kind);
             CHECK_EQ(kind == ESPIQ_KIND_RSP, rsp_waits);
-            CHECK_EQ(number, next_out[rsp_waits]);
-            next_out[rsp_waits]++;
+            /* a report into full memory drops the oldest DATA */
+            CHECK(number == next_out[rsp_waits] || (!rsp_waits && number > next_out[0]));
+            held -= number - next_out[rsp_waits];
+            next_out[rsp_waits] = number + 1;
             held--;
         }
     }
     CHECK(spilled > 1000);
-    while (held--) { uint8_t kind; take(&kind); }
-    CHECK_EQ(espiq_fo_waiting(), 0);
+    while (espiq_fo_waiting()) { uint8_t kind; take(&kind); }
     CHECK(!espiq_fo_next());
+}
+
+/* The host does not read: every report still finds room, and the last one arrives. */
+static void test_reports_when_full(void)
+{
+    CHECK(espiq_fo_init(fast, FAST, spill, SPILL, 1024));
+    const uint32_t n = fill(1024);
+    for (uint32_t k = 0; k < 40; k++) {
+        CHECK(send(ESPIQ_KIND_SINFO, n + k, 80));
+        CHECK(!send(ESPIQ_KIND_DATA, 0, 1024));
+    }
+    uint8_t kind = 0;
+    uint32_t last = 0, got = 0;
+    while (espiq_fo_waiting()) {
+        const uint32_t number = take(&kind);
+        CHECK(!got || number > last);
+        last = number;
+        got++;
+    }
+    CHECK(!espiq_fo_next());
+    CHECK_EQ(last, n + 39); CHECK_EQ(kind, ESPIQ_KIND_SINFO); CHECK_EQ(got, n + 10);
+    CHECK_EQ(fill(1024), n);                        /* no memory lost */
 }
 
 static void test_fast_first(void)
@@ -186,6 +209,7 @@ static void test_no_spill(void)
 int main(void)
 {
     RUN(test_order);
+    RUN(test_reports_when_full);
     RUN(test_fast_first);
     RUN(test_sizes);
     RUN(test_complete);

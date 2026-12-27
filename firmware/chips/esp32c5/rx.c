@@ -51,6 +51,13 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
  * rate (§8.9). A multiple of both first decimations, 24 and 32, keeps the filter in its fast loop. */
 #define BLOCK_WORDS   768u
 
+/* After the hand-back the bank must have taken new bursts before the index is read again: otherwise the harvest after
+ * the next one begins with words from its last turn. */
+#define SETTLE_WORDS  (3u * C5_DUMP_BURST)
+/* With more words than this the engine overwrites the oldest ones before the bank is taken from it. */
+#define FULL_WORDS    (C5_RING_WORDS - 2u * C5_DUMP_BURST)
+#define SKIP_WORDS    (4u * C5_DUMP_BURST)     /* then left out; even, as the pairs need it */
+
 /* The BitScrambler adds the pairs of the last part of a harvest while the CPU filters the first part itself. It takes
  * 12.1 cycles per raw word, the CPU's filter 7.6 for a raw and 3.7 for a prepared one. A larger share saves more CPU
  * time but holds the bank longer. */
@@ -107,6 +114,7 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
     if (first < C5_DUMP_BURST || first >= C5_RING_WORDS) return ESPIQ_ERR_HW;   /* the engine does not run */
     /* ring position consumed so far, and when it was the newest complete one */
     uint32_t read = 0, bank = 0, t_read = espiq_cycles() - (first - C5_DUMP_BURST) * cycles_per_word;
+    uint32_t t_both = t_read;              /* since when both banks record */
 
     for (;;) {
         uint32_t end, n, now;
@@ -115,16 +123,24 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
             now = espiq_cycles();
             end = ring_distance(C5_DUMP_BURST, index);      /* the newest burst may be incomplete */
             n = ring_distance(read, end);
-            if (n >= HARVEST_WORDS || now - t_read >= C5_RING_WORDS * cycles_per_word) break;
+            if ((n >= HARVEST_WORDS || now - t_read >= C5_RING_WORDS * cycles_per_word) &&
+                now - t_both >= SETTLE_WORDS * cycles_per_word)
+                break;
             sink->service(sink->ctx);
         }
         /* The index alone cannot show whole passes of the ring; the clock can. */
         const uint32_t expected = (now - t_read) / cycles_per_word;
         const uint32_t passes = expected > n ? (expected - n + C5_RING_WORDS / 2) / C5_RING_WORDS : 0;
         set_owner(bank ? C5_OWNER_BANK1 : C5_OWNER_BANK2);
-        if (passes) {
+        uint32_t lost = passes * C5_RING_WORDS;
+        if (n > FULL_WORDS) {
+            read = (read + SKIP_WORDS) % C5_RING_WORDS;
+            n -= SKIP_WORDS;
+            lost += SKIP_WORDS;
+        }
+        if (lost) {
             rx_stats.overruns++;
-            sink->gap(sink->ctx, passes * C5_RING_WORDS, true);
+            sink->gap(sink->ctx, lost, true);
         }
 
         const uint32_t *ring = (const uint32_t *)(bank ? C5_BANK2_UPPER : C5_BANK1_UPPER);
@@ -158,6 +174,7 @@ static espiq_err_t ESPIQ_HOT ring_loop(const espiq_rx_sink_t *sink, uint32_t cyc
         read = (read + tail) % C5_RING_WORDS;
         if (!more && tail) c5_pack_stop();
         set_owner(C5_OWNER_BOTH);
+        t_both = espiq_cycles();
         if (!more) return ESPIQ_OK;
         bank ^= 1;
         rx_stats.cycles_total += now - t_read;

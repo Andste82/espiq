@@ -76,6 +76,9 @@ void espiq_rx_init(espiq_rx_t *rx, uint8_t *buf, size_t cap, uint16_t max_payloa
     rx->buf = buf;
     rx->cap = cap;
     rx->max_payload = max_payload < ESPIQ_MIN_PAYLOAD ? ESPIQ_MIN_PAYLOAD : max_payload;
+    /* A longer frame would never fit, and the receiver would wait for it for ever. */
+    const size_t around = 2u * ESPIQ_HDR_LEN + ESPIQ_PCRC_LEN;
+    if (cap < around + rx->max_payload) rx->max_payload = cap > around ? (uint16_t)(cap - around) : 0u;
     rx->resync = true;
 }
 

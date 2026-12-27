@@ -55,6 +55,33 @@ static void frame_begin(espiq_fi_t *in)
     in->fill = 0;
 }
 
+#define TAIL 64u
+
+/* PROTOCOL.md 3.3 step 3. If bytes were lost on the line, the next frame begins inside this one: its first bytes are at
+ * the end of what was read. */
+static void search_tail(espiq_fi_t *in)
+{
+    uint8_t tail[TAIL + ESPIQ_PCRC_LEN];
+    uint32_t n = 0;
+    if (!in->dropped) {
+        uint32_t skip = in->f.len > TAIL ? in->f.len - TAIL : 0;
+        for (const espiq_block_t *b = in->list; b; b = b->next) {
+            const uint32_t have = b->n * in->bytes;
+            if (skip < have) {
+                memcpy(tail + n, (const uint8_t *)(b + 1) + skip, have - skip);
+                n += have - skip;
+                skip = 0;
+            } else {
+                skip -= have;
+            }
+        }
+    }
+    memcpy(tail + n, in->crc_bytes, ESPIQ_PCRC_LEN);
+    in->active = true;
+    espiq_fi_reset(in);                        /* the next header is trusted only together with its successor */
+    espiq_rx_feed(in->rx, tail, n + ESPIQ_PCRC_LEN, espiq_fi_deliver_frame, in->core);
+}
+
 static void frame_end(espiq_fi_t *in)
 {
     in->active = false;
@@ -64,8 +91,7 @@ static void frame_end(espiq_fi_t *in)
         if (in->f.pcrc_value != in->crc) {
             in->rx->crc_errors++;
             in->rx->data_crc_errors++;
-            in->active = true;
-            espiq_fi_reset(in);                /* the next header is trusted only together with its successor */
+            search_tail(in);
             return;
         }
     }

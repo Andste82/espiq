@@ -17,12 +17,15 @@
  * keeps the value until it restarts or gets another one.
  */
 #include <inttypes.h>
+#include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "espiq/espiq.h"
 #include "espiq/items.h"
@@ -30,6 +33,7 @@
 
 /* The end of a stream comes behind all samples the device still holds: up to 0.9 s on a UART at 921600 baud. */
 #define END_MS 2000
+#define LOOP_TRIES 5             /* to load a loop without a loss */
 
 static void print_str(const char *label, const espiq_item_t *it)
 {
@@ -58,15 +62,18 @@ static int cmd_info(espiq_dev_t *d)
     while (espiq_ir_next(&ir, &it)) {
         const uint8_t *v = it.value;
         switch (it.key) {
-        case ESPIQ_INFO_PROTO: printf("  %-16s %u.%u\n", "protocol", v[0], v[1]); break;
+        case ESPIQ_INFO_PROTO: if (it.len >= 2) printf("  %-16s %u.%u\n", "protocol", v[0], v[1]); break;
         case ESPIQ_INFO_CHIP: {
+            if (it.len < 4) break;
             uint16_t id = espiq_get_u16(v), rev = espiq_get_u16(v + 2);
             printf("  %-16s %s (id %u), revision v%u.%u\n", "chip", chip_name(id), id, rev / 100, rev % 100);
             break;
         }
         case ESPIQ_INFO_FW: print_str("firmware", &it); break;
         case ESPIQ_INFO_SERIAL: print_str("serial", &it); break;
-        case ESPIQ_INFO_MAX_PAYLOAD: printf("  %-16s %u bytes\n", "max payload", espiq_get_u16(v)); break;
+        case ESPIQ_INFO_MAX_PAYLOAD:
+            if (it.len >= 2) printf("  %-16s %u bytes\n", "max payload", espiq_get_u16(v));
+            break;
         default: break;                /* capabilities */
         }
     }
@@ -166,7 +173,8 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
     uint8_t buf[64], out[1024];
     size_t n;
     uint16_t st;
-    uint64_t samples = 0;
+    static uint64_t samples;
+    samples = 0;
     espiq_iw_t w;
     espiq_iw_init(&w, buf, sizeof buf);
     espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, ESPIQ_SID_RX); espiq_iw_u16(&w, profile); espiq_iw_end(&w);
@@ -193,8 +201,11 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
     }
     const double rate = t > t0 ? (double)(samples - first) / (t - t0) : 0;
     const bool alive = espiq_rx_active(d);
-    if (!r) r = espiq_stop(d, &st);
-    if (!r) r = espiq_rx_poll(d, END_MS);
+    /* Always: the next stream needs a device without one. */
+    int e = espiq_stop(d, &st);
+    if (!e) e = espiq_rx_poll(d, END_MS);
+    if (e) interrupted = 1;                         /* it does not answer: no further streams */
+    if (!r) r = e;
     printf("  %10.3f  %10.3f  %7.1f  %8llu  %8.1f\n",
            q->rate_den ? (double)q->rate_num / q->rate_den / 1e3 : 0, rate / 1e3,
            rate * (format == ESPIQ_FMT_CI8 ? 2 : 4) / 1e3, (unsigned long long)q->gaps, ping * 1e3);
@@ -275,6 +286,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     espiq_iw_begin(&w, ESPIQ_KEY_PROFILE, 0); espiq_iw_u16(&w, (uint16_t)profile); espiq_iw_end(&w);
     if (hz) { espiq_iw_begin(&w, ESPIQ_KEY_FREQ, 0); espiq_iw_u64(&w, hz); espiq_iw_end(&w); }
     if (gain >= 0) { espiq_iw_begin(&w, ESPIQ_KEY_GAIN, 0); espiq_iw_i32(&w, (int32_t)(gain * 100)); espiq_iw_end(&w); }
+    if (gain >= 0) { espiq_iw_begin(&w, ESPIQ_KEY_GAIN_MODE, 0); espiq_iw_u8(&w, 0); espiq_iw_end(&w); }
     if (format >= 0) { espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, 0); espiq_iw_u8(&w, (uint8_t)format); espiq_iw_end(&w); }
     put_correction(&w, ppm);
     int r = espiq_set(d, buf, w.len, items, sizeof items, &n, &st);
@@ -309,6 +321,27 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     const bool complete = interrupted ? q->state == ESPIQ_STATE_IDLE
                                       : q->state == ESPIQ_STATE_ENDED && q->received == count;
     return complete && !q->gaps && !q->bad_frames ? 0 : 1;
+}
+
+/* The next samples of a file or a pipe into buf, 0 at its end. Returns less than cap when the source pauses, and keeps
+ * a running stream alive while there is nothing. */
+static size_t read_samples(espiq_dev_t *d, int fd, uint8_t *buf, size_t cap, size_t bytes)
+{
+    size_t n = 0;
+    while (n < cap && !interrupted) {
+        struct pollfd p = {.fd = fd, .events = POLLIN};
+        const int ready = poll(&p, 1, 20);
+        if (ready <= 0) {
+            if (n && n % bytes == 0) break;
+            if (d && espiq_tx_status(d)->sent && (espiq_tx_poll(d, 0) || !espiq_tx_active(d))) break;
+            continue;
+        }
+        const ssize_t k = read(fd, buf + n, cap - n);
+        if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (k <= 0) break;
+        n += (size_t)k;
+    }
+    return n / bytes;
 }
 
 static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
@@ -346,7 +379,8 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     espiq_item_t it;
     espiq_ir_init(&ir, items, n);
     while (espiq_ir_next(&ir, &it))
-        if (it.key == ESPIQ_CAP_PROFILE && it.scope == ESPIQ_SID_TX && espiq_get_u16(it.value) == profile)
+        if (it.key == ESPIQ_CAP_PROFILE && it.scope == ESPIQ_SID_TX && it.len >= ESPIQ_PROFILE_LEN &&
+            espiq_get_u16(it.value) == profile)
             loop = espiq_get_u32(it.value + 15) != 0;
 
     const uint8_t scope = ESPIQ_SID_TX;
@@ -372,21 +406,26 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     if (loop) {                                      /* its length is needed at the start */
         have = fread(buf, bytes, sizeof buf / bytes, f);
         start.count = have;
-    } else if (f != stdin && fseek(f, 0, SEEK_END) == 0) {
-        start.count = (uint64_t)ftell(f) / bytes;    /* the device ends the stream by itself */
-        rewind(f);
+    } else {
+        const off_t end = f != stdin ? lseek(fileno(f), 0, SEEK_END) : 0;
+        if (end > 0) {
+            start.count = (uint64_t)end / bytes;     /* the device ends the stream by itself */
+            lseek(fileno(f), 0, SEEK_SET);
+        }
+        have = read_samples(d, fileno(f), buf, sizeof buf / 4, bytes);     /* the source may need a while */
     }
     r = espiq_tx_start(d, &start, &st);
     if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
     const espiq_tx_status_t *q = espiq_tx_status(d);
     size_t at = 0;
     unsigned long long total = 0;
-    bool eof = loop;
+    bool eof = loop || !have;
+    int loads = 1;
     double t_eof = 0;
     while (!r && espiq_tx_active(d) && !interrupted) {
         if (at == have && !eof) {
             at = 0;
-            have = fread(buf, bytes, sizeof buf / 4 / bytes, f);
+            have = read_samples(d, fileno(f), buf, sizeof buf / 4, bytes);
             eof = have == 0;
         }
         if (at < have) {
@@ -395,6 +434,16 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
             else { at += (size_t)k; total += (unsigned long long)k; }
         } else {
             r = espiq_tx_poll(d, loop ? 100 : 5);
+            if (loop && !start.repeat && q->state == ESPIQ_STATE_RUNNING && q->lost && loads < LOOP_TRIES) {
+                loads++;                             /* it plays with a hole: load it again */
+                r = espiq_stop(d, &st);
+                if (!r) r = espiq_tx_poll(d, END_MS);
+                if (!r) r = espiq_tx_start(d, &start, &st);
+                if (!r && st) r = ESPIQ_E_PROTO;
+                at = 0;
+                total = 0;
+                continue;
+            }
             if (!t_eof) t_eof = seconds_now();
             if (!loop && q->play >= q->sent) break;  /* everything was played */
             /* the last samples may still be in a bridge */
@@ -442,6 +491,9 @@ int main(int argc, char **argv)
     const struct sigaction stop = {.sa_handler = on_signal};      /* no SA_RESTART: a blocked read ends too */
     sigaction(SIGINT, &stop, NULL);
     sigaction(SIGTERM, &stop, NULL);
+    struct sigaction hup;
+    sigaction(SIGHUP, NULL, &hup);
+    if (hup.sa_handler != SIG_IGN) sigaction(SIGHUP, &stop, NULL);    /* the terminal was closed; not with nohup */
     signal(SIGPIPE, SIG_IGN);
     espiq_dev_t *d;
     int r = espiq_open(&d, port);

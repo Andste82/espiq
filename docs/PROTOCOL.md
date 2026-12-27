@@ -144,7 +144,8 @@ Payloads have up to 1024 bytes. Only `DATA` to the device may be longer, up to `
 ### 4.2 Sequence and repeats
 
 - The host sends one command at a time and waits for its response. Each new command has the next `seq`.
-- Without a response after 500 ms (`START`: 3 s) the host sends the same frame again.
+- Without a response after 500 ms (`START`: 3 s) the host sends the same frame again. While it transmits, after 150 ms:
+  otherwise one lost command would end the stream (7.4).
 - A command with the `seq` and `pcrc` of the last one is a repeat: the device sends the stored response again and
   executes nothing.
 
@@ -252,8 +253,8 @@ offset size field
 0      1    sid
 1      4    tag       chosen by the host, new for every start; the reports repeat it
 5      8    count     samples until the stream ends by itself; 0: until STOP. A burst: its length, not 0
-13     4    prebuf    TX, continuous: samples that must be there before the output begins; 0, or too many: as many as fit
-17     4    repeat    TX, loop: how many times; 0: until STOP
+13     4    prebuf    TX, continuous: samples there before the output begins; 0, or too many: 7/8 of the credit
+17     4    repeat    TX, loop: how many times; 0: until STOP. The ESP32-C5 plays long loops a few µs longer
 ```
 
 `START` gives `STATE` while a stream runs. After the response comes a first report. The states in the reports:
@@ -306,6 +307,9 @@ first sample that has it.
 samples are there, or all `count` of them; the device raises a `prebuf` that is too small for it. A loop begins when all
 its samples are there.
 
+If the state stays `PREBUF` although the host has sent all it may, the last frame was lost: the host sends it again. If
+a loop starts with `lost` above 0, it repeats the hole: the host stops it and loads it again.
+
 `STOP` ends the output at once and discards what is still in the buffer. A host that wants everything to go out gives
 `count`, or waits until `play` has passed its last sample.
 
@@ -327,8 +331,8 @@ offset size field
 `TXSTAT` comes at the start, when the output begins, at the end, and in between so often that the host can use the
 credit: eight times while all buffered samples go out, but every 2 ms to 100 ms.
 
-Samples should come in frames of 512 bytes or more: many short frames fill the memory of the device before the credit is
-used up.
+The payload of a frame should be a multiple of 512 bytes: others fill the memory of the device before the credit is used
+up, and samples get lost.
 
 ### 7.3 Missing samples
 

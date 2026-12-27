@@ -42,7 +42,7 @@ typedef struct { int16_t *iq; size_t room; } sink_t;
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
     sink_t *s = ctx;
-    if (index + n <= s->room) memcpy(s->iq + 2 * index, samples, (size_t)n * 4);
+    if (index < s->room && n <= s->room - index) memcpy(s->iq + 2 * index, samples, (size_t)n * 4);
 }
 
 static int parse(int argc, char **argv, options_t *o)
@@ -138,21 +138,24 @@ static int configure(espiq_dev_t *d, const options_t *o, const device_t *dev)
         espiq_iw_begin(&w, ESPIQ_KEY_GAIN, ESPIQ_SID_RX);
         espiq_iw_i32(&w, (int32_t)lround(o->gain * 100));
         espiq_iw_end(&w);
+        espiq_iw_begin(&w, ESPIQ_KEY_GAIN_MODE, ESPIQ_SID_RX); espiq_iw_u8(&w, 0); espiq_iw_end(&w);
     }
     put_correction(&w, o->ppm);
     return set(d, &w, buf);
 }
 
 /* count samples at lo; *real is where the device really is. */
-static int snapshot(espiq_dev_t *d, double lo, uint64_t count, sink_t *s, double *real)
+static int snapshot(espiq_dev_t *d, const options_t *o, const device_t *dev, double lo, uint64_t count, sink_t *s,
+                    double *real)
 {
     uint8_t buf[16];
     espiq_iw_t w;
     espiq_iw_init(&w, buf, sizeof buf);
     espiq_iw_begin(&w, ESPIQ_KEY_FREQ, ESPIQ_SID_RX); espiq_iw_u64(&w, (uint64_t)llround(lo)); espiq_iw_end(&w);
-    if (set(d, &w, buf)) return 1;
     const espiq_rx_status_t *q = espiq_rx_status(d);
     for (int t = 0; t < TRIES; t++) {
+        if (t && configure(d, o, dev)) return 1;     /* a device that has restarted lost its settings */
+        if (set(d, &w, buf)) return 1;
         uint16_t st = 0;
         int r = espiq_rx_start(d, count, on_samples, s, &st);
         if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
@@ -240,7 +243,7 @@ int cmd_sweep(espiq_dev_t *d, int argc, char **argv)
     while (!r && !interrupted && (!o.sweeps || done < o.sweeps)) {
         for (int s = 0; s < steps && !r && !interrupted; s++) {
             double real = lo[s];
-            r = snapshot(d, lo[s], count, &sink, &real);
+            r = snapshot(d, &o, &dev, lo[s], count, &sink, &real);
             if (!r) r = spectrum(sink.iq, n, blocks, dev.full, power) != 0;
             for (size_t k = 0; k < bins && !r; k++) {
                 if (from[k] != s) continue;

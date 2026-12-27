@@ -20,6 +20,8 @@ typedef struct {
     bool mute;               /* no ESPIQ device: reads and never answers */
     int lose_rsp;            /* every n-th RSP is lost on the line; 0: none */
     uint16_t max_payload;    /* 0: 1024 */
+    int lose_cmd;            /* while transmitting every n-th CMD but PING is lost; 0: none */
+    uint64_t lose_end;       /* the first DATA frame that ends at this index is lost; 0: none */
 } fake_config_t;
 
 typedef struct {
@@ -38,6 +40,10 @@ fake_t *fake_start(const fake_config_t *cfg);
 const char *fake_path(const fake_t *f);
 fake_stats_t fake_stats(fake_t *f);
 uint32_t fake_baud(fake_t *f);      /* now */
+void fake_reset(fake_t *f);         /* the chip restarts, its port stays */
+void fake_skip(fake_t *f, uint32_t n);      /* leaves out n samples of the RX stream */
+uint64_t fake_frequency(fake_t *f, int sid);
+int32_t fake_gain(fake_t *f, int sid);
 void fake_stop(fake_t *f);
 
 /* Sample number index in format (enum espiq_format). */

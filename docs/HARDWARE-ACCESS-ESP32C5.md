@@ -279,7 +279,11 @@ Per harvest h (probe `LOOP` / `STREAM`) [HW]:
 4. Cross-check: words expected from elapsed cycles × rate. If they exceed the count by about a ring length or more, more
    than one ring pass has elapsed and samples are lost (flag 2, "kflag").
 5. Process the words from the released bank (`0x40830000` or `0x40850000`, same index in both).
-6. Return the bank: `SRAM_OWNER = 0x10600`.
+6. Return the bank: `SRAM_OWNER = 0x10600`. Then wait 3 bursts (24 words) before the next step 2: `end` has to lie behind
+   the first word this bank records again, or its next turn begins with old words. [Hyp]
+
+With more than L − 16 new words the engine overwrites the oldest ones before step 2 takes effect: count them as lost.
+[Hyp]
 
 Gap-free if processing plus bookkeeping stays below one ring pass (750 µs at 20 MSa/s). Ring pass time: 187.5 µs at
 80 MSa/s, 375 µs at 40, 750 µs at 20, 1.5 ms at 10, 3.75 ms at 4 MSa/s.
@@ -880,6 +884,8 @@ Bank selection (probe `PLAY3`, tone A in bank 1, tone B in bank 2, 80 MSa/s) [HW
   reversing the rotation gives −1.250 MHz. **Playback rate 80 MSa/s, not mirrored.** [HW]
 - **Owner switch during playback** (`0x10200 → 0x10400`): the output goes on at the same index of the other bank,
   without a phase step if that bank holds the continuation. [HW]
+- A finite number of passes: a timer has to stop the engine, some µs late. Passes written one behind the other, with
+  silence behind them for the timer to strike in, are exact. [HW]
 - Streaming at 80 MSa/s would need 3 cycles per word for read, write and loop: not practical. At 40 MSa/s with
   interpolation on the CPU it works (10.9). [HW]
 

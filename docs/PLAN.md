@@ -437,7 +437,7 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 |---|---|---|
 | Unit | `espiq_proto` (frames, CRC check values, resync, items), `espiq_dsp` (bit-exact against models), `espiq_core` with a fake chip (settings atomicity, stream states, TX credit rules, retries) | `tests/host`, CTest |
 | Vectors | golden byte sequences for frames, items, check values, the receiver, sample indices and the sequences of `PROTOCOL.md` 8; `espiq_proto` and `espiq_core` are tested against them | `tests/vectors` |
-| Link | libespiq against a simulated device on a pseudo terminal at UART speed: search, rates, boot, streams | `tests/link`, CTest of `host/` |
+| Link | libespiq and the SoapySDR driver against a simulated device on a pseudo terminal at UART speed: search, rates, boot, streams, faults | `tests/link`, CTest of `host/` |
 | Build | every chip configures and builds from clean; memory guards pass | presets |
 | Hardware, per chip | HackRF as reference source and receiver; scripts take profiles, formats and gains from the capabilities | `tests/hw` |
 

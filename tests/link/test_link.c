@@ -335,6 +335,73 @@ static void test_tx(void)
     fake_stop(f);
 }
 
+/* The last samples of a short stream are lost: they are sent once more, otherwise it would never begin. */
+static void test_tx_lost_end(void)
+{
+    static uint8_t block[8192 * 2];
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600, .lose_end = 4000});
+    espiq_dev_t *d = NULL;
+    uint16_t st = 0xffff;
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (!d) return;
+    set(d, 1, 0, ESPIQ_FMT_CI8);
+    for (uint32_t i = 0; i < 4000; i++) fake_pattern(i, ESPIQ_FMT_CI8, block + i * 2);
+    CHECK_EQ(espiq_tx_start(d, &(espiq_tx_start_t){.count = 4000}, &st), ESPIQ_E_OK);
+    CHECK_EQ(espiq_tx_write(d, block, 4000, 1000), 4000);
+    CHECK_EQ(espiq_tx_poll(d, 2000), ESPIQ_E_OK);
+    const fake_stats_t s = fake_stats(f);
+    CHECK_EQ(espiq_tx_status(d)->state, ESPIQ_STATE_ENDED);
+    CHECK_EQ(s.played, 4000);
+    CHECK_EQ(s.lost + s.wrong + s.underrun, 0);
+    espiq_close(d);
+    fake_stop(f);
+}
+
+/* A lost command does not end the stream: it comes again before the dead-man time is over. */
+static void test_tx_lost_commands(void)
+{
+    static uint8_t block[8192 * 2];
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600, .lose_cmd = 2});
+    espiq_dev_t *d = NULL;
+    uint16_t st = 0xffff;
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (!d) return;
+    set(d, 1, 0, ESPIQ_FMT_CI8);
+    CHECK_EQ(espiq_tx_start(d, &(espiq_tx_start_t){.prebuf = 4000}, &st), ESPIQ_E_OK);
+    for (int i = 0; i < 4; i++) {
+        CHECK(espiq_tx_write(d, block, 8192, 1000) > 0);
+        uint8_t items[16], out[1024];
+        size_t n;
+        espiq_iw_t w;
+        espiq_iw_init(&w, items, sizeof items);
+        espiq_iw_begin(&w, ESPIQ_KEY_GAIN, 1); espiq_iw_i32(&w, -100 * i); espiq_iw_end(&w);
+        const double t = now_s();
+        CHECK_EQ(espiq_set(d, items, w.len, out, sizeof out, &n, &st), ESPIQ_E_OK);
+        CHECK_EQ(st, ESPIQ_ST_OK);
+        CHECK(now_s() - t < 0.4);
+        CHECK(espiq_tx_active(d));
+    }
+    espiq_close(d);
+    fake_stop(f);
+}
+
+/* The device is unplugged while a stream runs. */
+static void test_unplugged(void)
+{
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600});
+    seen_t seen = {.format = ESPIQ_FMT_CI8};
+    espiq_dev_t *d = NULL;
+    uint16_t st = 0xffff;
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (!d) return;
+    CHECK_EQ(espiq_rx_start(d, 0, on_samples, &seen, &st), ESPIQ_E_OK);
+    fake_stop(f);
+    const double t = now_s();
+    CHECK_EQ(espiq_rx_poll(d, 2000), ESPIQ_E_IO);
+    espiq_close(d);
+    CHECK(now_s() - t < 0.5);
+}
+
 /* The chip's own USB: frames of 2048 bytes, as before. */
 static void test_usb(void)
 {
@@ -413,6 +480,9 @@ int main(void)
     RUN(test_search);
     RUN(test_rx);
     RUN(test_tx);
+    RUN(test_tx_lost_end);
+    RUN(test_tx_lost_commands);
+    RUN(test_unplugged);
     RUN(test_usb);
     RUN(test_left_running);
     RUN(test_lost_replies);

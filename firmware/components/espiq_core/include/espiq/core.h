@@ -121,6 +121,7 @@ typedef struct {
     uint32_t prebuf, repeat, latency;
     uint32_t heard_ms, stat_ms, period_ms;   /* last frame of the host, last TXSTAT, its period */
     bool loop, heard, stat_due;
+    bool full;                        /* there was no memory for samples */
     espiq_tx_interp_t interp;
 } espiq_tx_run_t;
 

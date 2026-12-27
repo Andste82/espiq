@@ -23,6 +23,10 @@
 #define RAW_FULL       150
 #define RAW_LIMIT      200
 #define DOUBLE_MIN     12u           /* points espiq_tx_double() needs; a shorter loop is written several times */
+/* The engine cannot count, so a timer stops it. Repeats that fit are written one behind the other with silence at the
+ * end, and the timer strikes there: then their number is exact. */
+#define SILENT_WORDS   2048u         /* 26 us at 80 MSa/s */
+#define STOP_WORDS     512u          /* this far into the silence */
 #define WATCHDOG_MS    1500u
 #define TIMER_HZ       40000000u
 
@@ -146,12 +150,22 @@ static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t r
 {
     const uint32_t up = (uint32_t)((uint64_t)p->native_hz * p->rate_den / p->rate_num);
     if (n < 2 || (up != 1 && up != 2) || n * up > C5_PLAY_MAX) return ESPIQ_ERR_ARG;
-    uint32_t words = n;
+    uint32_t words = n, *buffer = c5_loop_buffer();
     if (up == 2) {                   /* the engine itself has no 20 MSa/s */
-        uint32_t *buffer = c5_loop_buffer();
         for (; words < DOUBLE_MIN; words *= 2) memcpy(buffer + words, buffer, words * sizeof *buffer);
         espiq_tx_double(buffer, words, RAW_LIMIT);
         words *= 2;
+    }
+    uint64_t length = (uint64_t)n * up * repeats;          /* until the timer */
+    if (repeats && length + SILENT_WORDS <= C5_PLAY_MAX) {
+        const uint32_t all = (uint32_t)length;
+        for (uint32_t at = words, k; at < all; at += k) {
+            k = all - at < words ? all - at : words;
+            memcpy(buffer + at, buffer, k * sizeof *buffer);
+        }
+        memset(buffer + all, 0, SILENT_WORDS * sizeof *buffer);
+        words = all + SILENT_WORDS;
+        length += STOP_WORDS;
     }
     if (loop_playing) {              /* the other bank holds the new content; the position goes on */
         bank ^= 1u;
@@ -163,8 +177,7 @@ static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t r
     if (e != ESPIQ_OK) return e;
     loop_over = false;
     if (repeats) {
-        const uint64_t ticks = (uint64_t)n * repeats * (TIMER_HZ / 1000000u) / (p->rate_num / p->rate_den / 1000000u);
-        const espiq_err_t et = timer_at(ticks);
+        const espiq_err_t et = timer_at(length * (TIMER_HZ / 1000000u) / (p->native_hz / 1000000u));
         if (et != ESPIQ_OK) return et;
     }
     st.pull = NULL;           /* the timer ends the loop */
