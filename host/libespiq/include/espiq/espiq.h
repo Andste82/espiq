@@ -40,8 +40,9 @@ enum {
  * (2.5 s).
  * port NULL: search the ports of espiq_list_ports() in order; one that stays silent costs less than a second. */
 int espiq_open(espiq_dev_t **dev, const char *port);
-/* Also stops the stream and takes a UART back to 921600 baud, where the next program looks for the device. A program
- * that ends without this call leaves the device at its rate until a reset. */
+/* Calls no function of the program any more. Also stops the stream and takes a UART back to 921600 baud, where the
+ * next program looks for the device. A program that ends without this call leaves the device at its rate until a
+ * reset. */
 void espiq_close(espiq_dev_t *dev);
 
 /* Ports that may have an ESPIQ device, without opening them: Espressif's own USB (303a) first, then the bridges CP210x

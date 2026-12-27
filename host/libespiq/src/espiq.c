@@ -406,8 +406,12 @@ void espiq_close(espiq_dev_t *d)
 {
     if (!d) return;
     uint16_t st;
+    d->on_samples = NULL;                    /* what they use may be gone already */
+    d->on_log = NULL;
     /* The next program looks for the device at this rate (PROTOCOL.md 2.4). */
-    if (d->baud && d->baud != SERIAL_START_RATE && !espiq_stop(d, &st)) link_baud(d, SERIAL_START_RATE, &st);
+    const bool raised = d->baud && d->baud != SERIAL_START_RATE;
+    if ((raised || espiq_rx_active(d) || espiq_tx_active(d)) && !espiq_stop(d, &st) && raised)
+        link_baud(d, SERIAL_START_RATE, &st);
     if (d->fd >= 0) close(d->fd);
     free(d);
 }

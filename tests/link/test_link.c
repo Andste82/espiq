@@ -82,9 +82,10 @@ static void set(espiq_dev_t *d, uint8_t sid, uint16_t profile, uint8_t format)
     CHECK_EQ(st, ESPIQ_ST_OK);
 }
 
-static void ignore(void *ctx, uint64_t index, const void *samples, uint32_t n)
+static void count_calls(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
-    (void)ctx; (void)index; (void)samples; (void)n;
+    (void)index; (void)samples; (void)n;
+    ++*(int *)ctx;
 }
 
 /* ---------- names and rates ---------- */
@@ -140,6 +141,7 @@ static void test_raise(void)
         fake_t *f = fake_start(&run[i].c);
         plug("ttyUSB0", "1a86", run[i].pid, 2, fake_path(f));
         espiq_dev_t *d = NULL;
+        int calls = 0;
         char name[64], want[64];
         snprintf(name, sizeof name, "dev/ttyUSB0%s", run[i].rate);
         CHECK_EQ(espiq_open(&d, name), run[i].want);
@@ -151,9 +153,13 @@ static void test_raise(void)
             CHECK(!strcmp(espiq_port(d), want));
             CHECK_EQ(espiq_command(d, ESPIQ_OP_PING, "x", 1, NULL, 64, NULL, &st), ESPIQ_E_OK);
             set(d, 0, 0, ESPIQ_FMT_CI8);
-            CHECK_EQ(espiq_rx_start(d, 0, ignore, NULL, &st), ESPIQ_E_OK);
+            CHECK_EQ(espiq_rx_start(d, 0, count_calls, &calls, &st), ESPIQ_E_OK);
+            CHECK_EQ(espiq_rx_poll(d, 100), ESPIQ_E_OK);
+            CHECK(calls > 0);
         }
+        calls = 0;
         espiq_close(d);                                             /* with a stream running */
+        CHECK_EQ(calls, 0);
         CHECK_EQ(fake_baud(f), 921600);
         d = NULL;
         CHECK_EQ(espiq_open(&d, name), run[i].want);                /* the next program */

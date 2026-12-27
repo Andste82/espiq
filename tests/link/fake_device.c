@@ -170,7 +170,7 @@ static bool running(const fake_t *f, int sid) { return f->state[sid] != ESPIQ_ST
 
 static void run_rx(fake_t *f, double t)
 {
-    if (!running(f, RX_SID)) return;
+    if (!running(f, RX_SID) || t < f->t0) return;         /* started after this round took the time */
     const profile_t *r = profile(f, RX_SID);
     const uint32_t bytes = sample_bytes(f, RX_SID);
     const uint64_t have = (uint64_t)((t - f->t0) * r->num / r->den);
