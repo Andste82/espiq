@@ -188,6 +188,19 @@ bool espiq_rx_take_data(espiq_rx_t *rx, espiq_frame_t *f)
     return true;
 }
 
+void espiq_rx_cut(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx)
+{
+    for (;;) {
+        rx->idle = true;
+        process(rx, on_frame, ctx);
+        if (rx->used < ESPIQ_HDR_LEN) return;
+        rx->used--;
+        memmove(rx->buf, rx->buf + 1, rx->used);
+        rx->discarded_bytes++;
+        rx->resync = true;
+    }
+}
+
 void espiq_rx_idle(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx)
 {
     rx->idle = true;

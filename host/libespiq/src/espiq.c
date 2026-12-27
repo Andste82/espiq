@@ -34,6 +34,7 @@
 #define UART_SWITCH_MS   30      /* until the device has changed its rate */
 #define UART_BACK_MS     700     /* until a device that hears nothing at a new rate is back at the old one */
 #define UART_CHECKS      24      /* PINGs of 1 KB without a fault that make a new rate good: 0.2 s to 0.3 s */
+#define CUT_MS           100     /* a pause inside a frame: its rest was lost (3.3) */
 #define TX_PING_MS       150     /* the device gives up after 500 ms of silence (7.4) */
 
 struct espiq_dev {
@@ -44,6 +45,7 @@ struct espiq_dev {
     size_t info_len;             /* 0: not asked yet */
     uint16_t max_payload;        /* INFO_MAX_PAYLOAD */
     bool heard;                  /* any byte arrived since the port was opened */
+    long long heard_ms;          /* when the last one did */
     uint16_t seq;
     espiq_rx_t rx;
     uint8_t rxbuf[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
@@ -208,7 +210,8 @@ static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_
         int r = select(d->fd + 1, &rs, NULL, NULL, &tv);
         if (r < 0 && errno != EINTR) return ESPIQ_E_IO;
         if (r <= 0) {
-            if (left) espiq_rx_idle(&d->rx, on_frame, d);
+            if (d->rx.used && now_ms() - d->heard_ms >= CUT_MS) espiq_rx_cut(&d->rx, on_frame, d);
+            else if (left) espiq_rx_idle(&d->rx, on_frame, d);
             continue;
         }
         ssize_t n = read(d->fd, chunk, sizeof chunk);
@@ -216,6 +219,7 @@ static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_
         if (n < 0 && errno != EAGAIN && errno != EINTR) return ESPIQ_E_IO;
         if (n < 0) continue;
         d->heard = true;
+        d->heard_ms = now_ms();
         espiq_rx_feed(&d->rx, chunk, (size_t)n, on_frame, d);
     }
     return ESPIQ_E_OK;

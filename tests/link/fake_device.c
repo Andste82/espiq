@@ -355,7 +355,14 @@ static void on_frame(void *ctx, const espiq_frame_t *q)
         st = start(f, a);
         if (!st) begin = a[0];
     } else if (op == ESPIQ_OP_STOP) {
-        if (running(f, 0)) end = 0;
+        if (running(f, 0)) {
+            end = 0;
+            if (f->cfg.tear) {
+                static const uint8_t p[FRAME_BYTES];
+                put(&f->urgent, ESPIQ_KIND_DATA, RX_SID, (uint32_t)f->next & 0xffffffu, p, sizeof p, true);
+                ((node_t *)(void *)f->urgent.tail)->len /= 2;       /* tail points into the last node */
+            }
+        }
         if (running(f, 1)) end = 1;
     } else if (op == ESPIQ_OP_LINK_BAUD && f->cfg.fastest && n >= 4) {
         const uint32_t baud = espiq_get_u32(a);

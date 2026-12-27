@@ -199,6 +199,28 @@ static void test_small_buffer(void)
     }
 }
 
+/* A frame without its end, then whole ones: they come out after the pause. */
+static void test_cut(void)
+{
+    uint8_t mem[ESPIQ_HDR_LEN + 1024 + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN], out[1100], payload[1024];
+    for (uint32_t k = 0; k < sizeof payload; k++) payload[k] = (uint8_t)(k * 7);      /* with sync bytes */
+    for (size_t have = 1; have < 1036; have += 9) {
+        espiq_rx_t rx;
+        uint32_t got = 0;
+        espiq_rx_init(&rx, mem, sizeof mem, 1024);
+        espiq_frame_encode(out, sizeof out, ESPIQ_KIND_DATA, 0, 0, payload, 1024, true);
+        espiq_rx_feed(&rx, out, have, small_frame, &got);
+        size_t n = espiq_frame_encode(out, sizeof out, ESPIQ_KIND_RSP, 0, 1, payload, 4, true);
+        espiq_rx_feed(&rx, out, n, small_frame, &got);
+        espiq_rx_cut(&rx, small_frame, &got);
+        CHECK_EQ(got, 4);
+        CHECK(rx.used < ESPIQ_HDR_LEN);
+        espiq_rx_feed(&rx, out, n, small_frame, &got);
+        espiq_rx_cut(&rx, small_frame, &got);
+        CHECK_EQ(got, 8);
+    }
+}
+
 static void test_items(void)
 {
     uint8_t buf[64];
@@ -246,6 +268,7 @@ int main(void)
     RUN(test_p0_pending);
     RUN(test_rejections);
     RUN(test_small_buffer);
+    RUN(test_cut);
     RUN(test_items);
     return test_summary();
 }

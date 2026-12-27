@@ -102,7 +102,8 @@ receiver follows the bit.
 1. Find `0xA5`, discard what comes before it.
 2. With 8 bytes there: check `hcrc`, kind, sid, `P` and `len` (3.4). `DATA` must hold whole samples. If something is
    wrong, discard one byte and go to 1.
-3. Wait for the rest of the frame. If the `pcrc` is wrong, discard one byte and go to 1.
+3. Wait for the rest of the frame. If the `pcrc` is wrong, discard one byte and go to 1. The host does the same if
+   nothing arrives for 100 ms before the frame is complete: bytes were lost, and what follows would be taken for them.
 4. After any discarded byte, `0xA5` can be a sample and the header a coincidence. A frame with `P = 0` then counts only
    if a valid header follows it, or 10 ms of silence; otherwise discard one byte and go to 1.
 

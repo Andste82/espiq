@@ -20,6 +20,7 @@ typedef struct {
     bool mute;               /* no ESPIQ device: reads and never answers */
     int lose_rsp;            /* every n-th RSP is lost on the line; 0: none */
     uint16_t max_payload;    /* 0: 1024 */
+    bool tear;               /* at STOP the last DATA frame of an RX stream loses its second half */
     int lose_cmd;            /* while transmitting every n-th CMD but PING is lost; 0: none */
     uint64_t lose_end;       /* the first DATA frame that ends at this index is lost; 0: none */
 } fake_config_t;

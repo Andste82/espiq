@@ -100,6 +100,9 @@ bool espiq_rx_take_data(espiq_rx_t *rx, espiq_frame_t *f);
 /* The byte stream paused (e.g. 10 ms without data): a complete P = 0 frame that waits for its look-ahead is
  * accepted. Call it from the receive loop's timeout path. */
 void espiq_rx_idle(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx);
+/* Call after a long pause (3.3): the rest of a frame that has begun will not come. What arrived behind its start may
+ * hold whole frames. */
+void espiq_rx_cut(espiq_rx_t *rx, espiq_frame_fn on_frame, void *ctx);
 
 #ifdef __cplusplus
 }

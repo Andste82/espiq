@@ -385,6 +385,30 @@ static void test_tx_lost_commands(void)
     fake_stop(f);
 }
 
+/* The line loses the end of the last DATA frame: the answer to STOP is not taken for its rest. */
+static void test_torn_end(void)
+{
+    fake_t *f = fake_start(&(fake_config_t){.baud = 921600, .fastest = 3000000, .tear = true});
+    seen_t seen = {.format = ESPIQ_FMT_CI8};
+    plug("ttyUSB0", "1a86", "55d4", 2, fake_path(f));
+    for (int i = 0; i < 3; i++) {
+        espiq_dev_t *d = NULL;
+        uint16_t st = 0xffff;
+        CHECK_EQ(espiq_open(&d, "dev/ttyUSB0"), ESPIQ_E_OK);
+        if (!d) break;
+        seen.next = 0;
+        CHECK_EQ(espiq_rx_start(d, 0, on_samples, &seen, &st), ESPIQ_E_OK);
+        CHECK_EQ(espiq_rx_poll(d, 100), ESPIQ_E_OK);
+        const double t = now_s();
+        if (i) CHECK_EQ(espiq_stop(d, &st), ESPIQ_E_OK);
+        espiq_close(d);
+        CHECK(now_s() - t < 0.4);
+        CHECK_EQ(fake_baud(f), 921600);
+    }
+    unplug("ttyUSB0");
+    fake_stop(f);
+}
+
 /* The device is unplugged while a stream runs. */
 static void test_unplugged(void)
 {
@@ -482,6 +506,7 @@ int main(void)
     RUN(test_tx);
     RUN(test_tx_lost_end);
     RUN(test_tx_lost_commands);
+    RUN(test_torn_end);
     RUN(test_unplugged);
     RUN(test_usb);
     RUN(test_left_running);
