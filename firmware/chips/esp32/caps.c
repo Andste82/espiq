@@ -55,9 +55,9 @@ static const espiq_level_cap_t rx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 
 /* ---------- TX (§10): the same rates and formats as the RX streams ---------- */
 
-/* §10.1: any frequency between the centres of channels 1 and 13 */
+/* §10.1 */
 static const espiq_band_t tx_bands[] = {
-    {.min_hz = 2412000000ull, .max_hz = 2472000000ull, .default_hz = 2442000000ull, .step_hz = 1000},
+    {.min_hz = 2402000000ull, .max_hz = 2480000000ull, .default_hz = 2442000000ull, .step_hz = 1000},
 };
 
 /* The converter always gets 8 MSa/s. usable: 0.95 of the rate, flat within 0.12 dB (measured), so at least as wide as

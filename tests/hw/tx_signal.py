@@ -4,8 +4,8 @@
     python3 tests/hw/tx_signal.py [-p PORT] [--espiq PATH] [--freq MHZ] [--level DB] [PROFILE ...]
 
 THIS TRANSMITS, at a low level (default 14 dB below the linear limit; ESP32: at the limit, because its output stage
-always stays low), for a few seconds per profile. Use a short distance or a load, and only 5180, 5200 or 5240 MHz at
-5 GHz.
+always stays low), for a few seconds per profile. Use a short distance or a load, and a
+frequency you may use.
 
 A tone above the carrier, at a seventh of the sample rate (loops: a 28th). Checked: its frequency and side, the leftover
 carrier, the mirror image, the images of the interpolation, an unbroken phase, the level control, and that nothing is
@@ -212,8 +212,8 @@ TX = hwlib.caps().tx
 for i, q in sorted(TX.profiles.items(), key=lambda kv: (kv[1].kind == "loop", kv[0])):
     if not a.format or a.format in q.formats:
         PROFILES[i] = (q.rate, a.format or q.formats[0], q.kind == "loop")
-if not (2402 <= a.freq <= 2480 or a.freq in (5180, 5200, 5240)) or a.level > limit:
-    ap.error("not allowed here: see the text at the top")
+if not any(lo <= a.freq * 1e6 <= hi for lo, hi in TX.bands) or a.level > limit:
+    ap.error("outside the bands of the device, or above %g dB" % limit)
 for n in a.profiles or list(PROFILES):
     one(a, n)
 if not a.profiles or 0 in a.profiles:

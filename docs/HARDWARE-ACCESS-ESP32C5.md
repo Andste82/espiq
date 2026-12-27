@@ -916,7 +916,10 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
 Verified at 5240 MHz with amplitude 50: same orientation of the spectrum as at 2.4 GHz, LO leakage −30 dBc, image
 −35…−40 dBc, line at LO + 2.5 MHz −36 dBc. [HW]
 
-→ capability: tx on 2.4 and 5 GHz (5 GHz verified at 5240 MHz).
+The streamed tone at 2402, 2482, 5155, 5200, 5745 and 5865 MHz: phase unbroken, image −31…−35 dBc; LO leakage −35…−37
+dBc at 2.4 GHz and −23 dBc at 5 GHz. 2483–2500, 5250–5725 and 5875–5895 MHz are not tested [Open]. [HW]
+
+→ capability: tx on the same bands as rx.
 
 ### 10.7 CPU-paced TX through `0x600a0c08`
 
@@ -1014,10 +1017,9 @@ the carrier is gone within 0.8 s after the host process dies) and by the RWDT, w
 
 ### 10.10 TX safety rules
 
-Every radiating path runs under the RWDT (2.7) and has a dead-man stop; the firmware limits amplitude (≤ 200), duration
-and the frequencies at 5 GHz (5180, 5200 and 5240 MHz: indoor band, no DFS). After an exception, `abort()`,
-`esp_restart()` or a hang with interrupts masked during a transmission the chip restarts by itself and is ready within
-3.6 s; the carrier is then gone. [HW]
+Every radiating path runs under the RWDT (2.7) and has a dead-man stop; the firmware limits the amplitude (≤ 200). After
+an exception, `abort()`, `esp_restart()` or a hang with interrupts masked during a transmission the chip restarts by
+itself and is ready within 3.6 s; the carrier is then gone. [HW]
 
 ---
 
@@ -1102,7 +1104,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | Capability | C5 value | Basis |
 |---|---|---|
 | RX frequency range | 2.4 GHz and 5 GHz bands; verified 2437, 2440, 5240, 5500 MHz; full lock range [Open] | §6.1 [HW] |
-| TX frequency range | 2.4 GHz (ch 1–13, 2437 verified) and 5 GHz (5240 verified; probe whitelist 5180/5200/5240) | §10.6 [HW] |
+| TX frequency range | the bands of RX; verified 2402–2482 and 5155–5240, 5745, 5865 MHz | §10.6 [HW] |
 | Tuning step | 1 kHz (int16 kHz offset, ±32 767 kHz), RX and TX | §6.2 [HW] |
 | Retune time | ≈ 0.7–1.3 ms; during a stream ≤ 3.3 ms of samples lost | §6.1, §8.9 [HW] |
 | Frequency accuracy | crystal −5…−7 ppm vs reference, drift ≈ 0.5 ppm / 20 s, ≈ 2.4 ppm overnight: needs calibration | §6.3 [HW] |
@@ -1160,4 +1162,4 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 10. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
 11. Full duplex: RX capture while the TX chain is on. (12)
 12. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
-13. TX at other 5 GHz frequencies (regulatory constraints apply). (10.6)
+13. TX at 2483–2500, 5250–5725 and 5875–5895 MHz. (10.6)

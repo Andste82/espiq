@@ -418,7 +418,8 @@ Switching on takes 0.27 to 0.36 ms, off 0.04 ms. The receive level is the same a
 no carrier is left. [HW]
 
 **Frequencies between the channels:** switch on at the nearest channel, then set the frequency as in section 6. It works
-from 2412 to 2472 MHz. [HW]
+from 2402 to 2480 MHz. At 2480 MHz, a multiple of the 40 MHz clock, the leftover carrier is 10 dB stronger (−26 dBc) and
+the phase noise four times as high (0.10 rad) as at 2478 MHz. [HW]
 
 **Backoff:** ≈ 0.24 dB per step, 0 is the loudest. **Limit it to 84.** The vendor function computes backoff + 43 − (low
 byte of `0x3ff46004`) in 8 bits with sign, and a negative result means full power [RE]. That register reads 22 on this
@@ -577,7 +578,7 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 
 | Capability | ESP32 value | Basis |
 |---|---|---|
-| Frequency range | 2.4 GHz, verified RX 2402–2484 MHz, TX 2412–2472 MHz; limits of the PLL [Open] | §6, §10.1 [HW] |
+| Frequency range | 2.4 GHz, verified RX 2402–2484 MHz, TX 2402–2480 MHz; limits of the PLL [Open] | §6, §10.1 [HW] |
 | Tuning step | ≈ 977 Hz | §6 [HW] |
 | Frequency accuracy | ≈ 20 ppm against the HackRF: needs calibration | §6 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3, §7.2 [HW] |

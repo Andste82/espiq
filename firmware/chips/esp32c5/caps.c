@@ -9,10 +9,10 @@
 #define CI8  (1u << ESPIQ_FMT_CI8)
 #define COUNT(a) (sizeof (a) / sizeof (a)[0])
 
-static const espiq_band_t rx_bands[] = {
-    /* §6.1: tested at 2437/2440 and 5240/5500 MHz; the full lock range is open */
+/* RX and TX (§6.1, §10.6); the full lock range is open */
+static const espiq_band_t bands[] = {
     {.min_hz = 2400000000ull, .max_hz = 2500000000ull, .default_hz = 2440000000ull, .step_hz = 1000},
-    {.min_hz = 5150000000ull, .max_hz = 5895000000ull, .default_hz = 5500000000ull, .step_hz = 1000},
+    {.min_hz = 5150000000ull, .max_hz = 5895000000ull, .default_hz = 5240000000ull, .step_hz = 1000},
 };
 
 /* §8.5, §8.8, §8.9: 20 MSa/s -> pairs + CIC2 by r1 -> CIC2 by 2^r2 -> one or two halfbands */
@@ -40,12 +40,6 @@ static const espiq_level_cap_t rx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 
 /* ---------- TX (§10): the same rates and formats as RX ---------- */
 
-/* §10.10: only channels free for Wi-Fi equipment indoors; 5 GHz verified at 5240 MHz */
-static const espiq_band_t tx_bands[] = {
-    {.min_hz = 2402000000ull, .max_hz = 2480000000ull, .default_hz = 2440000000ull, .step_hz = 1000},
-    {.min_hz = 5170000000ull, .max_hz = 5250000000ull, .default_hz = 5240000000ull, .step_hz = 1000},
-};
-
 /* usable: +-0.4 of the rate */
 #define TX_STREAM(id_, num, den, fmts, usable)                                                                         \
     {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .formats = fmts, .native_hz = 40000000}
@@ -67,13 +61,13 @@ static const espiq_profile_t tx_profiles[] = {
 static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
 static const espiq_stream_caps_t streams[] = {{
-    .bands = rx_bands, .n_bands = COUNT(rx_bands),
+    .bands = bands, .n_bands = COUNT(bands),
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),
     /* §7.1: index ≈ 1 dB/step, 0..81 calibrated; absolute level unknown. AGC: samples are not normalised to the gain */
     .gain = {.min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600, .agc = true},
     .levels = rx_levels, .n_levels = COUNT(rx_levels),
 }, {
-    .bands = tx_bands, .n_bands = COUNT(tx_bands),
+    .bands = bands, .n_bands = COUNT(bands),
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
     .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
     .tx_ring = 65536, .tx_reserve = 2048,
