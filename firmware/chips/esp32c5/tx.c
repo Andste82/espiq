@@ -8,6 +8,8 @@
  * next, for the same ring positions onward, into bank B; then the banks change places. Around the hand-off both banks
  * hold the same words, so it may happen anywhere in that overlap and leaves no trace. A timer interrupt does it.
  */
+#include <string.h>
+
 #include "c5.h"
 #include "chip_regs.h"
 #include "driver/gptimer.h"
@@ -20,6 +22,7 @@
 /* §10.5: linear up to about 150 of 511 */
 #define RAW_FULL       150
 #define RAW_LIMIT      200
+#define DOUBLE_MIN     12u           /* points espiq_tx_double() needs; a shorter loop is written several times */
 #define WATCHDOG_MS    1500u
 #define TIMER_HZ       40000000u
 
@@ -142,8 +145,14 @@ static espiq_err_t timer_at(uint64_t ticks)
 static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t repeats)
 {
     const uint32_t up = (uint32_t)((uint64_t)p->native_hz * p->rate_den / p->rate_num);
-    if (n < 2 || (up != 1 && up != 2) || (up == 2 && n < 12) || n * up > C5_PLAY_MAX) return ESPIQ_ERR_ARG;
-    if (up == 2) espiq_tx_double(c5_loop_buffer(), n, RAW_LIMIT);     /* the engine itself has no 20 MSa/s */
+    if (n < 2 || (up != 1 && up != 2) || n * up > C5_PLAY_MAX) return ESPIQ_ERR_ARG;
+    uint32_t words = n;
+    if (up == 2) {                   /* the engine itself has no 20 MSa/s */
+        uint32_t *buffer = c5_loop_buffer();
+        for (; words < DOUBLE_MIN; words *= 2) memcpy(buffer + words, buffer, words * sizeof *buffer);
+        espiq_tx_double(buffer, words, RAW_LIMIT);
+        words *= 2;
+    }
     if (loop_playing) {              /* the other bank holds the new content; the position goes on */
         bank ^= 1u;
         set_owner(owner_of(bank));
@@ -162,7 +171,7 @@ static espiq_err_t c5_loop_play(const espiq_profile_t *p, uint32_t n, uint32_t r
     set_owner(owner_of(bank));
     reg_write(C5_PLAY_REG, 0);
     const uint32_t state = espiq_irq_mask();
-    reg_write(C5_PLAY_REG, play | n * up);
+    reg_write(C5_PLAY_REG, play | words);
     if (repeats) gptimer_start(timer);
     espiq_irq_restore(state);
     loop_playing = true;
