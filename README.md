@@ -29,6 +29,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
 | **Tuning step** | 1 kHz | 1 kHz |
 | **Duplex** | half | half |
+| **Board needs** | 4 MB flash, PSRAM | 4 MB flash |
 | **Interface** | USB (Full Speed, built into the chip) | UART through the USB bridge of the board |
 | **Throughput** | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹ |
 | **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
@@ -40,18 +41,22 @@ open.
 
 ## Quick start
 
-You need ESP-IDF 6.1, CMake and Ninja, and `libsoapysdr-dev` if you want the SoapySDR driver. The example is for the
-ESP32-C5. For the ESP32 use the preset `esp32`, usually with `ESPPORT=/dev/ttyUSB0`.
+**1. Firmware.** Download the file for your chip from the [releases](https://github.com/Andste82/espiq/releases) and
+write it to the board. It replaces everything on the board. The port is often `/dev/ttyACM0` for the ESP32-C5 and
+`/dev/ttyUSB0` for the ESP32.
 
 ```sh
-# firmware
-. $IDF_PATH/export.sh
-cd firmware
-cmake --preset esp32c5
-ESPPORT=/dev/ttyACM0 cmake --build --preset esp32c5 --target flash
-cd ..
+pip install esptool
+esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 espiq-0.1.0-esp32c5.bin
+esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.1.0-esp32.bin
+```
 
-# host tools
+**2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, and `libsoapysdr-dev` if you want the
+SoapySDR driver.
+
+```sh
+git clone https://github.com/Andste82/espiq.git
+cd espiq
 cmake -S host -B build/hostside -G Ninja
 ninja -C build/hostside
 
@@ -67,6 +72,17 @@ To use the SoapySDR driver without installing it:
 
 ```sh
 SOAPY_SDR_PLUGIN_PATH=$PWD/build/hostside/soapy SoapySDRUtil --find="driver=espiq"
+```
+
+## Building the firmware
+
+You need ESP-IDF 6.1. For the ESP32 use the preset `esp32`.
+
+```sh
+. $IDF_PATH/export.sh
+cd firmware
+cmake --preset esp32c5
+ESPPORT=/dev/ttyACM0 cmake --build --preset esp32c5 --target flash
 ```
 
 ## Status
