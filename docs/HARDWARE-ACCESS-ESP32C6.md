@@ -1,0 +1,556 @@
+# ESP32-C6: hardware access reference
+
+How the radio of the ESP32-C6 has to be used for IQ receive and transmit, and why. This file covers registers, bring-up,
+limits and measured performance. It does not cover the host protocol (`PROTOCOL.md`) or how the firmware is built
+(`PLAN.md`). Where a fact sets a device capability, it says so in one phrase (→ capability: …). "C5 §n" points to
+`HARDWARE-ACCESS-ESP32C5.md`, whose dump engine is closely related. ESPIQ does not support this chip yet.
+
+| Tag | Meaning |
+|---|---|
+| **[HW]** | Measured on the board described in section 0, with the probe firmware of section 0.3. |
+| **[IDF]** | Defined in the headers or sources of ESP-IDF v6.1. |
+| **[RE]** | From our own disassembly of Espressif's binary libraries (ESP-IDF v6.1) and of the ROM. |
+| **[Ref]** | Read in a reference repository (section 0.3). Not verified on the board unless a [HW] line says so. |
+| **[Ref+M]** | As [Ref], and the authors report a measurement on a C6. |
+| **[Hyp]** | Hypothesis, inference or calculation that has not been tested. |
+| **[Open]** | Not known yet. Listed again in section 14. |
+
+---
+
+## 0. Status, board, sources
+
+### 0.1 Status
+
+| Area | State |
+|---|---|
+| RX snapshot, all four rates | verified [HW] |
+| RX through the IQ estimator at 1.25 MSa/s | verified for 13 ms at a time, without filters and USB beside it [HW] |
+| RX ring over two banks | switching in time verified [HW]; gap-free at sample level only per reference [Ref+M] |
+| Tuning, 1 kHz steps, RX | verified [HW] |
+| TX: looped playback, 80 and 40 MSa/s | verified on air [HW] |
+| TX: change of the bank during playback, writes to the DC register | verified for 2 s with samples from memory [HW] |
+| RX and TX streams with the host | not built yet; sections 8.2 and 10.4 are estimates [Hyp] |
+| Transmitter off when the host falls silent | verified [HW] |
+| Simultaneous RX and TX, absolute power | not tested [Open] |
+
+All measurements come from one board.
+
+### 0.2 Board
+
+ESP32-C6 (QFN40) rev v0.2, 4 MB flash, 40 MHz crystal, no PSRAM. One RISC-V HP core at 160 MHz plus the LP core. Two USB
+sockets: native USB-Serial/JTAG (VID `303a`) and a CH343 USB-UART bridge on UART0 (VID `1a86`). Toolchain: ESP-IDF v6.1,
+`riscv32-esp-elf-gcc` 15.2.0, esptool 5.7.0. [HW]
+
+### 0.3 Sources
+
+`tools/` holds local proof-of-concept code. It is not part of the repository (`.gitignore`), so the probe is not in a
+clone.
+
+- **Probe firmware** `tools/c6-probe/main/probe.c`: line protocol over the native USB port; reads and writes registers,
+  calls functions by address, and holds the timed loops.
+
+| Source | Version |
+|---|---|
+| ESP-IDF | tag `v6.1`, commit `fff9895c82` |
+| `libphy.a`, `librftest.a` for the C6 | `esp-phy-lib` `5695f4f3` (submodule of IDF v6.1); SHA256 `5ebda577…`, `7e426894…` |
+| `esp32c6_rev0_rom.elf` | `esp-rom-elfs` 20241011 |
+| `zsdr` (GPL-3.0) | commit `0dbb78be`; `doc/dev/registers-esp32c6.md`, `lib/zsdr/src/`. Boards: XIAO ESP32C6, WHY2025 badge |
+| `esp-sdr` (GPL-3.0) | commit `3ab3b65`; `main/targets/esp32c6/`, `main/common/ring_capture.c`; receive only |
+
+Only facts were taken from the GPL sources, no code.
+
+---
+
+## 1. Chip summary
+
+| Item | Value | Tag |
+|---|---|---|
+| CPU | one RV32IMAC core, at most 160 MHz, no SIMD, no FPU; plus the LP core | [IDF], [Ref] |
+| RAM | 512 KiB HP SRAM in four blocks of 128 KiB, 16 KiB LP SRAM; no PSRAM | [IDF] |
+| Crystal | 40 MHz only | [IDF] |
+| Radio | 2.4 GHz; receives from 1840 to 2880 MHz (section 6) | [HW] |
+| Raw samples | 10-bit I and Q at 80, 40, 26.67 or 16 MSa/s | [HW] |
+| RX engines | dump engine (snapshot, ring over two blocks); IQ estimator (hardware sums at 80 MHz) | [HW] |
+| TX engines | playback from SRAM at 80 or 40 MSa/s, also over two blocks; CPU-paced writes to the DC register | [HW] |
+| Host link | USB-Serial/JTAG, Full Speed, the same block as on the C5; UART up to 5 Mbaud | [IDF] |
+| Others | GDMA, PARLIO with 16 lines each way, SDIO slave; no BitScrambler | [IDF] |
+| Duplex | half | [Hyp] |
+
+**The decisive difference to the C5 is computing time:** 160 instead of 240 MHz, and no BitScrambler to add the sample
+pairs (C5 §8.3).
+
+---
+
+## 2. Memory, boot
+
+### 2.1 Map
+
+| Block | Address | Use | Tag |
+|---|---|---|---|
+| 0 | `0x40800000..0x4081ffff` | program image: IRAM, `.data`, `.bss` | [Ref] |
+| 1 | `0x40820000..0x4083ffff` | dump bank (owner bit 9), if the image fits block 0 | [Ref+M] |
+| 2 | `0x40840000..0x4085ffff` | dump bank (owner bit 10); the one `adctrig` uses | [RE], [Ref+M] |
+| 3 | `0x40860000..0x4087c60f` | never the engine's: heap, stacks, queues | [IDF] |
+| 3, end | `0x4087c610..0x4087ffff` | stack, `.data` and `.bss` of the ROM; the IDF adds the part it can to the heap after the start | [IDF] |
+
+- The ROM's data lies in block 3. The trap of the C5 (C5 §2.2) does not exist here: both dump banks are free to their
+  end. [IDF]
+- **Both banks are only free without the Wi-Fi driver.** With it an image fills blocks 0 and 1. [Ref+M] A test
+  firmware with PHY, `librftest.a` and USB driver ends at `0x4081af00`. With both banks reserved 126 KB of heap remain,
+  108 KB of them in one piece. [HW]
+- `librftest.a` has 44.9 KB of `.bss` [RE], included above. There is no PSRAM to move it to (C5 §2.4).
+
+### 2.2 Owner register `0x60095004`
+
+`HP_SYSTEM_SRAM_USAGE_CONF_REG` [IDF]:
+
+| Bits | Field | Effect | Tag |
+|---|---|---|---|
+| `[11:8]` | `SRAM_USAGE` | bit 8 + n gives block n to the engine, for capture and playback; 0 gives all to the CPU | [HW] |
+| 16 | `MAC_DUMP_ALLOC` | adds an offset of 64 KiB: the upper half of the block | [HW] |
+
+- `adctrig` sets `[11:8]` = 4 (block 2) and leaves bit 16 as it is; it clears `[11:8]` at the end. [RE] So samples
+  land at `0x40840000`, not in the upper half as on the C5.
+- **The engine owns the whole block**, not only the 64 KiB it writes. CPU stores to it are lost and loads return wrong
+  data. [Ref+M]
+- After every write to the register: `fence rw,rw`, then read it back. The switch must have landed before the engine
+  starts. [Ref]
+- **Two owner bits at once (`0x600`): the engine writes the same samples into both blocks.** [HW] The
+  rotation of ESPIQ on the C5 (C5 §3.5) is built on this; that no sample is lost here is not verified. [Hyp]
+
+### 2.3 Build configuration that works
+
+`tools/c6-probe/sdkconfig.defaults` [HW]:
+
+| Option | Why |
+|---|---|
+| `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y` | links the RF test API (`esp_phy_wifi_tx_tone`, `force_rx_gain`, …) |
+| `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | console on UART0; the native port carries only data |
+| `CONFIG_ESP_INT_WDT=n`, `CONFIG_ESP_TASK_WDT_EN=n` | loops with interrupts masked starve both |
+| `CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=n`, `CONFIG_ESP_SYSTEM_PMP_IDRAM_SPLIT=n` | the CPU may read and write everywhere |
+| `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y`, `CONFIG_COMPILER_OPTIMIZATION_PERF=y`, `CONFIG_FREERTOS_HZ=1000` | speed |
+| No Wi-Fi stack | it would need the dump banks (2.1) |
+
+- `SOC_RESERVE_MEMORY_REGION(0x40820000, 0x40860000, …)` keeps the heap out of both banks. A linker script with
+  `ASSERT(_iram_end <= 0x40820000)` and the same for `_bss_end` stops a build whose image grows into them. [HW]
+
+### 2.4 Bring-up without the Wi-Fi stack
+
+1. **Reset the modem at the start:** `modem_syscon_ll_reset_all()`, `modem_lpcon_ll_reset_all()`. The modem keeps its
+   state over a chip reset. After an 802.15.4 program the noise floor was 25 dB higher and the PLL 8 MHz off. [Ref+M]
+2. PHY without the Wi-Fi driver: Wi-Fi power domain and modem clock on, `esp_phy_enable(PHY_MODEM_WIFI)`,
+   `phy_wifi_enable_set(1)`; takes 80 ms. [HW] The way of the C5 through `esp_phy_rftest_init()` (C5 §2.5) takes 101
+   ms and gives the same level. [HW]
+3. Tune (6.2).
+4. Front end: `ram_stop_tx_tone(1)`, `pbus_workmode()`, `rom_pbus_xpd_tx_off()`, `ram_pbus_xpd_rx_on(1)`,
+   `set_rxclk_en(1)`. [HW] The last sets `0x600a0910[15:14]` = 3. [RE]
+5. Filter (7.2), gain (7.1), 3 ms to settle.
+
+`librftest.a` needs a function `cmd_parse` from the program. [Ref]
+
+On the C5 the clock of the Wi-Fi MAC makes DMA transfers fail (C5 §2.5). On the C6 it is bit 9 of `0x600a9814` [IDF],
+which step 1 of 3.2 switches on. It matters only if ESPIQ uses the GDMA here. [Open]
+
+### 2.5 Watchdog
+
+The RTC watchdog works with interrupts masked and ends a transmission: stage 0 = `WDT_STAGE_ACTION_RESET_RTC`, 4 s; no
+carrier 5.8 s after the last command of the host. The chip then logs on to USB again. [HW] Whether
+`WDT_STAGE_ACTION_RESET_SYSTEM`, which ESPIQ uses on the C5 (C5 §2.7), is enough here is [Open].
+
+---
+
+## 3. Dump engine
+
+### 3.1 Registers
+
+| Address | Name | Fields | Tag |
+|---|---|---|---|
+| `0x600a9004` | `DUMP_CTRL` | `[14:0]` count, `[16:15]` divider, 17 circular, 18 done, 19 trigger, 31 run | [RE], [HW] |
+| `0x600a9008` | `DUMP_MODE` | `[14:0]` write index while a ring runs, `[18:15]` source: 15 = raw IQ | [RE], [HW] |
+| `0x600a900c` | playback | section 10.2 | [HW] |
+| `0x600a9014` | lane select | `[24:0]` = `0x000c2040` (lanes 0, 1, 2, 3) for IQ | [RE], [HW] |
+| `0x600a9018`, `…901c` | selectors of the diagnostic bus | the value for IQ is unknown | [Ref], [Open] |
+| `0x600a20b4` | gate | bit 0 = 0 before every capture | [RE], [HW] |
+
+**Three differences to the C5:** the lane select is at `+0x14` instead of `+0x18`, the source field starts at bit 15
+instead of 17, and the rate is in `DUMP_CTRL`, not in `DUMP_MODE`. Bits `[23:21]` of `DUMP_MODE`, the rate field of the
+C5, do not hold a written value. [Ref+M]
+
+### 3.2 Snapshot
+
+1. Clocks on, before every capture: `0x600a9804` = `0xffffffff`, `0x600a9814` = `0x0007ffff`, `0x600a980c` =
+   `0xffffffff`.
+2. `DUMP_CTRL` = 0; lanes; source 15; gate bit 0 = 0.
+3. Owner `[11:8]` = 4, fence, read back.
+4. With `c` = count | divider << 15: `DUMP_CTRL` = `c | 1<<18` (clears an old "done"), then `c | 1<<31`, then
+   `c | 1<<31 | 1<<19`, then `c | 1<<31`.
+5. Wait for bit 18, with a timeout.
+6. `DUMP_CTRL` = 0, owner back, fence, read back.
+
+Works as written. [HW] `adctrig` mode 0 uses the same source, gate, owner and trigger pulse [RE]. Tested with 16 380
+samples. With bit 17 set the capture does not finish. [Ref+M]
+
+→ capability: snapshots of 16 380 samples at 80, 40, 26.67 and 16 MSa/s.
+
+### 3.3 Ring
+
+- `DUMP_CTRL` = `0x80024000 | divider << 15`: circular, 16 384 words. The length stays 16 384 whatever the count says.
+  Only the lower 64 KiB of the block are written. [Ref+M]
+- `DUMP_MODE[13:0]` is the word written next, bit 14 toggles with every round. It reads 0 after the stop. [Ref+M]
+- One round takes 205 µs at 80, 410 µs at 40 and 1.02 ms at 16 MSa/s.
+- **Gap-free by rotation:** switching the owner between blocks 1 and 2 while the ring runs. The index goes on without a
+  jump. 120 s at 80 MSa/s without an error. [Ref+M] Unlike in ESPIQ on the C5, one block at a time belongs to the
+  engine, and marker words written ahead into the next block show where its part begins.
+- The code at the switch must be in IRAM; a miss of the flash cache comes too late. [Ref+M]
+- Switching through `0x600` (both blocks) to the other block, 400 half rounds at 16 MSa/s: every switch in time; one
+  switch takes 107 cycles, the first 1000. [HW]
+- **Tuning is allowed while the ring runs**, with `phy_set_freq` and with the whole sequence of 6.2. On the C5 it hangs
+  the chip (C5 §8.9). [HW]
+- Only adding up samples in groups of 8, without any filter, costs 6.9 cycles per sample. [HW]
+
+---
+
+## 4. Sample word
+
+**Q in bits `[9:0]`, I in `[19:10]`**, signed; gain index in `[27:20]`. A tone above the LO has a positive frequency.
+[HW] `esp-sdr` gives I and Q the other way round. For transmission the order is reversed (10.2).
+
+---
+
+## 5. Native rates and aliasing
+
+| `DUMP_CTRL[16:15]` | Divider | Rate | CPU cycles per sample | Tag |
+|---|---|---|---|---|
+| 0 | 1 | 80 MSa/s | 2 | [HW] |
+| 1 | 2 | 40 MSa/s | 4 | [HW] |
+| 2 | 3 | 26.67 MSa/s | 6 | [HW] |
+| 3 | 5 | 16 MSa/s | 10 | [HW] |
+
+- **The dividers skip samples and do not filter.** At 40 MSa/s a sender at +25 MHz appeared at −15 MHz with its full
+  level. [Ref+M] So the analog filter (section 7.2) has to be narrower than the rate.
+- `adctrig` never writes the divider and does not read the argument that selects the rate on the C5. A rate other than
+  80 MSa/s needs own register writes. [RE]
+
+---
+
+## 6. Tuning
+
+### 6.1 Range
+
+| Way | LO in MHz | Tag |
+|---|---|---|
+| direct | 2200 to 2880 | [HW] |
+| through the 5/6 divider (6.3) | 1840 to 2400 | [HW] |
+
+Checked every 40 MHz with the harmonics of the crystal: each arrived within 0.1 kHz of its place. 2160, 2920 and, with
+the divider, 1800 and 2440 failed. `0x62:12[3:2]` tells whether the PLL is inside its window: 0 inside, 1 below, 2
+above. The edges differ from chip to chip: here 2180 to 2912 MHz [HW], on another chip 2140 to 2884 [Ref+M]. Check the
+field after tuning.
+
+**A harmonic of the crystal is received at every multiple of 40 MHz**, among them 2400, 2440 and 2480 MHz, about 47 dB
+above the noise of a 150 Hz wide bin. [HW]
+
+### 6.2 Functions
+
+- `chip_v7_set_chan(chan_or_mhz, bw)` is the complete channel setup with calibration. It converts MHz into a channel
+  number (`mhz2ieee`), so **frequencies off the Wi-Fi grid are lost**. [RE]
+- `phy_set_freq(mhz, offset)` sets the PLL directly. It stores the offset as int16 in `phy_param+32` and passes the
+  crystal selector `phy_param[81]`. [RE]
+- An offset set before does not shift the next `chip_v7_set_chan`. [HW]
+- `phy_set_freq` alone is enough for a small step: 0.26 ms, and the receiver goes on. [HW]
+- The offset is in kHz; steps of 1 kHz are exact to ≈ 0.1 kHz. [HW] If `phy_param[423]` is not 0, the same function
+  divides it by 10 more, so its unit is 100 Hz. [RE] Who sets this byte is [Open].
+- PLL step 114 Hz: `f = 3 × 40 MHz × (16 + W / 2^20)`. [RE]
+
+Sequence [HW]: divider off; `chip_v7_set_chan(2412, 0)`; `phy_set_freq(mhz, khz)`; front end (section 2.4); divider if
+needed; wait 3 ms.
+
+### 6.3 5/6 divider
+
+Bit 3 of the analog register `0x62:16` (host 1): LO = PLL / 1.2, for receiver and transmitter alike. Set the PLL to 1.2
+times the frequency. Use it below 2200 MHz. Change only this bit, switch it off before
+`chip_v7_set_chan`, and on after the front end is set up. [HW]
+
+### 6.4 Analog registers
+
+`rom_chip_i2c_readReg(block, host, reg)` at `0x400012b8`, `rom_chip_i2c_writeReg(block, host, reg, value)` at
+`0x400012c0`. [IDF] The PHY uses the same bus, so protect the accesses.
+
+| Block | Content |
+|---|---|
+| `0x62` | PLL: capacitor code in reg 5 and reg 7 bit 2; reg 12 `[3:2]` window: 0 inside, 1 below, 2 above |
+| `0x63` | PLL divider word, regs 3–6 |
+| `0x67` | analog filters (section 7.2) |
+
+[Ref+M]
+
+---
+
+## 7. Gain and bandwidth
+
+### 7.1 Gain
+
+`force_rx_gain(force, index, 0)` writes only `0x600a702c`: `[31:24]` index, bit 23 force. [RE] Bits `[14:8]` hold the
+largest calibrated index; it must be below 80. [Ref]
+
+- **The front-end calls of 2.4 step 4 cancel a forced gain.** Set the gain after them, also after every retune. [HW]
+- 0.9 dB per step from index 53 to 79. [HW] A step at low indices was not measured: the source was too weak.
+- Without a forced gain the AGC uses 78 to 79. [HW]
+- The DC offset grows with the gain: 35 at index 60, 96 at 70, 244 at 79 (full scale 512). So 79 leaves only half of
+  the range. It is steady within 0.1 s after a change of the gain. [HW]
+- A forced gain gets lost now and then, after some thousand transmissions. `zsdr` sets it again before a capture.
+  [Ref+M]
+
+### 7.2 Analog filter
+
+Capacitor code in `0x67:4` (I) and `0x67:5` (Q), bits `[5:0]`; keep bits 7:6. Width between the −3 dB points, from the
+noise at 2484 MHz [Ref+M]:
+
+| Code | 0 | 4 | 8 | 12 | 16 | 24 | 32 | 40 | 48 | 60 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| MHz | 54 | 48 | 39 | 33 | 28 | 23 | 20 | 17 | 15 | 12 |
+
+- 40 MSa/s: code for 31 MHz keeps ± 15 MHz flat; beyond 25 MHz the folds are 15 to 25 dB down. [Ref+M]
+- 16 MSa/s: code 60. What folds to the centre from ± 16 MHz is 40 dB weaker. [HW]
+- Measured with a tone, relative to 0.5 MHz [HW]:
+
+| Offset | 6 MHz | 8 MHz | 10 MHz | 12 MHz | 16 MHz | 20 MHz | 30 MHz |
+|---|---|---|---|---|---|---|---|
+| code 0 | 0 | −1 dB | −2 dB | −3 dB | −2 dB | −3 dB | −2 dB |
+| after tuning (code 29) | 0 | 0 | — | −7 dB | −25 dB | −36 dB | −56 dB |
+| code 60 | −1 dB | −16 dB | −31 dB | −38 dB | −40 dB | −47 dB | −44 dB |
+
+- Leave the bandwidth argument of `chip_v7_set_chan` at 0: the 40 MHz mode ignores the code and is 16 to 21 dB down at
+  ± 25 MHz. [Ref+M]
+- A channel setup can write the PHY's own values again (`filter_dcap_set` writes regs 4–7 and 12–15 from `phy_param`),
+  so set the code after tuning. [RE], [Hyp]
+
+---
+
+## 8. RX DSP
+
+### 8.1 IQ estimator: the first filter stage in hardware
+
+A calibration unit of the PHY that sums the receive samples **at the full 80 MHz in hardware**. The CPU can read the
+sums while they grow. The difference of two readings is a boxcar filter with decimation: the first filter stage costs no
+computing time. [HW]
+
+| Address | Fields | Tag |
+|---|---|---|
+| `0x600a0470` | `[27:26]` mode = 1 | [RE], [HW] |
+| `0x600a0474` | `[20:19]` source = 2, `[16:2]` count − 1, bit 1 start, bit 0 enable | [RE], [HW] |
+| `0x600a0488`, `…048c` | sum of I, sum of Q, signed, × 64; a tone above the LO has a positive frequency | [HW] |
+| `0x600a0490` | sum of I² + Q², ÷ 8 | [RE], [Ref+M] |
+| `0x600a0494`, `…0498`, `…049c` | sums of I², Q² and I·Q, ÷ 4 | [Ref+M] |
+| `0x600a04a0` | bit 16: done | [RE] |
+
+- Start: enable, wait 1 µs, start. [RE]
+- **A run ends after 32 768 inputs (410 µs); after that the sums stand still.** Restart it earlier, by writing enable
+  (start = 0) and directly after it enable and start. No other order works: without the first write, or with enable
+  = 0 in between, all later sums are 0. [HW]
+- **A restart directly after a reading loses 17.4 ± 0.1 inputs.** The number is constant, so the first sum can be scaled
+  up: at 64 inputs per sum by 64 / 46.6. [HW] Uncorrected, the DC offset and every signal get a gap of 27 % of one sum
+  at each restart.
+- I and Q are two reads, so they are apart in time. Reading Q, I, Q and averaging Q should remove it.
+  [Ref] The remaining skew is not measured. [Open]
+- Cost of a loop in plain C with interrupts masked, storing 32-bit I and Q: 80 cycles with Q, I, Q; 64 with one read
+  each. One register read costs 6 to 11 cycles. [HW]
+
+| Sum rate | Cycles | One read each | Q, I, Q |
+|---|---|---|---|
+| 1.25 MSa/s | 128 | in time | in time |
+| 2 MSa/s | 80 | in time | in time, nothing left |
+| 2.5 MSa/s | 64 | in time, nothing left | too slow |
+
+[HW]
+
+- The sums run on while the dump engine works, so the estimator can also serve as a level meter for an AGC. [Ref+M]
+- **A late reading is not a lost sample.** The part missing in one difference is in the next, so the error is a first
+  difference, small near the centre of the band. [Hyp]
+- **The noise rises towards the LO.** Relative to the noise beyond 125 kHz, at gain index 70 [HW]:
+
+| Offset | 1–3 kHz | 3–10 kHz | 10–31 kHz | 31–62 kHz | 62–125 kHz |
+|---|---|---|---|---|---|
+| Noise | +19 dB | +15 dB | +10 dB | +6 dB | +3 dB |
+
+Weakest rejection of the boxcar, for signals that fold into the usable band (calculated from sin(x)/x):
+
+| Sum rate | Inputs per sum | CPU cycles | ± 31.25 kHz | ± 62.5 kHz | ± 125 kHz |
+|---|---|---|---|---|---|
+| 1 MSa/s | 80 | 160 | −29.8 dB | −23.6 dB | −17.1 dB |
+| 1.25 MSa/s | 64 | 128 | −31.8 dB | −25.6 dB | −19.2 dB |
+| 2 MSa/s | 40 | 80 | −36.0 dB | −29.8 dB | −23.6 dB |
+| 2.5 MSa/s | 32 | 64 | −37.9 dB | −31.8 dB | −25.6 dB |
+
+Measured at 1.25 MSa/s with a tone that folds to 91.6 kHz, in brackets the calculated value: −22.9 (−23.4) dB from 1.34
+MHz, −24.0 (−29.1) dB from 2.59 MHz, −38.9 (−32.5) dB from 3.84 MHz. [HW] The reason for the difference at 2.59 MHz is
+[Open].
+
+### 8.2 Stream to the host
+
+This section is [Hyp]: worked out from the measurements above and the costs on the C5, which has the same kind of core.
+
+| Way | Available | Needed | Verdict |
+|---|---|---|---|
+| Ring at 40 MSa/s, filter on the CPU | 4 cycles per sample | 7.6 for the first stage alone (C5 §8.3) | no |
+| Ring at 16 MSa/s, filter on the CPU | 10 | ≈ 11: 7.6 for the first stage, 3.4 for the rest | not with the filters of the C5 |
+| **Estimator, then filters on the CPU** | 128 at 1.25 MSa/s | ≈ 80 for reading in plain C, the rest for the stages behind it and USB | **first choice** |
+
+**First profile: sums at 1.25 MSa/s, then ÷ 16 to 78.125 kSa/s with 62.5 kHz usable.** That is the rate of profile 0 on
+the C5, and the boxcar keeps the 30 dB of `PLAN.md` 1 (section 8.1). Second: sums at 2.5 MSa/s ÷ 16 = 156.25 kSa/s with
+up to 125 kHz; it needs one read each, a fractional delay for Q, and a faster loop.
+
+- The reading must be on time, so interrupts are masked and the USB FIFO is served in small portions between two
+  readings: 78.125 kSa/s in ci16 are 4 bytes per 16 readings.
+- The droop of the boxcar at the band edge is below 0.02 dB and needs no correction.
+
+---
+
+## 9. USB-Serial/JTAG
+
+The block is the same as on the C5, so the polled access and its rules apply (C5 §9.3). Polled with interrupts masked:
+1.08 MB/s to the host, 0.8 MB/s to the chip. Receiving costs 28 cycles per byte when the FIFO is read until the status
+bit says it is empty. [HW] For 78.125 kSa/s in ci16 0.31 MB/s are enough.
+
+---
+
+## 10. TX
+
+### 10.1 Chain on and off
+
+1. `esp_phy_wifi_tx_tone(1, mhz, backoff)`: tunes to a Wi-Fi channel, switches the chain on and starts a carrier.
+   `backoff` in quarter dB. [RE] It rounds to the channel grid: 2437 to 2441 all give channel 6. [Ref+M]
+2. Stop only the carrier; the chain stays on. The two outputs need different settings (`0x600a0414[1:0]`, source of the
+   DAC):
+
+| Output | Carrier off | DAC source | Tag |
+|---|---|---|---|
+| playback (10.2) | clear bit 18 in `0x600a0420` and `0x600a0424` | 0 | [HW] |
+| DC register (10.3) | `ram_stop_tx_tone(1)`, which clears the same bits | 3 | [HW] |
+
+3. `phy_set_freq(mhz, khz)` for the exact frequency. A second channel setup would switch the chain off again. [Ref]
+   After `ram_stop_tx_tone` this leaves the chain on. [HW]
+4. Off: `esp_phy_wifi_tx_tone(0, …)`, then the whole receiver setup (2.4, steps 3–5). The receiver then works as
+   before. [HW]
+
+- `zsdr` limits transmission to 2400–2500 MHz because of step 1. Step 3 moves the PLL anywhere, and transmission through
+  the 5/6 divider was measured. [Ref+M] So a wider range is likely. [Hyp]
+- Step 1 radiates a carrier until step 2. Use the largest backoff.
+- **The backoff has no effect on the samples afterwards**: 84 and 60 give the same level within 1.5 dB. [HW] The level
+  follows the amplitude of the samples.
+
+### 10.2 Playback engine `0x600a900c`
+
+| Bits | Field | Tag |
+|---|---|---|
+| 31 | run; no trigger pulse needed | [HW] |
+| 19 | loop until run is cleared | [HW] |
+| 18 | done, after a single pass | [Ref+M] |
+| 15 | 1 = 80 MSa/s, 0 = 40 MSa/s (on the C5 it is bit 17, inverted) | [HW] |
+| `[13:0]` | words, up to 16 383, from the start of the block | [Ref+M] |
+| `[27:20]` | repeat count on the C5; not tried here, keep 0 | [Open] |
+
+- Word: I `[9:0]`, Q `[19:10]`. A tone comes out on the expected side. Its image is 26 dB down, the carrier 36 dB for
+  amplitude 100. [HW] `zsdr` reports 37 to 40 dB for the image: another chip. Whether it can be corrected in the samples
+  is [Open].
+- Needed: clocks as in 3.2 step 1, block 2 given to the engine (owner `[11:8]` = 4), chain on (10.1). Without the clocks
+  "done" comes on time, but nothing is radiated. [Ref+M]
+- No Espressif code uses this register. [RE]
+- **The owner can change between blocks 1 and 2 during playback.** With the same tone in both, switched every 0.1 to 1
+  ms at any position, nothing is added to the spectrum down to −43 dBc; with two tones both appear. [HW] So the TX
+  stream of the C5 (C5 §10.9) is possible.
+
+→ capability: tx loop of up to 16 383 samples at 80 or 40 MSa/s.
+
+### 10.3 DC register `0x600a0444`
+
+I `[9:0]`, Q `[19:10]`; keep the upper bits. The DAC holds the last value. The CPU writes it at the sample rate.
+[HW] Writes from memory are in time up to 2.5 MSa/s (64 cycles each). [HW] `zsdr` streams 125 kSa/s from USB this way.
+[Ref+M]
+
+The hold leaves images at multiples of the write rate. Tone at 50 kHz [HW]:
+
+| Write rate | First pair | Second pair |
+|---|---|---|
+| 1 MSa/s | −26, −27 dBc | −32, −34 dBc |
+| 1.25 MSa/s | −28, −29 dBc | −34, −38 dBc |
+| 2.5 MSa/s | −34, −38 dBc | not measured |
+
+### 10.4 Stream from the host
+
+This section is [Hyp]: worked out from the measurements above and the costs on the C5, which has the same kind of core.
+
+| Way | Available | Needed | Verdict |
+|---|---|---|---|
+| Playback at 40 MSa/s with rotation | 4 cycles per word | 3.2 to 3.6 for 78 kSa/s, 4.3 for 156 kSa/s (C5 §10.9) | 78 kSa/s at the limit; cleanest signal |
+| **DC register at 1.25 MSa/s** | 128 per write | ≈ 15 for the write, the rest for interpolation and USB | **first choice**, with images at −28 dBc |
+
+### 10.5 TX safety rules
+
+Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, as on the C5 (C5 §10.10). The carrier of
+10.1 step 1 falls under them too.
+
+---
+
+## 11. What does not work
+
+| Approach | Why not | Tag |
+|---|---|---|
+| Ring as continuous input for filters on the CPU | too many samples per second for one core at 160 MHz (8.2) | [Hyp] |
+| Rate field of the C5 in `DUMP_MODE`, rate argument of `adctrig` | neither exists on the C6 (3.1, 5) | [RE], [Ref+M] |
+| Restarting the estimator with a single write | all later sums are 0 (8.1) | [HW] |
+| Q, I, Q reads at 2.5 MSa/s | 80 cycles needed, 64 there (8.1) | [HW] |
+| Forcing the gain before the front-end calls | they cancel it (7.1) | [HW] |
+| Setting the TX level with the backoff | no effect on the samples (10.1) | [HW] |
+| Wi-Fi driver beside a ring over two banks | its image needs one of them (2.1) | [Ref+M] |
+
+---
+
+## 12. Capability summary
+
+| Capability | C6 value | Basis |
+|---|---|---|
+| RX frequency range | 1840 to 2880 MHz | §6.1 [HW] |
+| TX frequency range | verified 2447 MHz; the range of the PLL is likely | §10.1 [HW], [Hyp] |
+| Tuning step | 1 kHz | §6.2 [HW] |
+| Retune time | 0.26 ms for a small step; 3 ms to settle after a full setup | §6.2 [HW] |
+| Raw sample format | 10-bit signed I/Q, spectrum not mirrored | §4 [HW] |
+| RX snapshot | ≤ 16 380 samples at 80/40/26.67/16 MSa/s | §3.2, §5 [HW] |
+| RX stream | goal: 78.125 kSa/s, ci16 and ci8, 62.5 kHz usable | §8.2 [Hyp] |
+| RX gain | 0.9 dB per step from index 53 to 79, manual or AGC | §7.1 [HW] |
+| RX analog bandwidth | 12 to 54 MHz | §7.2 [Ref+M] |
+| TX loop | ≤ 16 383 samples at 80 or 40 MSa/s | §10.2 [HW] |
+| TX stream | goal: 78.125 kSa/s, ci16 and ci8 | §10.4 [Hyp] |
+| TX purity | carrier −36 dBc, image −26 dBc | §10.2 [HW] |
+| Duplex | half duplex; both at once not tested | [Open] |
+| Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip | §9 [HW] |
+
+---
+
+## 13. Development setup and test method
+
+- Flash through the native port. Logs are on UART0. [HW]
+- **HackRF as source:** CW, amplitude 40…60, TX VGA 0, amplifier off. **As receiver:** 1 MHz beside the LO, so that
+  carrier, tone and image fall on different frequencies; LNA 16, VGA 14, 8 MSa/s.
+- **The harmonics of the crystal are a test signal** at every multiple of 40 MHz (6.1). They need no transmitter and
+  have no frequency error against the chip. Keep other measurements away from them.
+
+---
+
+## 14. Open questions
+
+1. Cost of the whole RX chain with filters and USB beside the readings of the estimator. (8.2)
+2. Cost of the interpolation and USB beside the writes to the DC register, and beside playback with rotation. (10.4)
+3. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
+4. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
+5. Rotation of the ring as on the C5: is every sample there? (3.3)
+6. Image of the transmitter: can it be corrected in the samples? (10.2)
+7. Linear range of the transmitter over the amplitude; absolute level. (10.2)
+8. Transmission outside 2400–2483.5 MHz. (10.1)
+9. Gain steps below index 53; how often a forced gain gets lost. (7.1)
+10. Which watchdog reset stops the transmitter. (2.5)
+11. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
+12. Who sets `phy_param[423]`, the unit of the offset. (6.2)
+13. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
+14. Repeat count of the playback. (10.2)
+15. Full duplex. (12)
