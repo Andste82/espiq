@@ -224,7 +224,7 @@ Noise density at gain 50: −113.2, −112.8 and −112.2 dBFS/Hz at 80, 40 and 
 - Range: RX from 2402 to 2484 MHz, TX on channels 1 to 13 with the same level within 1.5 dB. script: `tune.py` [HW]
 - **During a stream** core 0 can retune while core 1 captures. The call takes 0.25 ms for a Wi-Fi channel and 0.55 ms
   for any other frequency; the receiver has settled within one turn (0.5 ms). With the turns dropped for that and the
-  memory of the filters the stream is silent for 3.0 ms, 3.5 ms at 62.5 and 71.4 kSa/s, at most 4.0 ms. No turn is
+  memory of the filters the stream is silent for 3.0 ms, 3.5 ms at 62.5 kSa/s, at most 4.0 ms. No turn is
   missed, also at 142.9 kSa/s. [HW]
 - **The gain stays while tuning**, as does the filter code, unless `rom_pbus_workmode()` is called: that clears FORCE
   and leaves the gain to the AGC (7.1). [HW]
@@ -291,8 +291,8 @@ At the edge of 10, 20 and 32 MHz of usable bandwidth the alias rejection is 32, 
 - MAC16 loads aligned pairs of samples. For windows that begin at an odd sample, use a second coefficient set, moved by
   one. [HW]
 - **Two FIRs instead of one:** the first is short and only suppresses what folds at its own output rate. The last one
-  decimates by 2, is steep and takes out the droop of everything before it. At 142.9 kSa/s (decimation 7, a prime) there
-  is only one.
+  decimates by 2, is steep and takes out the droop of everything before it. From 166.667 kSa/s on
+  there is only one: the last of two takes 126 samples per turn at most.
 
 ### 8.2 Filters and load of core 1
 
@@ -301,18 +301,16 @@ One turn of 8064 words lasts 120 960 cycles. Behind the CIC the rate is 1 MSa/s.
 | Output | First FIR: taps, D | Last FIR: taps, D | Usable band | Alias rejection | Load |
 |---|---|---|---|---|---|
 | 20.833 kSa/s | 160, 24 | 56, 2 | 18.1 kHz | ≥ 50 dB | 60.2 % |
-| 35.714 kSa/s | 96, 14 | 64, 2 | 31.7 kHz | ≥ 50 dB | 62.5 % |
 | 41.667 kSa/s | 80, 12 | 76, 2 | 37.9 kHz | ≥ 50 dB | 63.7 % |
 | 62.5 kSa/s | 56, 8 | 116, 2 | 58.7 kHz | ≥ 50 dB | 69.6 % |
-| 71.429 kSa/s | 48, 7 | 136, 2 | 67.8 kHz | ≥ 50 dB | 72.5 % |
 | 83.333 kSa/s | 40, 6 | 116, 2 | 77.5 kHz | ≥ 50 dB | 73.0 % |
 | 125 kSa/s | 28, 4 | 116, 2 | 116.2 kHz | 47 dB | 81.2 % |
-| 142.857 kSa/s | | 208, 7 | 127.1 kHz | 45 dB | 83.0 % |
+| 166.667 kSa/s | | 176, 6 | 150 kHz | 43 dB (computed) | 83.4 % |
 | 250 kSa/s | | 96, 4 | 220 kHz | ≥ 30 dB, 36 dB computed | 81.9 % |
 | 333.333 kSa/s | | 72, 3 | 293.3 kHz | 30 dB (computed) | 85.7 % |
 
 - The usable band is flat within 0.05 dB. The longest turn takes 87.6 % of its time, at 333.333 kSa/s.
-- At 125 and 142.857 kSa/s the weakest spot is a signal at 1 MHz ± the edge of the usable band, beside the double zero
+- At 125 and 166.667 kSa/s the weakest spot is a signal at 1 MHz ± the edge of the usable band, beside the double zero
   of the CIC; "≥ 50" is the limit of the measurement.
 - **Around 8 MHz only the pairs suppress**, by 40 dB at the band edge of 125 kSa/s. The analog filter at code 127 has to
   add the rest; both together give at least 53 dB.
@@ -329,13 +327,14 @@ The fastest rates that a line carries, without a gap in the chip [HW]:
 |---|---|---|
 | **921 600 baud** | 41.667 kSa/s | 20.833 kSa/s |
 | 2 Mbaud | 83.333 kSa/s | 41.667 kSa/s |
-| 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
-| 6 Mbaud | 250 kSa/s | 142.857 kSa/s |
-| 8 Mbaud | 333.333 kSa/s | 142.857 kSa/s |
+| 3 Mbaud | 125 kSa/s | 62.5 kSa/s |
+| 4 Mbaud | 166.667 kSa/s | 83.333 kSa/s |
+| 6 Mbaud | 250 kSa/s | 125 kSa/s |
+| 8 Mbaud | 333.333 kSa/s | 166.667 kSa/s |
 | 12 Mbaud | 333.333 kSa/s | 250 kSa/s |
 
-142.857 and 71.429 kSa/s at 3 Mbaud, and 142.857 kSa/s in ci16 at 6 Mbaud, use 97 % of the line, so a clock difference
-of 2 % between bridge and chip is not covered.
+These fill at most 87 % of the line, 94 % at 921 600 baud. A stream that fills 97 % never catches up after a pause of
+the host, and does not cover a clock difference of 2 % between bridge and chip. [HW]
 
 **Every frame needs a sequence number and a CRC-32.** The line to the host has no flow control for received streams and
 damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW] The bytes are lost in
@@ -485,13 +484,11 @@ Core 1 draws straight lines between the points and writes the register every 30 
 | Input | Points per sample | Steps per point | Strongest image | Load of core 0 |
 |---|---|---|---|---|
 | 20.833 kSa/s | 16 | 24 | ≤ −50 dB | 10 % |
-| 35.714 kSa/s | 16 | 14 | ≤ −50 dB | 17 % |
 | 41.667 kSa/s | 16 | 12 | ≤ −50 dB | 19 % |
 | 62.5 kSa/s | 16 | 8 | ≤ −50 dB | 31 % |
-| 71.429 kSa/s | 16 | 7 | ≤ −50 dB | 36 % |
 | 83.333 kSa/s | 8 | 12 | ≤ −50 dB | 29 % |
 | 125 kSa/s | 8 | 8 | −45 dB, at 8 MHz | 45 % |
-| 142.857 kSa/s | 8 | 7 | −44 dB, at 8 MHz | 53 % |
+| 166.667 kSa/s | 8 | 6 | −40 dB, at 8 MHz (computed) | 60 % |
 | 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 63 % |
 | 333.333 kSa/s | 4 | 6 | −34 dB, at 8 MHz (computed) | 81 % |
 
@@ -508,11 +505,10 @@ Core 1 draws straight lines between the points and writes the register every 30 
 - **Feed the RTC watchdog only every 400 ms.** Its register is behind the slow clock's bus, and a write there holds up
   those of core 1. Then 0.0015 % of the points come late, with a feed in every round 1.7 %. [HW]
 - The stream needs 1536 samples before it starts, to fill the ring; with fewer it runs dry at once. [HW]
-- The host may pause for 350 ms at 41.667 kSa/s, for 110 ms at 125 kSa/s and 90 ms at 142.857 kSa/s, with 15 360 samples
-  of credit. [HW]
+- The host may pause for 350 ms at 41.667 kSa/s, for 110 ms at 125 kSa/s and 60 ms at 250 kSa/s, with 15 360 samples of
+  credit. [HW]
 - **A stream that fills 97 % of the line (8.3) cannot make up for a pause of the host:** its samples come late from then
-  on. ci16 at 142.857 kSa/s lost 9 % of 50 MB at 6 Mbaud that way; at 8 Mbaud only the pause itself is missing. So take
-  a faster line than the stream needs. [HW]
+  on, up to 9 % of 50 MB. On a line with room to spare only the pause itself is missing. [HW]
 
 → capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band,
 0.92 from 250 kSa/s on.

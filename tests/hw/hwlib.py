@@ -34,7 +34,7 @@ def cli(*args):
 ALIAS = {"ESP32-C5": {0: 38.5, 2: 10, 3: 24, 8: 24},
          "ESP32-C6": {3: 24, 7: 27},
          "ESP32-S31": {3: 24, 7: 24},
-         "ESP32": {0: 50, 1: 50, 2: 50, 3: 34, 4: 27, 5: 32, 8: 45, 9: 50, 10: 50, 11: 50, 12: 47}}
+         "ESP32": {16: 32, 40: 27, 80: 34, 21: 50, 42: 50, 63: 50, 83: 50, 125: 47, 167: 43}}
 _caps = None
 tuned = 0.0              # Hz: what the device reported for the last capture; its grid can be coarser than 1 kHz
 

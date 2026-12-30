@@ -12,7 +12,7 @@ is noise and only an upper limit (marked <=). Other marks:
              attenuation of the analog filter instead, measured without folding at 80 MSa/s. Only for the ESP32-C5:
              other chips take snapshots with another filter setting than streams
 
-usage: stream_quality.py [-p PORT] [--mhz 2440] [--profile 0] [--format ci16] [--amp 20] [--gain DB]
+usage: stream_quality.py [-p PORT] [--mhz 2440] [--profile N] [--format ci16] [--amp 20] [--gain DB]
 """
 import argparse, math, statistics
 
@@ -21,7 +21,7 @@ from hwlib import capture, carrier, check, finish, level, spectrum, strongest
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--mhz", type=float, default=2440)
-ap.add_argument("--profile", type=int, default=0)
+ap.add_argument("--profile", type=int, help="default: the first one, which is the default of the device")
 ap.add_argument("--format", help="default: ci16 if the profile has it")
 hwlib.options(ap)
 ap.add_argument("--amp", type=int, default=20, help="HackRF carrier amplitude, 0..127")
@@ -29,6 +29,8 @@ ap.add_argument("--gain", type=float, help="default: 76 dB, or the default of a 
 a = ap.parse_args()
 hwlib.use(a)
 RX = hwlib.caps().rx
+if a.profile is None:
+    a.profile = next(iter(RX.profiles))
 P = RX.profiles.get(a.profile)
 if not P or P.kind != "continuous" or (a.format and a.format not in P.formats):
     ap.error("the device has no such continuous profile")

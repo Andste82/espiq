@@ -180,10 +180,10 @@ def one(args, profile):
 def level_and_death(args):
     line, f_top, lo_rx, rate = None, None, None, RATE
     levels = {}
-    rate, fmt, _ = PROFILES[0]
+    rate, fmt, _ = PROFILES[next(iter(TX.profiles))]
     path = tone_file(rate, fmt, False, 8)
     for level in (args.level, args.level - 6, args.level - 12):
-        p = sender(args, 0, path, level)
+        p = sender(args, next(iter(TX.profiles)), path, level)
         time.sleep(1.2 if not hwlib.caps().uart else 2.5)
         lo_rx = args.freq * 1e6 - 300e3
         # the weakest of three: packets of others are short
@@ -220,6 +220,6 @@ if not any(lo <= a.freq * 1e6 <= hi for lo, hi in TX.bands) or a.level > limit:
     ap.error("outside the bands of the device, or above %g dB" % limit)
 for n in a.profiles or list(PROFILES):
     one(a, n)
-if not a.profiles or 0 in a.profiles:
+if not a.profiles or next(iter(TX.profiles)) in a.profiles:
     level_and_death(a)
 finish()

@@ -325,6 +325,13 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
 - Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
   bandwidth, formats. A profile enters the table only after its hardware tests (section 9) passed; its measured alias
   rejection and load are in the chip document.
+- **One raster of stream rates for all chips:** 1 MSa/s divided by 48, 24, 16, 12, 8, 6, 4 and 3. The id of a profile
+  is its rate: kSa/s of a stream, MSa/s of a snapshot or loop, the same on every chip. The link decides how far up the
+  raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
+  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6. State: ESP32 done; the S31
+  gets it with 10.1 step 6, the C5 and C6 after that.
+- **UART0 as second link of every chip** (open for C5, C6 and S31): the profiles of its baud rate, as on the ESP32. Each
+  chip needs its own `uart_driver.c`; the highest baud rate has to be measured.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
   Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
   lower clean input rate frees CPU time for better filters (C5 §5, §7).
@@ -523,7 +530,7 @@ there until it is played; a short one would waste most of a slot and is copied i
 |---|---|---|
 | 20 and 16 MSa/s | `ci8` | native, unfiltered |
 | 16 MSa/s | `ci10` (step 7) | native, unfiltered |
-| 10 MSa/s and below, down to about 250 kSa/s | `ci16`, `ci8` | filtered |
+| 10, 5, 2.5 and 1 MSa/s, and the raster of section 6 from 333 kSa/s down | `ci16`, `ci8` | filtered |
 | up to 80 MSa/s | `ci16`, `ci8` | snapshot, loop |
 
 **Steps.** Each ends with a firmware that works and its tests; the later ones build on the earlier ones.

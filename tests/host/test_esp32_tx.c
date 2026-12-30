@@ -253,7 +253,7 @@ static void test_gain(void)
     memset(silent, 0, sizeof silent);
     for (uint32_t k = 0; k < 2 * SAMPLES; k++) sig[k] = 16384;
     gain = 6400;
-    CHECK_EQ(begin(3), ESPIQ_OK);           /* 8 points per sample, 8 steps per point */
+    CHECK_EQ(begin(4), ESPIQ_OK);           /* 8 points per sample, 8 steps per point */
     restart(8 * 6000);
     e32_tx_fill(4000);
     gain = espiq_tx_gain(100, -600);
@@ -275,7 +275,7 @@ static void late_core0(void)
 static void test_dry(void)
 {
     core0 = late_core0;
-    CHECK_EQ(begin(3), ESPIQ_OK);
+    CHECK_EQ(begin(4), ESPIQ_OK);
     for (uint32_t k = 0; k < 2000; k++) ring[k] = 640u;
     atomic_store(&e32_tx_filled, 2000u);
     restart(8 * 4000);
