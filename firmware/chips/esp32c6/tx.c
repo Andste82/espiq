@@ -19,7 +19,7 @@
 #include "phy_private.h"
 #include "tx_filter.h"
 
-#define RAW_FULL       150
+#define RAW_FULL       150           /* linear up to 300: the filter may overshoot (§10.2) */
 #define RAW_LIMIT      200
 #define WATCHDOG_MS    1500u
 #define TIMER_HZ       40000000u     /* one tick per word at 40 MSa/s */
