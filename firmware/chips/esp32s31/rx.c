@@ -107,16 +107,20 @@ static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_
     const espiq_rx_chain_cfg_t chain = {.r1 = p->r1, .r2_log2 = p->r2_log2, .halfbands = p->halfbands, .mirrored = true,
                                         .format = cfg->format};
     const uint32_t soon = p->rate_num / p->rate_den / FRAMES_PER_S;
-    if (p->r1 ? !espiq_rx_chain_init(&s31_rx_chain, &chain)
-              : cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF) return ESPIQ_ERR_NOT_SUPPORTED;
+    const bool ring = !p->r1 && p->halfbands;
+    if (p->r1 && !espiq_rx_chain_init(&s31_rx_chain, &chain)) return ESPIQ_ERR_NOT_SUPPORTED;
+    if (!p->r1 && !ring && (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF))
+        return ESPIQ_ERR_NOT_SUPPORTED;
     if (!s31_set_rate(p->native_hz)) return ESPIQ_ERR_NOT_SUPPORTED;
     s31_filter_for(p->native_hz);
     esp_rom_delay_us(S31_SETTLE_US);
     s31_rx_cfg = (s31_rx_cfg_t){.ctrl = reset_ctrl | S31_DUMP_RING | 2u * S31_HALF, .mode = reg_read(S31_DUMP_MODE_REG),
                                 .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz,
+                                .ring = ring,
                                 .decimation = p->r1 ? espiq_rx_decimation(&chain) : 1u,
                                 .frame = soon < cfg->frame_samples ? soon : cfg->frame_samples,
                                 .bytes = cfg->format == ESPIQ_FMT_CI8 ? 2u : 4u};
+    if (ring) s31_rx_filter_start(p->halfbands, s31_rx_cfg.frame, cfg->format);
     espiq_spsc_init(&s31_rx_empty, empty_slots, S31_RX_EMPTY);
     espiq_spsc_init(&s31_rx_full, full_slots, S31_RX_FULL);
     s31_rx_holds = s31_rx_paused = s31_rx_overruns = 0;
@@ -129,7 +133,10 @@ static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_
 }
 
 static bool rx_give(espiq_block_t *b) { return espiq_spsc_put(&s31_rx_empty, b); }
-static espiq_block_t *rx_take(void) { return espiq_spsc_take(&s31_rx_full); }
+static espiq_block_t *rx_take(void)
+{
+    return s31_rx_cfg.ring ? s31_rx_filter_take() : espiq_spsc_take(&s31_rx_full);
+}
 
 static bool wait_loop(uint32_t number)
 {
@@ -167,7 +174,8 @@ static void rx_stop(void)
 
 static espiq_block_t *rx_reclaim(void)
 {
-    espiq_block_t *b = espiq_spsc_take(&s31_rx_full);
+    espiq_block_t *b = s31_rx_filter_reclaim();
+    if (!b) b = espiq_spsc_take(&s31_rx_full);
     return b ? b : espiq_spsc_take(&s31_rx_empty);
 }
 

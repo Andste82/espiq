@@ -20,6 +20,7 @@
 s31_tx_run_t s31_tx;
 espiq_tx_stats_t s31_tx_stats;
 static uint32_t at;                    /* samples of the buffer at tail that are used up */
+static bool playing;
 static uint32_t shared[OVERLAP];       /* the first words of the next half */
 
 void ESPIQ_HOT s31_tx_mute(void)
@@ -49,7 +50,19 @@ static void ESPIQ_HOT __attribute__((optimize("O3"))) convert(const s31_tx_table
     for (; n; n--, from += 2) *to++ = t->i[from[0]] | t->q[from[1]];
 }
 
-/* The next n words. What the control task has not delivered is silence. */
+static void ESPIQ_HOT __attribute__((optimize("O3"))) convert_filtered(const uint32_t *restrict from, uint32_t n,
+                                                                       uint32_t *restrict to)
+{
+    for (; n >= 4; n -= 4, from += 4, to += 4) {
+        const uint32_t a = from[0], b = from[1], c = from[2], d = from[3];
+        to[0] = (a >> 6 & 0x3ffu) | (a >> 12 & 0xffc00u);
+        to[1] = (b >> 6 & 0x3ffu) | (b >> 12 & 0xffc00u);
+        to[2] = (c >> 6 & 0x3ffu) | (c >> 12 & 0xffc00u);
+        to[3] = (d >> 6 & 0x3ffu) | (d >> 12 & 0xffc00u);
+    }
+}
+
+/* The next n words, a multiple of 4. What the control task has not delivered is silence. */
 static void ESPIQ_HOT make(uint32_t n, uint32_t *to)
 {
     const s31_tx_table_t *t = atomic_load_explicit(&s31_tx.table, memory_order_acquire);
@@ -57,12 +70,17 @@ static void ESPIQ_HOT make(uint32_t n, uint32_t *to)
     while (n) {
         const uint32_t tail = atomic_load_explicit(&s31_tx.tail, memory_order_relaxed);
         if (tail == atomic_load_explicit(&s31_tx.head, memory_order_acquire)) {
+            if (!playing && !s31_tx.end) continue;         /* the first two halves need more than the buffers hold */
             memset(to, 0, n * sizeof *to);
             s31_tx_stats.late++;
             return;
         }
         const uint32_t k = n < S31_HALF - at ? n : S31_HALF - at;
-        convert(t, s31_tx.buffer[tail % S31_TX_BUFFERS] + 2u * at, k, to);
+        if (s31_tx.filtered)
+            convert_filtered((const uint32_t *)(const void *)s31_tx.buffer[tail % (S31_TX_BUFFERS / 2u) * 2u] + at,
+                             k, to);
+        else
+            convert(t, s31_tx.buffer[tail % S31_TX_BUFFERS] + 2u * at, k, to);
         to += k;
         n -= k;
         at += k;
@@ -88,10 +106,16 @@ void ESPIQ_HOT s31_tx_stream_loop(void)
     const uint32_t cycles = s31_tx.cycles, half_cycles = S31_HALF * cycles;
     s31_tx_stats = (espiq_tx_stats_t){.margin_min = INT32_MAX};
     at = 0;
+    playing = false;
     uint32_t state = espiq_irq_mask();
     make(OVERLAP, shared);
     write_half(false);
     write_half(true);
+    /* The two halves emptied the buffers; the filter needs almost a half to fill one again. */
+    while (atomic_load_explicit(&s31_tx.head, memory_order_acquire) - s31_tx.tail < S31_TX_BUFFERS / 2u &&
+           !s31_tx.end) { }
+    playing = true;
+    if (s31_tx.end) goto out;
     s31_tx_play(S31_GATE_A, 2u * S31_HALF);
     uint32_t due = espiq_cycles() + (S31_HALF + OVERLAP / 2u) * cycles;
     for (bool second = false; !s31_tx.end; second = !second, due += half_cycles) {

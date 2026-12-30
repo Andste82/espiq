@@ -27,7 +27,9 @@ _Static_assert(sizeof s31_tx.buffer >= S31_PLAY_MAX * sizeof(uint32_t), "the new
 static bool on, streaming, looping, repeating;
 static espiq_tx_source_t source;
 static int32_t gain;                 /* of the table in use */
-static s31_tx_table_t tables[2];
+_Alignas(16) uint8_t s31_work[S31_WORK_BYTES];
+#define tables ((s31_tx_table_t *)(void *)s31_work)
+_Static_assert(sizeof s31_work >= 2u * sizeof(s31_tx_table_t), "two tables");
 
 /* ---------- transmitter (§5.1) ---------- */
 
@@ -47,6 +49,12 @@ static void s31_tx_off(void)
     phy_pbus_workmode();
     on = false;
     espiq_watchdog_stop();
+}
+
+/* Samples of the converter per sample of the stream. */
+static uint32_t up_of(const espiq_profile_t *p)
+{
+    return (uint32_t)((uint64_t)p->native_hz * p->rate_den / p->rate_num);
 }
 
 static espiq_err_t s31_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
@@ -71,6 +79,8 @@ static espiq_err_t s31_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr
                                                (phy_param[S31_PHY_TX_IQ + 1u] & 0x3fu));
     s31_filter_for(p->native_hz);
     s31_tx.end = false;
+    s31_tx.filtered = p->halfbands != 0;
+    s31_tx_engine.prebuf_min = (LEAD + 2u * RING) / up_of(p) + (s31_tx.filtered ? S31_TX_FILTER_DELAY : 0u);
     s31_tx.cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz;
     return s31_set_rate(p->native_hz) ? ESPIQ_OK : ESPIQ_ERR_ARG;
 }
@@ -157,9 +167,11 @@ static void follow_gain(void)
 static void fill_buffers(void)
 {
     uint32_t head = atomic_load_explicit(&s31_tx.head, memory_order_relaxed);
-    while (head - atomic_load_explicit(&s31_tx.tail, memory_order_acquire) < S31_TX_BUFFERS) {
-        uint8_t *to = s31_tx.buffer[head % S31_TX_BUFFERS];
-        for (uint32_t left = S31_HALF, k; left; left -= k, to += 2u * k) {
+    const uint32_t buffers = s31_tx.filtered ? S31_TX_BUFFERS / 2u : S31_TX_BUFFERS;
+    while (head - atomic_load_explicit(&s31_tx.tail, memory_order_acquire) < buffers) {
+        uint8_t *to = s31_tx.buffer[head % buffers * (S31_TX_BUFFERS / buffers)];
+        if (s31_tx.filtered) s31_tx_filter((uint32_t *)(void *)to);
+        else for (uint32_t left = S31_HALF, k; left; left -= k, to += 2u * k) {
             const void *from = source.span(source.ctx, left, &k);
             if (from) memcpy(to, from, 2u * k);
             else memset(to, 0, 2u * k);
@@ -172,28 +184,31 @@ static void s31_tx_feed(void)
 {
     espiq_watchdog_feed();
     if (!streaming) return;
-    follow_gain();
+    if (!s31_tx.filtered) follow_gain();
     fill_buffers();
 }
 
 static espiq_err_t s31_stream_start(const espiq_profile_t *p, const espiq_tx_source_t *s, uint32_t *latency)
 {
-    (void)p;
     source = *s;
+    if (!s31_tx.filtered && source.format != ESPIQ_FMT_CI8) return ESPIQ_ERR_NOT_SUPPORTED;
     s31_tx.head = s31_tx.tail = 0;
     s31_tx.table = s31_tx.table_used = &tables[1];
-    gain = ~*source.gain;
-    follow_gain();
+    if (s31_tx.filtered) {
+        s31_tx_filter_start(p, &source);
+    } else {
+        gain = ~*source.gain;
+        follow_gain();
+    }
     fill_buffers();
     streaming = true;
-    *latency = LEAD + RING;
+    *latency = (LEAD + RING) / up_of(p) + (s31_tx.filtered ? S31_TX_FILTER_DELAY : 0u);
     return s31_core0_run(s31_tx_stream_loop) ? ESPIQ_OK : ESPIQ_ERR_NO_RESOURCE;
 }
 
-const espiq_tx_engine_t s31_tx_engine = {
+espiq_tx_engine_t s31_tx_engine = {
     .raw_full = RAW_FULL,
     .raw_limit = RAW_LIMIT,
-    .prebuf_min = LEAD + 2u * RING,
     .power = s31_tx_power,
     .on = s31_tx_on,
     .off = s31_tx_off,

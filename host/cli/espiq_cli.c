@@ -315,6 +315,9 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     }
     if (s.f && fclose(s.f)) s.failed = true;
     if (r || st) return 1;
+    /* The device's messages about the stream come before this answer. */
+    uint16_t answer;
+    espiq_command(d, ESPIQ_OP_PING, "espiq", 5, NULL, 64, NULL, &answer);
     printf("%llu samples at %.6f MSa/s, %.6f MHz, gain %.2f, gaps %llu, bad frames %u, state %u\n",
            (unsigned long long)q->received, (double)q->rate_num / q->rate_den / 1e6, q->freq_hz / 1e6,
            q->gain_cdb / 100.0, (unsigned long long)q->gaps, q->bad_frames, q->state);
@@ -461,6 +464,8 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
         espiq_stop(d, &st);
         espiq_tx_poll(d, END_MS);
     }
+    /* The device's messages about the stream come before this answer. */
+    espiq_command(d, ESPIQ_OP_PING, "espiq", 5, NULL, 64, NULL, &st);
     if (f != stdin) fclose(f);
     printf("%llu samples sent, play %llu, underrun %llu, lost %llu, state %u\n", total,
            (unsigned long long)q->play, underrun, lost, q->state);

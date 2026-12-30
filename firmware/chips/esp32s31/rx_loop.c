@@ -9,6 +9,7 @@
  */
 #include "chip_regs.h"
 #include "espiq/platform.h"
+#include "preload.h"
 #include "rx.h"
 
 #define OVERLAP       128u     /* words before the end of a half from which on the engine writes both groups */
@@ -36,6 +37,19 @@ static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci8(uint32_t *restric
         const uint32_t a = from[0], b = from[1], c = from[2], d = from[3];
         to[0] = (a >> 12 & 0xffu) | (a << 6 & 0xff00u) | (b << 4 & 0xff0000u) | b << 22 >> 24 << 24;
         to[1] = (c >> 12 & 0xffu) | (c << 6 & 0xff00u) | (d << 4 & 0xff0000u) | d << 22 >> 24 << 24;
+    }
+}
+
+/* The same to I and Q with 16 bits, times 64; the samples 0, 2, ... to even and the others to odd. */
+static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci16(uint32_t *restrict odd, uint32_t *restrict even,
+                                                                const uint32_t *restrict from)
+{
+    for (uint32_t k = 0; k < S31_HALF; k += 4, from += 4, odd += 2, even += 2) {
+        const uint32_t a = from[0], b = from[1], c = from[2], d = from[3];
+        even[0] = (a >> 4 & 0xffc0u) | a << 22;
+        odd[0] = (b >> 4 & 0xffc0u) | b << 22;
+        even[1] = (c >> 4 & 0xffc0u) | c << 22;
+        odd[1] = (d >> 4 & 0xffc0u) | d << 22;
     }
 }
 
@@ -133,8 +147,16 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
 
         const uint32_t *const from = (const uint32_t *)(second ? S31_HALF_B : S31_HALF_A);
         espiq_block_t *b = NULL;
-        if (cfg.decimation > 1u) filter(from, S31_HALF, number);
-        else if ((b = espiq_spsc_take(&s31_rx_empty))) pack_ci8((uint32_t *)(void *)(b + 1), from);
+        const uint32_t head = atomic_load_explicit(&s31_rx_ring.head, memory_order_relaxed);
+        const bool room = cfg.ring &&
+                          head - atomic_load_explicit(&s31_rx_ring.tail, memory_order_acquire) < S31_RX_HALVES;
+        if (room) pack_ci16(s31_rx_part(head % S31_RX_HALVES, 0), s31_rx_part(head % S31_RX_HALVES, 1), from);
+        else if (cfg.ring) s31_rx_stats.overruns = ++s31_rx_overruns;     /* core 1 is late, the index runs on */
+        else if (cfg.decimation > 1u) filter(from, S31_HALF, number);
+        else if ((b = espiq_spsc_take(&s31_rx_empty))) {
+            s31_claim(b + 1, 2u * S31_HALF);
+            pack_ci8((uint32_t *)(void *)(b + 1), from);
+        }
         const uint32_t busy = espiq_cycles() - *at;
         const bool late = busy > in_time;
         if (late && out.block) out.block->n = 0;
@@ -143,6 +165,11 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
             b->first = (uint16_t)number;
             b->n = late ? 0 : S31_HALF;
             espiq_spsc_put(&s31_rx_full, b);
+        }
+        if (room && !late) {
+            s31_rx_ring.half[head % S31_RX_HALVES].index = *index;
+            s31_rx_ring.half[head % S31_RX_HALVES].number = (uint16_t)number;
+            atomic_store_explicit(&s31_rx_ring.head, head + 1u, memory_order_release);
         }
         *index += S31_HALF;
         s31_rx_stats.harvests++;

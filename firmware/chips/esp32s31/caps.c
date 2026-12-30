@@ -16,7 +16,11 @@ static const espiq_band_t bands[] = {
 /* §3.7, §6.5: without a digital filter. ci16 is more than USB carries. */
 #define RX_STREAM(id_, rate, usable)                                                                                   \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI8, .native_hz = rate}
-/* §3.9: 20 MSa/s -> CIC2 by 2 r1 -> CIC2 by 2^r2 -> one or two halfbands */
+/* The analog filter ends at 6.5 MHz (§6.5); 1 to 4 halfbands on core 1 */
+#define RX_HALFBANDS(id_, rate, usable, native, n)                                                                     \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = BOTH, .native_hz = native,         \
+     .halfbands = n}
+/* 20 MSa/s -> CIC2 by 2 r1 -> CIC2 by 2^r2 -> one or two halfbands */
 #define RX_FILTERED(id_, num, den, usable, r1_, r2_, halfbands_)                                                       \
     {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .formats = BOTH, .native_hz = 20000000,      \
      .r1 = r1_, .r2_log2 = r2_, .halfbands = halfbands_}
@@ -27,6 +31,10 @@ static const espiq_band_t bands[] = {
 static const espiq_profile_t rx_profiles[] = {
     RX_STREAM(20000, 20000000, 13000000),
     RX_STREAM(16000, 16000000, 10000000),
+    RX_HALFBANDS(10000, 10000000, 8000000, 20000000, 1),
+    RX_HALFBANDS(5000, 5000000, 4000000, 20000000, 2),
+    RX_HALFBANDS(2500, 2500000, 2000000, 20000000, 3),
+    RX_HALFBANDS(1000, 1000000, 800000, 16000000, 4),
     RX_FILTERED(333, 1000000, 3, 200000, 15, 0, 1),
     RX_FILTERED(250, 250000, 1, 150000, 20, 0, 1),
     RX_FILTERED(167, 500000, 3, 133300, 15, 0, 2),
@@ -47,12 +55,28 @@ static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_C
 /* ---------- TX (§5): the same rates as RX ---------- */
 
 #define TX_STREAM(id_, rate, usable) RX_STREAM(id_, rate, usable)
+/* tx_filter.c: 1 to 8 halfbands on core 1, and one times 3 where the rate asks for it */
+#define TX_FILTERED(id_, num, den, usable, native, n)                                                                  \
+    {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .formats = BOTH, .native_hz = native,        \
+     .halfbands = n}
 #define TX_LOOP(id_, rate, usable)                                                                                     \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
      .max_samples = 16384, .native_hz = rate}
 static const espiq_profile_t tx_profiles[] = {
     TX_STREAM(20000, 20000000, 13000000),
     TX_STREAM(16000, 16000000, 10000000),
+    TX_FILTERED(10000, 10000000, 1, 8000000, 20000000, 1),
+    TX_FILTERED(5000, 5000000, 1, 4000000, 20000000, 2),
+    TX_FILTERED(2500, 2500000, 1, 2000000, 20000000, 3),
+    TX_FILTERED(1000, 1000000, 1, 800000, 16000000, 4),
+    TX_FILTERED(333, 1000000, 3, 266700, 16000000, 4),
+    TX_FILTERED(250, 250000, 1, 200000, 16000000, 6),
+    TX_FILTERED(167, 500000, 3, 133300, 16000000, 5),
+    TX_FILTERED(125, 125000, 1, 100000, 16000000, 7),
+    TX_FILTERED(83, 250000, 3, 66700, 16000000, 6),
+    TX_FILTERED(63, 62500, 1, 50000, 16000000, 8),
+    TX_FILTERED(42, 125000, 3, 33300, 16000000, 7),
+    TX_FILTERED(21, 62500, 3, 16700, 16000000, 8),
     TX_LOOP(16, 16000000, 10000000),
     TX_LOOP(20, 20000000, 13000000),
     TX_LOOP(40, 40000000, 30000000),
@@ -70,8 +94,8 @@ static const espiq_stream_caps_t streams[] = {{
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
     /* §5.7: 0 is the end of the linear range at the lowest setting of the output stage */
     .gain = {.min_cdb = -4000, .max_cdb = S31_TX_MOST_CDB, .step_cdb = 1, .default_cdb = 0},
-    /* The slots of the USB driver, without those the USB port and the loop on core 0 have in use. */
-    .tx_ring = 2883584, .tx_reserve = 131072,
+    /* The slots of the USB driver, without those the USB port and the loop on core 0 have in use, with ci16. */
+    .tx_ring = 2097152, .tx_reserve = 131072,
     .levels = levels, .n_levels = COUNT(levels),
 }};
 

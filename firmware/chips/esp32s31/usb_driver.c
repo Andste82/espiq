@@ -4,9 +4,9 @@
  *
  * To the host: frames wait in PSRAM in the buffers they were written into. The control task copies them one behind the
  * other into packets of a small ring in internal RAM, from where the DMA sends them (reading PSRAM costs more, §7).
- * From the host: the DMA writes straight into slots in PSRAM. A long DATA frame stays there until its samples have been
- * played. Everything else goes through the ordinary receiver, short ones into blocks of their size: they would waste
- * most of a slot. That way is too slow for all samples of a fast stream.
+ * From the host: the DMA writes straight into the buffers of a second pool in PSRAM, the slots. A long DATA frame stays
+ * there until its samples have been played. Everything else goes through the ordinary receiver, short ones into blocks
+ * of their size: they would waste most of a slot. That way is too slow for all samples of a fast stream.
  *
  * Contexts, all on core 1: the control task, and the USB interrupt, which only passes finished transfers on and starts
  * the next ones. Interrupts are off for a moment where both use the same variable.
@@ -23,6 +23,8 @@
 #include "frame_out.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "preload.h"
+#include "rx.h"
 #include "soc/cache_reg.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
@@ -35,8 +37,10 @@
 #define SHORT_BYTES  1024u      /* blocks for frames that are not of full length */
 #define TASK_PRIO    10         /* above the control task: it answers the requests of the host */
 
-/* The host pauses for up to 25 ms now and then (§3.7): each direction holds 150 ms at 40 MB/s. */
+/* The host pauses for up to 25 ms now and then (§3.7): each direction holds 150 ms at 40 MB/s and more. From
+ * the host with ci16 a slot has half as many samples, but the credit is the same (caps.c). */
 #define WAITING_BYTES (6u * 1024u * 1024u)
+#define SLOTS_BYTES   (9u * 1024u * 1024u)
 #define FAST_BYTES    (16u * BLOC_BLOCK_STRIDE(16u + ESPIQ_BULK_BYTES + ESPIQ_PCRC_LEN))
 
 /* ---------- state ---------- */
@@ -61,22 +65,21 @@ static bloc_handle_t sending;             /* the frame that is partly copied */
 static const uint8_t *send_pos;
 static uint32_t send_left;
 
-/* From the host. A slot begins with a cache line for the head of the block. The transfer starts at the second line
- * with the header of the frame, whose place the end of the block's head takes afterwards. The longest frame fills it
- * exactly, and a shorter one ends with a packet that is not full: so the next one starts a new slot either way. */
+/* From the host. A slot begins with a cache line for BLOC's handle and the head of the block. The transfer starts at the
+ * second line with the header of the frame, whose place the end of the block's head takes afterwards. The longest frame
+ * fills it exactly, and a shorter one ends with a packet that is not full: so the next one starts a new slot either
+ * way. */
 #define OUT_BYTES    16384u
 #define OUT_PAYLOAD  (OUT_BYTES - ESPIQ_HDR_LEN)
 #define OUT_STRIDE   (S31_CACHE_LINE + OUT_BYTES)
-#define OUT_LONG     (OUT_PAYLOAD / 4u)   /* from here on a frame may keep its slot */
+#define OUT_LONG     SHORT_BYTES          /* from here on a frame may keep its slot: copying takes long */
 #define OUT_SPARE    32u                  /* slots only frames of full length may take: the credit counts on them */
 #define OUT_READY    16u                  /* slots the interrupt can use by itself: 6 ms at 40 MB/s */
 _Static_assert(OUT_STRIDE % S31_CACHE_LINE == 0 && OUT_BYTES % PACKET == 0, "whole lines and packets");
-_Static_assert(sizeof(espiq_block_t) <= S31_CACHE_LINE, "the head must fit");
-static uint8_t *out_mem;
-static uint32_t out_count;
-static espiq_block_t *out_free;
-static uint32_t out_free_count;
-static uint8_t *out_ring[OUT_READY];      /* given to the interrupt from give on, filled from done on */
+_Static_assert(BLOC_HEADER_SIZE + sizeof(espiq_block_t) <= S31_CACHE_LINE + ESPIQ_HDR_LEN, "the head must fit");
+_Static_assert(BLOC_BLOCK_STRIDE(OUT_STRIDE - BLOC_HEADER_SIZE) == OUT_STRIDE, "every slot begins with a line");
+static bloc_pool_t out_pool;
+static bloc_handle_t out_ring[OUT_READY];      /* given to the interrupt from give on, filled from done on */
 static uint32_t out_len[OUT_READY];
 static volatile uint32_t out_given, out_done;
 static uint32_t out_taken;
@@ -92,10 +95,13 @@ static void ESPIQ_HOT start_in(void)
     if (open && in_tail != in_head && !usbd_edpt_xfer(port, EP_IN, in_mem[k], in_len[k], true)) stats.errors++;
 }
 
+/* bloc_data() of a slot; the interrupt does not read PSRAM for it. */
+static inline uint8_t *slot_data(bloc_handle_t slot) { return (uint8_t *)slot + S31_CACHE_LINE; }
+
 static void ESPIQ_HOT start_out(void)
 {
     out_armed = open && out_done != out_given &&
-                usbd_edpt_xfer(port, EP_OUT, out_ring[out_done % OUT_READY] + S31_CACHE_LINE, OUT_BYTES, true);
+                usbd_edpt_xfer(port, EP_OUT, slot_data(out_ring[out_done % OUT_READY]), OUT_BYTES, true);
 }
 
 static bool ESPIQ_HOT transferred(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n)
@@ -196,31 +202,46 @@ static void submit_in(void)
     espiq_irq_restore(state);
 }
 
-/* Moves waiting frames into the ring. A slot that is not full goes out only when no other one is on its way. */
+/* Loads the next bytes to be copied into the cache, while the CPU does something else. Without it copying from PSRAM
+ * takes three times as long, and a waiting queue would never get shorter at 40 MB/s with the filter running. */
+static void preload(void)
+{
+    if (!s31_rx_cfg.ring) return;                    /* core 0 needs the unit */
+    if (!sending && (sending = espiq_fo_next())) {
+        send_pos = bloc_data(sending);
+        send_left = bloc_len(sending);
+    }
+    if (sending) s31_preload(send_pos, send_left < IN_BYTES ? send_left : IN_BYTES);
+}
+
+/* Moves waiting frames into the next slot of the ring. A slot that is not full goes out only when no other one is on its
+ * way. One slot per call: behind a pause of the host a whole queue waits, and meanwhile the filter of the receiver, in
+ * the same task, has to go on. */
 static void service(void)
 {
-    if (!open || changed) return;
-    while (in_head - in_tail < IN_SLOTS) {
-        while (in_fill < IN_BYTES) {
-            if (!sending) {
-                sending = espiq_fo_next();
-                if (!sending) break;
-                send_pos = bloc_data(sending);
-                send_left = bloc_len(sending);
-            }
-            const uint32_t room = IN_BYTES - in_fill, n = send_left < room ? send_left : room;
-            memcpy(in_mem[in_head % IN_SLOTS] + in_fill, send_pos, n);
-            in_fill += n;
-            send_pos += n;
-            send_left -= n;
-            if (!send_left) {
-                bloc_release(sending);
-                sending = NULL;
-            }
+    if (!open || changed || in_head - in_tail >= IN_SLOTS) return;
+    /* While the next bytes are on their way into the cache, there is better work than to wait for them. */
+    if (s31_rx_cfg.ring && in_head - in_tail >= IN_SLOTS / 2u && !s31_preload_done()) return;
+    while (in_fill < IN_BYTES) {
+        if (!sending) {
+            sending = espiq_fo_next();
+            if (!sending) break;
+            send_pos = bloc_data(sending);
+            send_left = bloc_len(sending);
         }
-        if (in_fill < IN_BYTES && (in_head != in_tail || (!in_fill && !in_full_packet))) return;
-        submit_in();                                 /* with nothing to send: an empty packet */
+        const uint32_t room = IN_BYTES - in_fill, n = send_left < room ? send_left : room;
+        memcpy(in_mem[in_head % IN_SLOTS] + in_fill, send_pos, n);
+        in_fill += n;
+        send_pos += n;
+        send_left -= n;
+        if (!send_left) {
+            bloc_release(sending);
+            sending = NULL;
+        }
     }
+    if (in_fill < IN_BYTES && (in_head != in_tail || (!in_fill && !in_full_packet))) return;
+    submit_in();                                     /* with nothing to send: an empty packet */
+    preload();
 }
 
 static uint8_t *out_begin(void *ctx, uint8_t kind, size_t *cap)
@@ -274,22 +295,9 @@ static void invalidate(const void *p, uint32_t bytes)
     while (!(reg_read(CACHE_SYNC_CTRL_REG) & CACHE_SYNC_DONE)) { }
 }
 
-static bool is_out_slot(const void *p)
-{
-    return (const uint8_t *)p >= out_mem && (const uint8_t *)p < out_mem + out_count * OUT_STRIDE;
-}
-
-static espiq_block_t *block_of(uint8_t *slot)
-{
-    return (espiq_block_t *)(void *)(slot + S31_CACHE_LINE + ESPIQ_HDR_LEN) - 1;
-}
-
 static void block_release(espiq_block_t *b)
 {
-    if (!is_out_slot(b)) { bloc_release(b->owner); return; }
-    b->next = out_free;
-    out_free = b;
-    out_free_count++;
+    bloc_release(b->owner);
 }
 
 static espiq_block_t *block_alloc(uint32_t *cap)
@@ -306,12 +314,10 @@ static espiq_block_t *block_alloc(uint32_t *cap)
 /* Gives empty slots to the interrupt. No changed cache line may be written back over what the DMA writes. */
 static void give_slots(void)
 {
-    while (out_free && out_given - out_taken < OUT_READY) {
-        espiq_block_t *b = out_free;
-        out_free = b->next;
-        out_free_count--;
-        uint8_t *slot = b->owner;
-        invalidate(slot + S31_CACHE_LINE, OUT_BYTES);
+    while (out_given - out_taken < OUT_READY) {
+        bloc_handle_t slot = bloc_alloc(&out_pool, S31_CACHE_LINE - BLOC_HEADER_SIZE);
+        if (!slot) return;
+        invalidate(slot_data(slot), OUT_BYTES);
         out_ring[out_given % OUT_READY] = slot;
         const uint32_t state = espiq_irq_mask();
         out_given++;
@@ -334,20 +340,21 @@ static bool long_frame(const uint8_t *p, uint32_t n, espiq_frame_t *f)
     const uint32_t bytes = f->kind == ESPIQ_KIND_DATA ? espiq_core_tx_bytes(core, f->sid) : 0;
     const uint32_t behind = n - ESPIQ_HDR_LEN - f->len;
     if (!bytes || f->pcrc || f->len % bytes || behind > 1u) return false;
-    return f->len == OUT_PAYLOAD || (f->len >= OUT_LONG && out_free_count > OUT_SPARE);
+    return f->len == OUT_PAYLOAD || (f->len >= OUT_LONG && bloc_pool_free_count(&out_pool) > OUT_SPARE);
 }
 
-/* All finished transfers. */
+/* The finished transfers, a few at a time: the filter of the transmitter, in the same task, has to go on. */
 static void receive(void)
 {
-    while (out_taken != out_done) {
-        uint8_t *slot = out_ring[out_taken % OUT_READY], *data = slot + S31_CACHE_LINE;
+    for (uint32_t k = 0; k < OUT_READY / 4u && out_taken != out_done; k++) {
+        bloc_handle_t slot = out_ring[out_taken % OUT_READY];
+        uint8_t *data = slot_data(slot);
         const uint32_t n = out_len[out_taken % OUT_READY];
         out_taken++;
         invalidate(data, (n + S31_CACHE_LINE - 1) / S31_CACHE_LINE * S31_CACHE_LINE);
-        espiq_block_t *b = block_of(slot);
         espiq_frame_t f;
         if (long_frame(data, n, &f)) {
+            espiq_block_t *b = (espiq_block_t *)(void *)(data + ESPIQ_HDR_LEN) - 1;
             *b = (espiq_block_t){.owner = slot, .n = (uint16_t)(f.len / espiq_core_tx_bytes(core, f.sid))};
             rx.frames++;
             stats.direct++;
@@ -357,8 +364,7 @@ static void receive(void)
             /* A frame ends with its transfer (2.1). What is still open was cut off, by a program that was killed. */
             if (rx.used) espiq_rx_cut(&rx, espiq_core_on_frame, core);
             stats.copied++;
-            b->owner = slot;
-            block_release(b);
+            bloc_release(slot);
         }
         give_slots();
     }
@@ -375,12 +381,7 @@ static void start_afresh(void)
     out_given = out_taken = out_done;
     out_armed = false;
     espiq_irq_restore(state);
-    for (uint32_t k = 0; k < held; k++) {
-        uint8_t *slot = out_ring[(from + k) % OUT_READY];
-        espiq_block_t *b = block_of(slot);
-        b->owner = slot;
-        block_release(b);
-    }
+    for (uint32_t k = 0; k < held; k++) bloc_release(out_ring[(from + k) % OUT_READY]);
     in_fill = 0;
     in_full_packet = false;
     if (sending) bloc_release(sending);
@@ -405,16 +406,12 @@ static espiq_err_t usb_start(espiq_core_t *c)
     core = c;
     control_task = xTaskGetCurrentTaskHandle();
     uint8_t *waiting = heap_caps_aligned_alloc(8, WAITING_BYTES, MALLOC_CAP_SPIRAM);
-    out_mem = heap_caps_aligned_alloc(S31_CACHE_LINE, WAITING_BYTES, MALLOC_CAP_SPIRAM);
-    if (!waiting || !out_mem) return ESPIQ_ERR_NO_RESOURCE;
+    uint8_t *slots = heap_caps_aligned_alloc(S31_CACHE_LINE, SLOTS_BYTES, MALLOC_CAP_SPIRAM);
+    if (!waiting || !slots) return ESPIQ_ERR_NO_RESOURCE;
     if (!espiq_fo_init(waiting, FAST_BYTES, waiting + FAST_BYTES, WAITING_BYTES - FAST_BYTES, ESPIQ_BULK_BYTES))
         return ESPIQ_ERR_ARG;
-    out_count = WAITING_BYTES / OUT_STRIDE;
-    for (uint32_t k = 0; k < out_count; k++) {
-        espiq_block_t *b = block_of(out_mem + k * OUT_STRIDE);
-        b->owner = out_mem + k * OUT_STRIDE;
-        block_release(b);
-    }
+    if (bloc_pool_init(&out_pool, slots, SLOTS_BYTES, SLOTS_BYTES / OUT_STRIDE, OUT_STRIDE - BLOC_HEADER_SIZE)
+        != BLOC_OK) return ESPIQ_ERR_ARG;
     start_afresh();
 
     strings[3] = c->info.serial;
