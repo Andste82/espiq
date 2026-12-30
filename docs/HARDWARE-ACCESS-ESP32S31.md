@@ -337,11 +337,22 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
     Core 1 packs straight into PSRAM (95 000 to 108 000 cycles per half with 8 bits, up to 129 000 with 10), core 0
     copies block by block into internal SRAM for the USB DMA (10 % of core 0 at 20 MSa/s with 8 bits). With 8 MB a
     pause of 150 ms costs nothing. [HW]
-  - **FM demodulation (method of 3.8) fits next to it**, on core 1 between two halves, 20 MSa/s to the PC at the same
-    time: vector packing 39 %, demodulation 52 % of core 1, 123 000 of 131 000 cycles in the worst half. No sample
-    lost in 0.6 s, tone with 24 to 28 dB SNR. There is no room for more at this rate. [HW]
+  - **FM demodulation (method of 3.8) fits next to the rotation on the same core**, on core 1 between two halves, 20
+    MSa/s to the PC at the same time: vector packing 39 %, demodulation 52 % of core 1, 123 000 of 131 000 cycles in
+    the worst half. No sample lost in 0.6 s, tone with 24 to 28 dB SNR. There is no room for more at this rate. [HW]
   - **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
     from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
+- **Best split: rotation on core 0, everything else on core 1**, for RX and TX. The rotation (packing with C) needs no
+  vector unit, so core 1 has it free for signal processing, and there a late answer costs nothing: 8 MB hold 200 ms. The
+  figures above and in 5.5 hold for either core. [HW]
+  - Checked at 20 MSa/s with 8 bits and 16 MSa/s with 10 bits, RX and TX live with the PC: no sample lost, no phase step
+    at the boundaries. Core 0 has at least 22 000 cycles left per half.
+  - **FreeRTOS counts its time on core 0.** With interrupts masked for the whole stream every delay and timeout on
+    core 1 stands still. So let the interrupts in once per half, after the packing and only if 8000 cycles are left:
+    that takes 2000 cycles at most, and `vTaskDelay(1)` on core 1 returns within 2.5 ms.
+  - The capture task needs the highest priority, or the tick hands core 0 to another task. USB, its interrupts and
+    `esp_timer` (`CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1`, `…_ISR_AFFINITY_CPU1`) belong on core 1.
+  - Load of core 1 at 20 MSa/s: copying for USB 9 %, FM demodulation 55 %. In TX the copying takes 40 to 60 %.
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
