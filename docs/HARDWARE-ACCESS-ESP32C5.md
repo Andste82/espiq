@@ -946,6 +946,9 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
   value removes it**: every start of the chip gives another one, at 2447 MHz I between −0.9 and +0.7 in three starts.
   [HW]
 - **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression. [HW]
+- **The chain of 10.2 always runs at the highest setting of the output stage.** After it, `phy_pbus_force_test(6, 1,
+  448 + pa)` sets the stage at 2.4 GHz. At 2494 MHz the levels below the chain's own are: `pa` 0 −33 dB, 1 −27, 2 −23,
+  3 −21, 4 −20, 6 −17, 12 −13, 20 −9, 28 −7, 30 −4, 31 −3. [HW] At 5 GHz it is `phy_pbus_force_test(10, 1, pa)`. [RE]
 - Absolute power is unknown (no calibrated receiver) [Open].
 
 **Mirror image: ≈ −50 dBc with the PHY's own correction**, which its calibration leaves without effect. After every
