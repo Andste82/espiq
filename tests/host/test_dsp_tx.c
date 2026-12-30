@@ -28,13 +28,14 @@ static double word_level(const uint32_t *w, uint32_t n, double f)      /* raw am
 }
 
 /* A tone anywhere in the pass band comes out at its level, its images far below it. */
-static void tones(bool narrow, double images)
+static void tones(bool narrow, double images, uint32_t hold2)
 {
-    enum { N = 256, LOG = 2, HOLD = 6, UP = ESPIQ_TX_UP * (HOLD << LOG) };
+    enum { N = 256, LOG = 2, MOST = 15 };
+    const uint32_t UP = ESPIQ_TX_UP * (hold2 << LOG >> 1);
     static int16_t in[2 * (N + 16)];
     static int8_t in8[2 * (N + 16)];
     static int32_t mid[ESPIQ_TX_UP * (N + 16) + 1];
-    static uint32_t words[UP * (N + 16)];
+    static uint32_t words[ESPIQ_TX_UP * (MOST << LOG >> 1) * (N + 16)];
     for (int t = -8; t <= 8; t++) {
         const double f = t * 0.05;                       /* +-0.4 of the input rate */
         for (int k = 0; k < 2 * (N + 16); k++) {
@@ -49,7 +50,7 @@ static void tones(bool narrow, double images)
             if (narrow) espiq_tx_interp8(&c, in8 + 2 * at, (uint32_t)k, mid + ESPIQ_TX_UP * at);
             else espiq_tx_interp(&c, in + 2 * at, (uint32_t)k, mid + ESPIQ_TX_UP * at);
         }
-        espiq_tx_ramps(mid, ESPIQ_TX_UP * (N + 16) - 1, LOG, HOLD, words);
+        espiq_tx_ramps(mid, ESPIQ_TX_UP * (N + 16) - 1, LOG, hold2, words);
         const uint32_t *w = words + 15 * UP;             /* settled */
         const double level = word_level(w, N * UP, f / UP);
         CHECK(level > 150 * 0.95 && level < 150 * 1.02);
@@ -57,8 +58,8 @@ static void tones(bool narrow, double images)
             if (m) CHECK(20 * log10(word_level(w, N * UP, (m + f) / UP) / level) < (m % 16 ? images : -31));
     }
 }
-static void test_tx_tones(void) { tones(false, -37); }
-static void test_tx_tones8(void) { tones(true, -36); }
+static void test_tx_tones(void) { tones(false, -37, 12); tones(false, -37, 15); }
+static void test_tx_tones8(void) { tones(true, -36, 12); tones(true, -36, 15); }
 
 static int32_t largest(const int32_t *points, uint32_t n, int32_t most)
 {

@@ -46,17 +46,16 @@ static inline __attribute__((always_inline)) uint32_t halfband(const int16_t *h,
     return (uint32_t)(o - out) / 2;
 }
 
-/* Second CIC2, R = 1 << r2_log2, and scaling from raw * 512 * R^2 to raw * 32. Together with the first CIC2 this is
+/* Second CIC2, R = 1 << r2_log2, and scaling from raw * 2 * (r1 R)^2 to raw * 32. Together with the first CIC2 this is
  * exactly one CIC2 with the product of both rates. */
 static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t n, int32_t *out)
 {
-    /* r1 = 12 has the gain 288 instead of 512: times 32 / (288 * r2^2) in Q16. At most 288 * 512 * 7282 < 2^31. */
-    const bool r12 = c->cfg.r1 == 12;
-    const uint32_t r2 = 1u << c->cfg.r2_log2, shift = r12 ? 16u : 4u + 2u * c->cfg.r2_log2;
-    const int32_t round = 1 << (shift - 1), mul = !r12 ? 1 : r2 == 1 ? 7282 : 1820;
+    /* Times 16 / (r1 r2)^2 in Q16; the product is raw * 2^21 < 2^31. */
+    const uint32_t r2 = 1u << c->cfg.r2_log2, r = c->cfg.r1 * r2;
+    const int32_t mul = (int32_t)(((1u << 20) + r * r / 2u) / (r * r));
     int32_t *o = out;
     if (r2 == 1) {
-        for (uint32_t k = 0; k < 2 * n; k++) out[k] = (in[k] * mul + round) >> shift;
+        for (uint32_t k = 0; k < 2 * n; k++) out[k] = (in[k] * mul + 32768) >> 16;
         return n;
     }
     __typeof__(c->cic_low) s = c->cic_low;
@@ -70,8 +69,8 @@ static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t 
         uint32_t di = s.i1 - s.ci0, dq = s.q1 - s.cq0;
         s.ci0 = s.i1;
         s.cq0 = s.q1;
-        *o++ = ((int32_t)(di - s.ci1) * mul + round) >> shift;
-        *o++ = ((int32_t)(dq - s.cq1) * mul + round) >> shift;
+        *o++ = ((int32_t)(di - s.ci1) * mul + 32768) >> 16;
+        *o++ = ((int32_t)(dq - s.cq1) * mul + 32768) >> 16;
         s.ci1 = di;
         s.cq1 = dq;
     }
@@ -79,12 +78,12 @@ static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t 
     return (uint32_t)(o - out) / 2;
 }
 
-/* Raw words between two calls of idle(). A multiple of 48 and 64, so the first decimator stays in its fast loop. */
-#define PIECE 384u
+/* Raw words between two calls of idle(). A multiple of 24, 30 and 40, so the first decimator stays in its fast loop. */
+#define PIECE 360u
 
 bool espiq_rx_chain_init(espiq_rx_chain_t *c, const espiq_rx_chain_cfg_t *cfg)
 {
-    const bool r_ok = cfg->r1 == 16 ? cfg->r2_log2 <= 3 : cfg->r1 == 12 && cfg->r2_log2 <= 1;
+    const bool r_ok = (cfg->r1 == 12 || cfg->r1 == 15 || cfg->r1 == 20) && cfg->r2_log2 <= 3;
     if (!r_ok || cfg->halfbands > 2 || cfg->format > ESPIQ_FMT_CI8) return false;
     memset(c, 0, sizeof *c);
     c->cfg = *cfg;

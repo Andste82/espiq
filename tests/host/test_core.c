@@ -203,8 +203,8 @@ static void test_get_info(void)
     v = find(ESPIQ_CAP_FREQ_RANGE, 0, &len);
     CHECK(v && len == 16 && espiq_get_u64(v) == 2400000000ull && espiq_get_u64(v + 8) == 2500000000ull);
     v = find(ESPIQ_CAP_PROFILE, 0, &len);
-    CHECK(v && len == ESPIQ_PROFILE_LEN && espiq_get_u32(v + 2) == 78125 && espiq_get_u32(v + 6) == 1);
-    CHECK(v && espiq_get_u32(v + 10) == 62500 && v[14] == 3 && espiq_get_u32(v + 15) == 0);
+    CHECK(v && len == ESPIQ_PROFILE_LEN && espiq_get_u32(v + 2) == 62500 && espiq_get_u32(v + 6) == 1);
+    CHECK(v && espiq_get_u32(v + 10) == 50000 && v[14] == 3 && espiq_get_u32(v + 15) == 0);
     v = find(ESPIQ_CAP_GAIN, 0, &len);
     CHECK(v && len == 17 && espiq_get_u32(v + 4) == 8100 && espiq_get_u32(v + 12) == 7600 && v[16] == 1);
     v = find(ESPIQ_CAP_LEVEL, 0, &len);
@@ -462,7 +462,7 @@ static void test_continuous_count(void)
     CHECK_EQ(track.state, ESPIQ_STATE_ENDED);
     CHECK_EQ(track.tag, 9);
     CHECK_EQ(core.state[0], ESPIQ_STATE_IDLE);
-    CHECK_EQ(loop.services > 100, 1);          /* 256000 words / 2048 */
+    CHECK_EQ(loop.services > 100, 1);          /* 320000 words / 2048 */
     /* a count on a frame boundary, and a count of one */
     setup(); begin_stream(256); espiq_core_poll(&core, 0);
     CHECK_EQ(track.received, 256); CHECK_EQ(track.short_frames, 0);
@@ -484,7 +484,7 @@ static void live_script(int k)
     if (k == 40) CHECK_EQ(SET(5, FREQ(2450000000ull)), ESPIQ_ST_OK);
     if (k == 42) {
         CHECK_EQ(track.sinfo_freq, 2450000000ull);
-        CHECK_EQ(track.gaps, 101);             /* 26000 / 256; the rest of 144 words keeps the phase */
+        CHECK_EQ(track.gaps, 81);              /* 26000 / 320; the rest of 80 words keeps the phase */
     }
     if (k == 50) CHECK_EQ(SET(6, PROFILE(1)), ESPIQ_ST_STATE);
     if (k == 51) CHECK_EQ(SET(7, GAIN(6000), FORMAT(0)), ESPIQ_ST_STATE);
@@ -511,11 +511,12 @@ static void test_continuous_live(void)
     CHECK_EQ(reboots, 0);
     CHECK_EQ(core.set[0].gain_cdb, 5000);
     CHECK_EQ(track.bad, 0);
-    CHECK_EQ(track.gaps, 101);
+    CHECK_EQ(track.gaps, 81);
     CHECK_EQ(track.state, ESPIQ_STATE_IDLE);
-    /* 70 harvests of 8192 words and the 26000 of the retune are 2341 samples; the last frame was open */
-    CHECK_EQ((70 * 8192 + 26000) / 256, 2341);
-    CHECK(track.next <= 2341 && track.next > 2341 - 256);
+    /* 70 harvests of 8192 words and the 26000 of the retune are 1873.25 samples, and the filters give one after the
+     * first quarter of its words; the last frame was open */
+    CHECK_EQ((70 * 8192 + 26000 + 240) / 320, 1874);
+    CHECK(track.next <= 1874 && track.next > 1874 - 256);
     CHECK_EQ(track.sinfo_index, track.next);
     CHECK_EQ(core.state[0], ESPIQ_STATE_IDLE);
 }
@@ -530,10 +531,10 @@ static void test_continuous_faults(void)
     fake_calls.gap_words = 30000;
     begin_stream(1000);
     espiq_core_poll(&core, 0);
-    CHECK_EQ(track.gaps, 117);
-    CHECK_EQ(track.received, 1000 - 117);
+    CHECK_EQ(track.gaps, 93);
+    CHECK_EQ(track.received, 1000 - 93);
     CHECK_EQ(core.run.missed, 1);
-    CHECK_EQ(core.run.dropped, 117);
+    CHECK_EQ(core.run.dropped, 93);
     CHECK_EQ(track.sinfo_index, 1000);
     CHECK_EQ(track.bad, 0);
 

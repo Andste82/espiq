@@ -20,7 +20,7 @@
 static const espiq_band_t bands[] = {{.min_hz = 2400000000u, .max_hz = 2480000000u, .default_hz = 2440000000u,
     .step_hz = 1000}};
 static const espiq_profile_t rx_p[] = {{.id = 0, .rate_num = 78125, .rate_den = 1, .formats = 1,
-    .native_hz = 20000000, .r1 = 16, .r2_log2 = 1, .halfbands = 2}};
+    .native_hz = 20000000, .r1 = 20, .r2_log2 = 1, .halfbands = 2}};
 static const espiq_profile_t tx_p[] = {
     {.id = 0, .rate_num = 64000, .rate_den = 1, .formats = 3, .native_hz = 40000000},
     {.id = 2, .rate_num = 20000000, .rate_den = 1, .formats = 3, .max_samples = 4000, .native_hz = 20000000}};

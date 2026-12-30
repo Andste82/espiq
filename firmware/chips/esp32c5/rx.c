@@ -55,8 +55,8 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
  */
 #define HARVEST_WORDS 8192u    /* read as soon as this many are there; leaves 45 % of the ring for delays */
 /* Raw words between two calls of the transport. Each call sends at most one 64-byte packet, so this limits the data
- * rate (§8.9). A multiple of both first decimations, 24 and 32, keeps the filter in its fast loop. */
-#define BLOCK_WORDS   768u
+ * rate (§8.9). A multiple of the first decimations 24, 30 and 40 keeps the filter in its fast loop. */
+#define BLOCK_WORDS   720u
 
 /* After the hand-back the bank must have taken new bursts before the index is read again: otherwise the harvest after
  * the next one begins with words from its last turn. */

@@ -12,10 +12,10 @@ static const espiq_band_t bands[] = {
     {.min_hz = 5150000000ull, .max_hz = 5900000000ull, .default_hz = 5500000000ull, .step_hz = 1000},
 };
 static const espiq_profile_t profiles[] = {
-    {.id = 0, .rate_num = 78125, .rate_den = 1, .usable_bw_hz = 62500, .formats = 3, .native_hz = 20000000,
-     .r1 = 16, .r2_log2 = 1, .halfbands = 2},
-    {.id = 1, .rate_num = 156250, .rate_den = 1, .usable_bw_hz = 96000, .formats = 2, .native_hz = 20000000,
-     .r1 = 16, .r2_log2 = 1, .halfbands = 1},
+    {.id = 0, .rate_num = 62500, .rate_den = 1, .usable_bw_hz = 50000, .formats = 3, .native_hz = 20000000,
+     .r1 = 20, .r2_log2 = 1, .halfbands = 2},
+    {.id = 1, .rate_num = 125000, .rate_den = 1, .usable_bw_hz = 96000, .formats = 2, .native_hz = 20000000,
+     .r1 = 20, .r2_log2 = 1, .halfbands = 1},
     {.id = 7, .rate_num = 20000000, .rate_den = 1, .usable_bw_hz = 16000000, .formats = 1, .max_samples = 16380,
      .native_hz = 20000000},
 };

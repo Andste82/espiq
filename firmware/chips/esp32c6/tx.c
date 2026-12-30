@@ -13,6 +13,7 @@
 #include "c6.h"
 #include "chip_regs.h"
 #include "driver/gptimer.h"
+#include "esp_heap_caps.h"
 #include "esp_phy_cert_test.h"
 #include "espiq/dsp.h"
 #include "espiq/platform.h"
@@ -30,9 +31,9 @@
 #define STOP_WORDS     512u          /* this far into the silence */
 
 #define OVERLAP_WORDS  896u          /* at least; 22 us */
-#define OVERLAP_MOST   1024u
+#define OVERLAP_MOST   1920u         /* one sample at 20.8 kSa/s */
 #define EARLY_WORDS    64u           /* the hand-off is due this far into the overlap: it only ever comes later */
-#define FAST_WORDS     128u          /* per sample: up to here c6_tx_fast(), ci8 only */
+#define FAST_WORDS     160u          /* per sample: up to here c6_tx_fast(), ci8 only */
 
 static gptimer_handle_t timer;
 static bool timer_on, chain_on, loop_playing;
@@ -51,8 +52,10 @@ static struct {
     bool stream;
     c6_tx_filter_t filter;
     c6_tx_wide_t wide;
-    uint32_t shared[OVERLAP_MOST];   /* the end of the last segment, for the other block */
 } st;
+/* OVERLAP_MOST words: the end of the last segment, for the other block. On the heap, because there is no room for it in
+ * front of the blocks. */
+static uint32_t *shared;
 
 static inline uint32_t *bank_words(uint32_t b) { return (uint32_t *)(b ? C6_BLOCK2_START : C6_BLOCK1_START); }
 static inline uint32_t owner_of(uint32_t b) { return b ? C6_OWNER_BLOCK2 : C6_OWNER_BLOCK1; }
@@ -217,11 +220,11 @@ static void ESPIQ_HOT write_ring(uint32_t b, uint32_t n, const uint32_t *words)
 /* The next segment into block b: it begins with the overlap, and its last samples are the next overlap. */
 static void ESPIQ_HOT write_segment(uint32_t b)
 {
-    write_ring(b, st.overlap, st.shared);
+    write_ring(b, st.overlap, shared);
     write_ring(b, st.segment - st.overlap, NULL);
-    make(st.overlap, st.shared);
+    make(st.overlap, shared);
     const uint32_t at = st.at;
-    write_ring(b, st.overlap, st.shared);
+    write_ring(b, st.overlap, shared);
     st.at = at;                                            /* the other block goes on here */
 }
 
@@ -265,7 +268,7 @@ static espiq_err_t c6_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     tx_stats = (espiq_tx_stats_t){.margin_min = INT32_MAX};
     bank = 0;
     set_owner(0);
-    make(st.overlap, st.shared);
+    make(st.overlap, shared);
     write_segment(0);
     write_segment(1);
 
@@ -285,6 +288,8 @@ static espiq_err_t c6_stream_start(const espiq_profile_t *p, const espiq_tx_sour
 
 espiq_err_t c6_tx_init(void)
 {
+    shared = heap_caps_malloc(OVERLAP_MOST * sizeof *shared, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!shared) return ESPIQ_ERR_HW;
     const gptimer_config_t cfg = {.clk_src = GPTIMER_CLK_SRC_PLL_F80M, .direction = GPTIMER_COUNT_UP,
                                   .resolution_hz = TIMER_HZ, .intr_priority = 3};
     const gptimer_event_callbacks_t on = {.on_alarm = timer_event};

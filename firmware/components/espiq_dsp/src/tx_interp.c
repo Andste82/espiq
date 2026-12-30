@@ -121,32 +121,51 @@ void ESPIQ_HOT espiq_tx_interp8(espiq_tx_interp_t *c, const int8_t *in, uint32_t
     for (uint32_t k = 0; k < 2 * S2 - 1; k++) y[k] = y[k + 2 * n];
 }
 
+/* n words. Every loop has to be unrolled: there are only a few cycles per word. A number the compiler knows needs no
+ * loop, another one is a multiple of 5. */
+static inline __attribute__((always_inline)) uint32_t *hold_word(uint32_t w, uint32_t n, uint32_t *words)
+{
+    if (__builtin_constant_p(n)) {
+#pragma GCC unroll 16
+        for (uint32_t k = 0; k < n; k++) words[k] = w;
+        return words + n;
+    }
+    for (uint32_t *const end = words + n; words < end; words += 5)
+        words[0] = words[1] = words[2] = words[3] = words[4] = w;
+    return words;
+}
+
 static inline __attribute__((always_inline)) void ramps(const int32_t *s, uint32_t n, uint32_t steps_log2,
-                                                        uint32_t hold, uint32_t *words)
+                                                        uint32_t hold2, uint32_t *words)
 {
     /* A step in both rails at once: the offset keeps the rails positive while the difference is divided. */
     const uint32_t mask = (0xffffu >> steps_log2) * 0x10001u, offset = (0x8000u >> steps_log2) * 0x10001u;
+    const uint32_t h0 = hold2 / 2u, h1 = hold2 - h0;
     for (; n; n--, s++) {
         const uint32_t d = ((((uint32_t)s[1] - (uint32_t)s[0] + 0x80008000u) >> steps_log2) & mask) - offset;
         uint32_t v = (uint32_t)s[0] + 0x00200020u;                 /* rounded */
-#pragma GCC unroll 4
-        for (uint32_t step = 1u << steps_log2; step; step--, words += hold) {
-            const uint32_t w = ((v >> 6) & 0x3ffu) | ((v >> 12) & 0xffc00u);
+#pragma GCC unroll 2
+        for (uint32_t twice = 1u << steps_log2 >> 1; twice; twice--) {
+            uint32_t w = ((v >> 6) & 0x3ffu) | ((v >> 12) & 0xffc00u);
             v += d;
-#pragma GCC unroll 12
-            for (uint32_t k = 0; k < hold; k++) words[k] = w;
+            words = hold_word(w, h0, words);
+            w = ((v >> 6) & 0x3ffu) | ((v >> 12) & 0xffc00u);
+            v += d;
+            words = hold_word(w, h1, words);
         }
     }
 }
 
-void ESPIQ_HOT espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold, uint32_t *words)
+void ESPIQ_HOT espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold2, uint32_t *words)
 {
     /* Constant numbers let the compiler unroll everything; these are the ones that have to be fast. */
-    if (hold == 8 && steps_log2 == 2) ramps(s, n, 2, 8, words);
-    else if (hold == 6 && steps_log2 == 2) ramps(s, n, 2, 6, words);
-    else if (hold == 12 && steps_log2 == 2) ramps(s, n, 2, 12, words);
-    else if (hold == 8) ramps(s, n, steps_log2, 8, words);
-    else ramps(s, n, steps_log2, hold, words);
+    if (hold2 == 12 && steps_log2 == 2) ramps(s, n, 2, 12, words);
+    else if (hold2 == 15 && steps_log2 == 2) ramps(s, n, 2, 15, words);
+    else if (hold2 == 20 && steps_log2 == 2) ramps(s, n, 2, 20, words);
+    else if (hold2 == 24 && steps_log2 == 2) ramps(s, n, 2, 24, words);
+    else if (hold2 == 15) ramps(s, n, steps_log2, 15, words);
+    else if (hold2 == 20) ramps(s, n, steps_log2, 20, words);
+    else ramps(s, n, steps_log2, hold2, words);
 }
 
 void espiq_tx_raw(const void *src, uint8_t format, uint32_t n, int32_t gain, int32_t limit, uint32_t *words)

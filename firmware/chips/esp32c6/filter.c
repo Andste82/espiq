@@ -13,18 +13,19 @@
 #define LOST         58
 
 /* Halfbands in Q14: the even taps are 0, stored are those at the distances 1, 3, 5, ... from the centre. Stop band
- * 45 dB or better. Pass and stop relative to the input rate. */
+ * 45 dB or better. Pass and stop relative to the input rate. The last one also brings the CIC's gain, which depends on
+ * the period, to raw x 32: SCALED(h, g) for raw x g. */
+#define SCALED(v, g) (int16_t)((v) * 32.0 / (g) + ((v) < 0 ? -0.5 : 0.5))
+#define SHARP(g)  {SCALED(5161, g), SCALED(-1580, g), SCALED(796, g), SCALED(-431, g), SCALED(223, g), SCALED(-118, g)}
+#define MIDDLE(g) {SCALED(4999, g), SCALED(-1169, g), SCALED(311, g)}
+#define CENTRE(g) (int32_t)(8192 * 32.0 / (g) + 0.5)
 static const int16_t hb_wide[] = {4755, -694};                              /* 0.1, 0.4 */
-static const int16_t hb_sharp[] = {5161, -1580, 796, -431, 223, -118};      /* 0.2, 0.3 */
-static const int16_t hb_middle[] = {4999, -1169, 311};                      /* 0.15, 0.35 */
-static const int16_t hb_middle_39[] = {4095, -958, 255};                    /* the same x 32 / 39.06, see group() */
-static const int16_t hb_middle_36[] = {4444, -1039, 276};                   /* the same x 32 / 36 */
-#define CENTRE    8192
-#define CENTRE_39 6711
-#define CENTRE_36 7282
+static const int16_t hb_sharp_28[] = SHARP(28.125), hb_sharp_25[] = SHARP(25);                 /* 0.2, 0.3 */
+static const int16_t hb_middle_28[] = MIDDLE(28.125), hb_middle_25[] = MIDDLE(25);             /* 0.15, 0.35 */
+static const int16_t hb_middle_36[] = MIDDLE(36), hb_middle_39[] = MIDDLE(39.0625);
 #define SIDE(h) (sizeof (h) / sizeof (h)[0])
 _Static_assert(C6_WIDE_TAPS == 4 * SIDE(hb_wide) - 1, "hb_wide length");
-_Static_assert(C6_SHARP_TAPS == 4 * SIDE(hb_sharp) - 1, "hb_sharp length");
+_Static_assert(C6_SHARP_TAPS == 4 * SIDE(hb_sharp_28) - 1, "hb_sharp length");
 
 void c6_filter_reset(c6_filter_t *f, uint32_t period, uint32_t halfbands, uint32_t first)
 {
@@ -32,15 +33,15 @@ void c6_filter_reset(c6_filter_t *f, uint32_t period, uint32_t halfbands, uint32
     f->period = period / UNIT;
     f->halfbands = halfbands;
     f->next = first / UNIT;
-    f->shift = f->period > 96u ? 16 : f->period > 64u ? 15 : f->period > 50u ? 14 : 13;
+    f->shift = f->period > 128u ? 17 : f->period > 96u ? 16 : f->period > 64u ? 15 : f->period > 50u ? 14 : 13;
 }
 
 /* The CIC. With S the sum of all inputs up to a time, linear between two readings, and I the integral of S, its output
  * is the second difference of I at times one period apart. So S is interpolated only there; the readings in between
  * are just added. All values are modulo 2^32.
  *
- * The gain is 128 * period^2. The shift makes it raw x 32 for periods of 128 and 64, raw x 36 for 96,
- * raw x 39.06 for 50. */
+ * The gain is 128 * period^2. The shift makes it raw x 28.125 for periods of 60 and 120, raw x 25 for 80 and 160,
+ * raw x 36 for 96, raw x 39.06 for 50. */
 typedef struct { uint32_t i, q; } pair_t;
 
 static void ESPIQ_HOT group(c6_filter_t *f, const c6_group_t *here, const c6_group_t *behind, uint32_t length,
@@ -184,18 +185,19 @@ static inline __attribute__((always_inline)) uint32_t halfband(const int16_t *h,
 
 uint32_t ESPIQ_HOT c6_filter_run(c6_filter_t *f, uint32_t first, uint32_t *cycles)
 {
-    if (f->halfbands == 2) {
-        int32_t *const sharp_in = f->sharp + 2 * (C6_SHARP_TAPS - 1);
-        uint32_t n = to_periods(f, first, f->wide + 2 * (C6_WIDE_TAPS - 1), cycles);
-        n = halfband(hb_wide, SIDE(hb_wide), CENTRE, f->wide, &f->wide_start, n, sharp_in);
-        return halfband(hb_sharp, SIDE(hb_sharp), CENTRE, f->sharp, &f->sharp_start, n, f->out);
+    const uint32_t period = f->period;
+    int32_t *const last_in = f->sharp + 2 * (4 * (f->halfbands > 1u ? SIDE(hb_sharp_28) : SIDE(hb_middle_28)) - 2);
+    int32_t *in = f->halfbands > 1u ? f->wide[0] + 2 * (C6_WIDE_TAPS - 1) : last_in;
+    uint32_t n = to_periods(f, first, in, cycles);
+    for (uint32_t k = 0; k + 1u < f->halfbands; k++) {
+        int32_t *const next = k + 2u < f->halfbands ? f->wide[k + 1u] + 2 * (C6_WIDE_TAPS - 1) : last_in;
+        n = halfband(hb_wide, SIDE(hb_wide), 8192, f->wide[k], &f->wide_start[k], n, next);
     }
-    const uint32_t n = to_periods(f, first, f->sharp + 2 * (4 * SIDE(hb_middle) - 2), cycles);
-    if (f->period == 96u)
-        return halfband(hb_middle_36, SIDE(hb_middle_36), CENTRE_36, f->sharp, &f->sharp_start, n, f->out);
-    if (f->period == 50u)
-        return halfband(hb_middle_39, SIDE(hb_middle_39), CENTRE_39, f->sharp, &f->sharp_start, n, f->out);
-    return halfband(hb_middle, SIDE(hb_middle), CENTRE, f->sharp, &f->sharp_start, n, f->out);
+#define LAST(h, g) halfband(h, SIDE(h), CENTRE(g), f->sharp, &f->sharp_start, n, f->out)
+    if (f->halfbands > 1u) return period % 60u ? LAST(hb_sharp_25, 25) : LAST(hb_sharp_28, 28.125);
+    return period % 60u == 0 ? LAST(hb_middle_28, 28.125) : period == 80u ? LAST(hb_middle_25, 25)
+           : period == 96u ? LAST(hb_middle_36, 36) : LAST(hb_middle_39, 39.0625);
+#undef LAST
 }
 
 static inline int32_t clamp(int32_t v, int32_t limit) { return v < -limit - 1 ? -limit - 1 : v > limit ? limit : v; }

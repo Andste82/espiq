@@ -2,8 +2,8 @@
  *
  * SoapyESPIQ on hardware, used like an SDR application does. The transmit direction: soapy_tx.cpp.
  *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_rx [seconds] [port] [number of rates] [MHz]
- * The number of rates is that of the device's continuous profiles (espiq caps): 4 on the ESP32-C5 (default), 3 on the
- * ESP32 at 921600 baud, 5 at 2 Mbaud, 8 at 3 and at 6 Mbaud. A UART line can damage single frames: one overflow per
+ * The number of rates is that of the device's continuous profiles (espiq caps): 10 on the ESP32-C5 and C6 (default),
+ * fewer on a slow UART. A UART line can damage single frames: one overflow per
  * 20 s is allowed there.
  */
 #include <SoapySDR/Device.hpp>
@@ -75,7 +75,7 @@ int main(int argc, char **argv)
 try {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 5;
     const std::string which = "driver=espiq" + (argc > 2 ? ",port=" + std::string(argv[2]) : std::string());
-    const size_t n_rates = argc > 3 ? static_cast<size_t>(std::atoi(argv[3])) : 4;
+    const size_t n_rates = argc > 3 ? static_cast<size_t>(std::atoi(argv[3])) : 10;
     const double base = argc > 4 ? std::atof(argv[4]) * 1e6 : 2440e6;
     const auto found = SoapySDR::Device::enumerate(which);
     check(found.size() == 1, "one device found: " + (found.empty() ? std::string("-") : found[0].at("label")));

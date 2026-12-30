@@ -246,7 +246,7 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
 - Duration = n / rate + 35…180 µs overhead. All six codes deliver 16 380 words without guard errors. [HW]
 - `adctrig(255, 0, 0, code × 2, …)` is also the cheap way to set clocks, lanes and the rate divider before starting a
   ring by hand. [HW]
-- **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots for profiles 2, 8 and 3 (20, 40 and 80 MSa/s). The level is equal within
+- **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots at 20, 40 and 80 MSa/s. The level is equal within
   0.6 dB between the rates and between ci16 and ci8, in both bands. 16 380 ci16 samples reach the host in ≈ 90 ms
   including the settings. Wi-Fi bursts can saturate a snapshot at 2440 MHz and gain 76. [HW]
 
@@ -549,16 +549,16 @@ without Zba/Zbb, SIMD or hardware loops, so the work per word has to shrink, not
 modulo 2³²), pair 2 on `u & 0x3ff` (I only). The comb recovers `I = xi − 524288`, `Q = ((xp − xi) >> 10) − 524288`. That
 is exact because the outputs are below 2²⁰, so P never wraps. The state persists, so blocks of any size work.
 
-**Pairs.** Neighbouring words are added first (a boxcar of 2), then a CIC2 with R = 16 pairs (R = 12 for profile 6)
+**Pairs.** Neighbouring words are added first (a boxcar of 2), then a CIC2 with R = 12, 15 or 20 pairs
 follows. That halves the work of the CIC2. Cycles per raw word, output bit-exact with the model: [HW]
 
 | Input | Pairs, then CIC2 | One CIC2 with R = 32 |
 |---|---|---|
 | raw words, the CPU adds the pairs | 7.62 | 8.61 |
-| pairs from the BitScrambler, 16 bits per rail in one word | 3.73 (R = 12: 3.70) | – |
+| pairs from the BitScrambler, 16 bits per rail in one word | 3.73 | – |
 
 The boxcar rejects less than a CIC2 near ±10 MHz: 46.2 instead of 51.1 dB for ±31 kHz, 42.5 instead of 43.2 dB for
-±48 kHz (calculated). The weakest fold of every profile lies elsewhere, so this costs nothing.
+±48 kHz (calculated). The weakest fold of every chain lies elsewhere, so this costs nothing.
 
 **The BitScrambler adds the pairs** in a GDMA loopback, with its two counters: 4 instructions per pair, all 10 bits
 kept, **12.1 cycles per raw word**, also while the CPU reads the same bank. [HW]
@@ -576,8 +576,8 @@ kept, **12.1 cycles per raw word**, also while the CPU reads the same bank. [HW]
 
 ### 8.4 Second stage and scaling
 
-- R > 32: a second CIC2 with R2 = dr / 32 at the low rate. Together exactly one CIC2 with R = dr (noble identity).
-- int16 output = raw × 32: shift by `2·log2(dr) − 5` (`>> 11` at dr 256). Full scale ±512 raw = ±16 384.
+- A second CIC2 at the low rate, R2 = 2, 4 or 8. Together exactly one CIC2 with R = R1 · R2 pairs (noble identity).
+- int16 output = raw × 32: times 2²⁰ / R², then `>> 16`; the product stays below 2³¹. Full scale ±512 raw = ±16 384.
 - int8 = int16 >> shift (default 7), rounded (`+ (1 << (shift−1))`) and saturated to −128…127. [HW]
 
 ### 8.5 Halfband stages and chains
@@ -595,17 +595,20 @@ Longer filters (11, 27 and 31 taps, stop band up to 68 dB) change nothing in the
 ±20 MHz sets the limit (8.8). Plain rounding is used (DC gain off by < 0.05 dB); forcing the exact DC sum costs ≈ 5 dB
 of stop band.
 
-| Profile | Chain from 20 MSa/s | Output | Usable band | Why this band |
-|---|---|---|---|---|
-| 0 | pairs → CIC2 16 → CIC2 2 → `hbw7` → `hbf23` | 78.125 kSa/s ci16, ci8 | 62.5 kHz | pass band of `hbf23` |
-| 1, 4 | pairs → CIC2 16 → CIC2 2 → `hbf23` | 156.25 kSa/s ci8 (1), ci16 (4) | 96 kHz | the CIC2 with a total R = 64 folds into ±48 kHz at ≤ −30.2 dB |
-| 7 | pairs → CIC2 12 → CIC2 2 → `hbf23` | 208.33 kSa/s ci16 | 128 kHz | folds ≤ −30.3 dB, calculated |
-| 5 | pairs → CIC2 16 → `hbf23` | 312.5 kSa/s ci8 | 187.5 kHz | 30 dB |
-| 6 | pairs → CIC2 12 → `hbf23` | 416.667 kSa/s ci8 | 250 kHz | 30 dB |
+| Rate, kSa/s | CIC2 on pairs | second CIC2 | Halfbands | Usable band | Worst fold, calculated |
+|---|---|---|---|---|---|
+| 20.833 | 15 | 8 | `hbw7`, `hbf23` | 16.7 kHz | −38 dB |
+| 41.667 | 15 | 4 | the same | 33.3 kHz | −38 dB |
+| 62.5 | 20 | 2 | the same | 50 kHz | −38 dB |
+| 83.333 | 15 | 2 | the same | 66.7 kHz | −38 dB |
+| 125 | 20 | – | the same | 100 kHz | −38 dB |
+| 166.667 | 15 | – | the same | 133 kHz | −38 dB |
+| 208.333 (ci16) | 12 | 2 | `hbf23` | 128 kHz | −30 dB |
+| 250 (ci8) | 20 | – | `hbf23` | 150 kHz | −31 dB |
+| 333.333 (ci8) | 15 | – | `hbf23` | 200 kHz | −31 dB |
+| 416.667 (ci8) | 12 | – | `hbf23` | 250 kHz | −31 dB |
 
-A halfband directly at 625 kSa/s costs more than a CIC2 there (1.97 instead of 1.52 cycles per input word for the
-chain), so profiles 0, 1 and 4 have the CIC2 with R = 2 in between. All chains are bit-exact with the integer model on
-the host. [HW]
+All chains are bit-exact with the integer model on the host. [HW]
 
 ### 8.6 USB during a stream and the output queue
 
@@ -613,9 +616,9 @@ the host. [HW]
 its interrupts, with single bursts of up to 50 000 cycles; then the filter misses its deadlines. Polling costs none of
 that. Chip, PHY and USB-Serial/JTAG tolerate masked interrupts for the whole stream. [HW]
 
-**The FIFO is served between filter blocks of 768 words.** It takes one packet of 64 bytes per call and reports room
-only when the host has fetched all of it, so the distance of the calls limits the data rate. With profile 5 in ci16
-(1.25 MB/s offered, more than USB carries): [HW]
+**The FIFO is served between filter blocks of 720 words**, a multiple of 24, 30 and 40. It takes one packet of 64 bytes
+per call and reports room only when the host has fetched all of it, so the distance of the calls limits the data rate.
+With more offered than USB carries (1.25 MB/s): [HW]
 
 | Words per block | Payload at the host |
 |---|---|
@@ -624,7 +627,7 @@ only when the host has fetched all of it, so the distance of the calls limits th
 | 768 | 826 kB/s |
 | 512 | 845 kB/s |
 
-Profile 6 needs 0.83 MB/s. It is served every 384 words and between the filter stages as well
+416.7 kSa/s in ci8 needs 0.83 MB/s. It is served every 360 words and between the filter stages as well
 (`espiq_rx_chain_cfg_t.idle`); with one call per 768 words 4.6 % of its samples are lost. These calls cost ≈ 7 % load,
 so only profiles above 0.7 MB/s use them. [HW]
 
@@ -632,11 +635,11 @@ so only profiles above 0.7 MB/s use them. [HW]
 of the frame size in use, and the queue hands exactly these to the FIFO. There are two kinds: [HW]
 
 - **16 KiB in internal RAM**, used first. Traffic to PSRAM slows the filter's reads from the banks, so hot buffers stay
-  internal. They cover ≈ 50 ms in profile 0; a host can pause for longer.
+  internal. They cover ≈ 50 ms at 0.3 MB/s; a host can pause for longer.
 - **256 KiB in PSRAM**, used only while the internal ones are taken. PSRAM has to run at 80 MHz. Pauses of 300 ms cost
-  no sample in profiles 0, 4 and 5.
+  no sample up to 0.63 MB/s.
 
-After a pause the backlog can only shrink with what USB carries beyond the stream. Profile 6 uses 0.83 of ≈ 0.85 MB/s,
+After a pause the backlog can only shrink with what USB carries beyond the stream. 416.7 kSa/s in ci8 uses 0.83 of ≈ 0.85 MB/s,
 so its backlog shrinks slowly, and several pauses of the host in a row can fill the queue: samples are lost then.
 
 ### 8.7 Weak spot of the CIC2
@@ -648,7 +651,7 @@ from +80 kHz at −7.6 dB and from +120 kHz at −22 dB. The halfband chains (8.
 ### 8.8 Alias rejection with and without halfbands
 
 20 MSa/s → 78.125 kSa/s ci16. Level of a carrier at the position it folds to, against one in the pass band; "floor" = no
-line there, the value is the noise. Variant 2 is the chain of profile 0. Pass band ±31.25 kHz, stop band from ±46.9 kHz.
+line there, the value is the noise. Variant 2 is the pair of halfbands of 8.5. Pass band ±31.25 kHz, stop band from ±46.9 kHz.
 2440 MHz. script: `hrf20.py firalias` [HW]
 
 | Carrier → folds to | CIC2 | HB variant 1 (11 + 31) | **HB variant 2 (7 + 23)** | HB variant 3 (7 + 27) |
@@ -667,14 +670,14 @@ line there, the value is the noise. Variant 2 is the chain of profile 0. Pass ba
 1. Every halfband variant brings the folds into the usable band to ≤ −41 dB. What remains is the analog filter at
    ±20 MHz (≈ −38.5 dB), which no digital filter changes.
 2. The variants differ only in the transition band, which folds outside the usable band. So the shortest one is used.
-3. → capability, **profile 0** at 78.125 kSa/s: `usable_bw` 62.5 kHz. Alias rejection 38.5 dB; CIC2 alone
-   would have ≈ 11 dB.
+3. → capability: with both halfbands 80 % of the rate is usable. Alias rejection 38.5 dB; CIC2 alone would have
+   ≈ 11 dB.
 
 5500 MHz behaves alike as far as its higher noise shows it (≈ −30 dB). [HW]
 
-156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz (`fir` 4 is the chain of profiles 1 and 4): [HW]
+156.25 kSa/s ci8 (`dr` 128), 2440 MHz, same method; usable band ±48 kHz: [HW]
 
-| Carrier → folds to | CIC2 R = 128 | **CIC2 2 + `hbf23` (`fir` 4)** |
+| Carrier → folds to | CIC2 R = 128 | **CIC2 R = 64 + `hbf23`** |
 |---|---|---|
 | +45 / +60 / +70 kHz (not folded) | −1.9 / −4.0 / −5.7 | −0.9 / −1.4 / −3.8 |
 | +110 kHz → −46.3 kHz | −17.2 | ≤ −39.2 (floor) |
@@ -685,9 +688,9 @@ line there, the value is the noise. Variant 2 is the chain of profile 0. Pass ba
 | +300 / +450 / +590 kHz, +1.6 MHz | floor (≤ −40) | floor (≤ −41) |
 | +20.02 / −19.98 MHz → +20 kHz | −37.5 / −44.8 | −40.5 / −45.5 |
 
-The worst measured fold with `fir` 4 is the CIC2 R = 64 at +270 kHz (−31.9 dB; −30.2 dB expected at the ±48 kHz
-band edge). → capability: `fir` 4 at 156.25 kSa/s ci8: `usable_bw` 96 kHz. Alias rejection ≈ 30 dB; CIC2
-alone: ≈ 17 dB (folding from +110 kHz).
+The worst measured fold with the halfband is the weak spot of the CIC2 at +270 kHz (−31.9 dB; −30.2 dB expected at the
+±48 kHz band edge). → capability: with one halfband 60 % of the rate is usable. Alias rejection ≈ 30 dB; CIC2 alone:
+≈ 17 dB (folding from +110 kHz).
 
 ### 8.9 Continuous RX in ESPIQ
 
@@ -695,18 +698,21 @@ alone: ≈ 17 dB (folding from +110 kHz).
 period: that leaves 45 % of the ring for delays. Host commands are executed between harvests. Lost ring passes are found
 by the clock (3.6) and advance the sample index, so a gap is visible to the host.
 
-| Profile | Load, mean | Longest harvest with commands and retunes (full ring: 180 000 cycles) |
+| Rate | Load, mean | Longest harvest (full ring: 180 000 cycles) |
 |---|---|---|
-| 0 (78.125 kSa/s ci16) | 67.5 % | 100 000 (without) |
-| 1 (156.25 kSa/s ci8) | 68.0 % | 138 000 |
-| 4 (156.25 kSa/s ci16) | 70.3 % | 128 000 |
-| 5 (312.5 kSa/s ci8) | 76 % | 153 000 |
-| 6 (416.667 kSa/s ci8) | 92 % | 129 000 |
-| 7 (208.333 kSa/s ci16) | 83 % | 100 000 (without) |
+| 20.833 kSa/s ci16 | 61 % | 105 000 |
+| 41.667 kSa/s ci16 | 64 % | 100 000 |
+| 62.5 kSa/s ci16 | 64 % | 103 000 |
+| 83.333 kSa/s ci16 | 69 % | 100 000 |
+| 125 kSa/s ci16 | 70 % | 100 000 |
+| 166.667 kSa/s ci16 | 77 % | 101 000 |
+| 208.333 kSa/s ci16 | 85 % | 102 000 |
+| 250 kSa/s ci8 | 71 % | 100 000 |
+| 333.333 kSa/s ci8 | 78 % | 102 000 |
+| 416.667 kSa/s ci8 | 93 % | 107 000 |
 
 All [HW]. The load is the CPU time from a harvest's start to its end without the waiting for the BitScrambler, during
-which the transport is served. In profile 6 the FIFO is filled mostly inside that time, in the others mostly outside.
-A `pcrc` in every `DATA` frame adds ≈ 2 percentage points in profiles 0 and 1.
+which the transport is served. At 416.7 kSa/s the FIFO is filled mostly inside that time, at the others mostly outside.
 
 - **No sample is lost or doubled at the bank hand-offs:** 12.0000 cycles per word over 74.6 million words, and the phase
   of a carrier steps by less than 0.5 samples at every hand-off (mean −0.005, sd 0.13). [HW]
@@ -715,15 +721,12 @@ A `pcrc` in every `DATA` frame adds ≈ 2 percentage points in profiles 0 and 1.
 
 | Worst fold into `usable_bw` | 2440 MHz | 5500, 5600 MHz |
 |---|---|---|
-| Profile 0, digital folds (±50 kHz … ±10 MHz) | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
-| Profile 0, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s |
-| Profile 1 | −30.7…−33.5 dB (±270 kHz) | −32.6 dB (−270 kHz) |
-| Profile 4 | −31.2…−32.6 dB (±270 kHz) | −31.4, −31.5 dB (+270 kHz) |
-| Profile 5 | −31.3 dB (−540 kHz) at 2494 MHz | −33.0, −30.9 dB (−300 kHz) |
-| Profile 6 | −32.1 dB (+715 kHz) at 2494 MHz | −31.7, −30.9 dB (−715 kHz) |
+| One halfband | −30.7…−33.5 dB | −30.9…−33 dB |
+| Two halfbands, digital folds | ≤ −39.1 dB | no line; noise limits the proof to −34.8…−41 dB per point |
+| Two halfbands, ±20 MHz | −40.2…−42.4 dB | −40.3…−42.9 dB, as attenuation of the analog filter at 80 MSa/s |
 
-  At 5 GHz the analog filter, which limits profile 0, reaches the 38.5 dB as well, and the 30 dB required by `PLAN.md` 1
-  hold at every point measured. A halfband is needed in profile 5 too: without one 312.5 kSa/s reaches only 17 dB. [HW]
+  At 5 GHz the analog filter, which limits the chains with two halfbands, reaches the 38.5 dB as well. One halfband is
+  needed at the fast rates too: without one 312.5 kSa/s reaches only 17 dB. [HW]
 - **Strong Wi-Fi bursts disturb the analog input:** inside the Wi-Fi channels the level of a carrier varies by up to 9
   dB from one 20 ms window to the next; at 2494 MHz and at 5 GHz it stays within ±0.2 dB. [HW]
 - **8 bits and weak signals:** the noise can be far smaller than one ci8 step (128 of ci16): sd 43 at gain 70 and 81 at
@@ -1036,15 +1039,18 @@ interrupts and USB cannot disturb the phase as they do in 10.7, and at 40 MSa/s 
 at 240 MHz unless tagged.
 
 **Ring.** A ring of 15 360 words runs through both banks at 40 MSa/s (`HALF`). The engine plays one bank while the CPU
-fills the other. Both hold the same 768 words around the hand-off, so the owner register may be written anywhere in
-there: ± 600 words leave no phase step.
+fills the other. Both hold the same words around the hand-off, so the owner register may be written anywhere in there.
+768 words are enough (± 600 leave no phase step). They have to be a multiple of the ramp, so the rates whose ramp does
+not divide 768 use 960; at 416.7 kSa/s the longer overlap costs samples.
 
 **Timer.** A gptimer times the hand-off. Use a free-running counter with absolute alarms: automatic reload loses 2.4
 ticks per period, and the hand-off drifts out of the overlap. The smallest margin is then ≈ 180 words.
 
 **Interpolation.** Two halfbands, then linear ramps to 40 MSa/s. The CPU writes the ramps: the BitScrambler would need
-44.4 M words/s, the AHB carries at most 40 M. [HW-derived] A ramp has 16, 8 or 4 steps of 8
-words, in profile 7 4 of 12, in profile 6 4 of 6. For that the limit is tested once per block instead of per value.
+44.4 M words/s, the AHB carries at most 40 M. [HW-derived] A ramp has 4 steps, at the slowest rates up to 16; with an
+odd number of words for two steps they are held alternately, 7 and 8 for example. Loops of a length the compiler does
+not know are too slow, and the interrupt then never ends: unroll them. The limit is tested once per block instead of per
+value.
 
 **USB.** The FIFO holds one packet of 64 bytes, and the host can send the next one only when it is empty. At 833 kB/s a
 packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps; heads
@@ -1054,15 +1060,20 @@ then receives up to 928 kB/s.
 
 **No copy.** Payload goes from the FIFO into BLOC blocks, and the interpolation reads it there.
 
-| Profile | Load of the output interrupt |
+| Rate | Load of the output interrupt |
 |---|---|
-| 0: 78.125 kSa/s ci16 | 53–60 % |
-| 1: 156.25 kSa/s ci8, 4: ci16 | 72–73 % |
-| 5: 312.5 kSa/s ci8 | 75–76 % |
-| 6: 416.7 kSa/s ci8 | 91 % |
-| 7: 208.3 kSa/s ci16 | 72 % |
+| 20.833 kSa/s ci16 | 41 % |
+| 41.667 kSa/s ci16 | 55 % |
+| 62.5 kSa/s ci16 | 52 % |
+| 83.333 kSa/s ci16 | 59 % |
+| 125 kSa/s ci16 | 64 % |
+| 166.667 kSa/s ci16 | 77 % |
+| 208.333 kSa/s ci16 | 72 % |
+| 250 kSa/s ci8 | 63 % |
+| 333.333 kSa/s ci8 | 78 % |
+| 416.667 kSa/s ci8 | 90 % |
 
-Profiles 2, 8 and 3 (20, 40 and 80 MSa/s) are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played
+20, 40 and 80 MSa/s are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played
 at 40 MSa/s, because the engine has no lower rate.
 
 | Relative to a tone at −14 dB | 2440 MHz | 5240 MHz |
@@ -1073,15 +1084,15 @@ at 40 MSa/s, because the engine has no lower rate.
 
 The level follows `GAIN` within ≈ 1 dB per 6 dB step.
 
-**Images far out**, calculated for a tone at 0.38 of the rate: profile 6 −32 dBc at ± 6.67 MHz, profile 7 −32 dBc at
-± 3.33 MHz. [HW-derived]
+**Images far out**, calculated for a tone at 0.38 of the rate: 416.7 kSa/s −32 dBc at ± 6.67 MHz, 208.3 kSa/s −32 dBc
+at ± 3.33 MHz. [HW-derived]
 
-**The host has to write at least 16 KiB at a time in profile 6.** Every `write()` ends with a USB packet that is not
+**The host has to write at least 16 KiB at a time at 416.7 kSa/s.** Every `write()` ends with a USB packet that is not
 full. With 2 KiB per write only ≈ 409 of 416.7 kSa/s arrive and the device runs dry after 6–8 s; from 8 KiB on its
-reserve stays above 47 000 of 63 488 samples. `libespiq` puts 8 frames of 2 KiB into one write. Profile 5 does not
-depend on it.
+reserve stays above 47 000 of 63 488 samples. `libespiq` puts 8 frames of 2 KiB into one write. Slower streams do
+not depend on it.
 
-**After an underrun the host leaves a gap.** Profile 6 uses ≈ 90 % of the port, so it cannot catch up. `libespiq` jumps
+**After an underrun the host leaves a gap.** 416.7 kSa/s uses ≈ 90 % of the port, so it cannot catch up. `libespiq` jumps
 ahead by half a reserve, and the device plays zeros meanwhile.
 
 **Switching off.** The transmitter goes off on stop, on a fault, when nothing comes from the host (`PROTOCOL.md` 7.4;
@@ -1141,7 +1152,6 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | BitScrambler with 7 bits per rail | faster (10.0 cycles per word), but drops 3 of 10 bits | [HW] |
 | BitScrambler with 8-bit I/Q, no adding | 10.3 cycles per word, drops 2 bits and leaves the adding to the CPU | [HW] |
 | Halfbands longer than `hbw7` and `hbf23` | more load, no better alias rejection in the usable band (8.8) | [HW] |
-| `hbw7` directly at 625 kSa/s for 156.25 kSa/s | wider usable band, but 1.97 instead of 1.52 cycles per word; with the first stage on the CPU alone ≈ 100 % load | [HW] |
 | 312.5 kSa/s without a halfband | only 17 dB alias rejection | [HW] |
 | 312.5 kSa/s with 16 or 12 bits | 1.25 and 0.94 MB/s, USB carries ≈ 0.85 | [HW-derived] |
 
@@ -1167,7 +1177,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | Filling the ring at 80 MSa/s | 3 cycles per word for everything (10.4) | [HW-derived] |
 | BitScrambler writes the ramps | needs 44.4 M words/s, the AHB carries 40 M (10.9) | [HW-derived] |
 | Hand-off timed with automatic reload | drifts by 2.4 ticks per period (10.9) | [HW] |
-| Longer ramps in profile 6 | cleaner, but no time is left to serve USB | [HW] |
+| Longer ramps at 416.7 kSa/s | cleaner, but no time is left to serve USB | [HW] |
 | Level through the tone's backoff | no effect once the chain is on (10.2) | [HW] |
 | Vendor IQ playback API | there is none (`dactrig` is a stub, `fedump_*_txmem` are empty) | [RE] |
 
@@ -1185,7 +1195,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable) or 208.3 kSa/s ci16 (≈ 30 dB, 128 kHz usable); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
+| RX output to host | 20.8 to 166.7 kSa/s in ci16 and ci8 (80 % of the rate usable, alias rejection 38 dB), 208.3 kSa/s in ci16 and 250 to 416.7 kSa/s in ci8 (60 %, ≈ 30 dB) | §8.5, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | ±10 MHz at −4 dB by default, up to ±20 MHz at −2.5 dB [HW] | §5.2, §7.2 |
@@ -1232,6 +1242,6 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 8. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks (and whether the level tables
    taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`; meaning of the scale register at
    small amplitudes; bit 25 (I/Q swap per [Ref]) being set in the default `0x600a0c08` state. (10.3, 10.4)
-9. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
+9. TX images at the band edge. (10.9)
 10. Full duplex: RX capture while the TX chain is on. (12)
 11. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)

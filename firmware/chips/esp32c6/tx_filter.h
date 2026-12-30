@@ -22,11 +22,11 @@ typedef struct {
 } c6_tx_wide_t;
 
 /* n samples in ci8 (NULL: silence) to n * 4 * hold2 words: a halfband doubles the rate, then ramps of 4 steps. hold2:
- * words in two steps, 24, 25 or 32. gain: espiq_tx_gain(). relay (may be NULL) is called every second sample. */
+ * words in two steps, 24, 25, 30 or 40. gain: espiq_tx_gain(). relay (may be NULL) is called every second sample. */
 void c6_tx_fast(c6_tx_filter_t *f, const int8_t *in, uint32_t n, int32_t gain, uint32_t hold2, void (*relay)(void),
                 uint32_t *words);
-/* n samples in ci16 or ci8 (NULL: silence) to n * 16 * hold words: two halfbands, then ramps of 4 steps. hold: 12, 16
- * or 32. limit: largest raw value between the halfbands. relay is called with every sample. */
+/* n samples in ci16 or ci8 (NULL: silence) to n * 16 * hold words: two halfbands, then ramps of 4 steps. hold: 12,
+ * 15 or 20 are fast. limit: largest raw value between the halfbands. relay is called with every sample. */
 void c6_tx_wide(c6_tx_wide_t *f, const void *in, uint8_t format, uint32_t n, int32_t gain, int32_t limit, uint32_t hold,
                 void (*relay)(void), uint32_t *words);
 
