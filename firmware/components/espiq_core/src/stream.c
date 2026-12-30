@@ -164,7 +164,7 @@ static bool ESPIQ_HOT filter(const sink_ctx_t *s, const uint32_t *words, uint32_
 {
     espiq_core_t *c = s->c;
     espiq_run_t *r = &c->run;
-    const uint32_t frame_samples = espiq_rx_samples(c), bytes = ESPIQ_RX_BYTES / frame_samples;
+    const uint32_t frame_samples = espiq_rx_samples(c), bytes = c->info.rx_payload / frame_samples;
     const uint32_t m = espiq_rx_push(&r->chain, words, n, pairs);
     for (uint32_t k = 0; k < m;) {
         size_t cap;
@@ -255,7 +255,7 @@ static void run_continuous(espiq_core_t *c)
 {
     const espiq_rx_engine_t *rx = c->chip->rx;
     espiq_err_t e = rx->stream_prepare ? rx->stream_prepare(rx_profile(c)) : ESPIQ_OK;
-    c->hooks.stream_enter(ESPIQ_RX_BYTES);
+    c->hooks.stream_enter(c->info.rx_payload);
     c->run.in_loop = true;
     c->hooks.receive();                   /* bytes that came in before the switch */
     if (e == ESPIQ_OK && c->state[ESPIQ_SID_RX] == ESPIQ_STATE_RUNNING)

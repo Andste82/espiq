@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+dependencies:
+  espressif/esp_tinyusb: "2.2.0"
+  espressif/tinyusb: "0.21.0~2"

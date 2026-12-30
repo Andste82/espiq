@@ -55,6 +55,7 @@ void app_main(void)
     espiq_device_info_t info = {0};
     espiq_platform_info(&info);
     info.max_payload = espiq_transport.max_payload;
+    info.rx_payload = espiq_transport.rx_payload;
     info.baud = espiq_transport.baud;
 
     const espiq_err_t prepare_err = espiq_transport.prepare ? espiq_transport.prepare() : ESPIQ_OK;

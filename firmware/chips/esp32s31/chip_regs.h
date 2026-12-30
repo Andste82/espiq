@@ -25,6 +25,10 @@
 #define S31_PLL_STATUS_REG    12u
 #define S31_PLL_STATUS_MASK   0x0cu
 
+/* §3.7, §7 cache of the PSRAM: IDF names, soc/cache_reg.h. Lines of 64 bytes [HW] */
+#define S31_CACHE_LINE        64u
+#define S31_CACHE_MAP_DATA    16u          /* CACHE_SYNC_MAP_REG: the data cache */
+
 static inline uint32_t reg_read(uint32_t addr) { return *(volatile uint32_t *)addr; }
 static inline void reg_write(uint32_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
 

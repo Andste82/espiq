@@ -97,7 +97,7 @@ build against different IDF checkouts. The C5 uses IDF v6.1. All private declara
  SoapyESPIQ module ── libespiq (C) ── espiq_proto (the firmware's protocol component, built for the host)
         │ USB / UART / UDP
  ─────────────────────────────────────────────── device
- espiq_transport   usj (driver + polled), usb vendor (TinyUSB), uart, udp (lwIP)
+ espiq_transport   usj (driver + polled), usb (TinyUSB, driver in the chip), uart, udp (lwIP)
  espiq_proto       frames, CRCs, items, encode/decode                         ┐
  espiq_core        commands, settings, caps encoder, stream control, TX ring │ generic, chip-independent
  espiq_dsp         CIC2 kernel, halfbands, shifts, converters, TX interp     │ (host-buildable where marked)
@@ -181,7 +181,7 @@ espiq/
 │   │   ├── espiq_proto/          frames, CRC-8/CRC-32, items, codecs                         (host-buildable)
 │   │   ├── espiq_core/           dispatcher, settings, caps encoder, stream control, TX credit ring, stats  (host-buildable with a fake chip)
 │   │   ├── espiq_dsp/            CIC2 kernel, halfbands, fs/4 shift, NCO, converters, TX interpolation      (host-buildable)
-│   │   ├── espiq_transport/      frame_in, frame_out, uart_link, usj_driver; later usb_vendor, udp
+│   │   ├── espiq_transport/      frame_in, frame_out, uart_link, usj_driver; later udp
 │   │   ├── espiq_platform/       cycles, IRQ masking, ESPIQ_HOT placement, RTC watchdog, region checks
 │   │   ├── espiq_hal/            chip interface headers only
 │   │   └── bloc/                 BLOC, pinned unmodified copy (MIT) + bloc_config.h
@@ -293,9 +293,9 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   allocate during start-up (6.1 step 3). On the C5 a `malloc` while the dump engine ran crashed (C5 §2).
 - **BLOC pools for frames**: RX and TX `DATA` frames are BLOC buffers with 16 bytes of headroom and 4 bytes of
   tailroom for `pcrc`. The headroom takes the head of the block (`espiq_block_t`, or the link of the send queue), later
-  the frame header. The RX pipeline writes samples straight into the payload. On DMA transports
-  (TinyUSB, Ethernet) the buffer is handed to the driver without copying; on USB-Serial/JTAG the CPU
-  writes it into the 64-byte FIFO, which has no DMA. An empty pool is a counted drop, never a wait.
+  the frame header. The RX pipeline writes samples straight into the payload. On USB-Serial/JTAG the CPU
+  writes the buffer into the 64-byte FIFO, which has no DMA. On the S31 it copies it from PSRAM into internal RAM for
+  the DMA, which is cheaper than writing back the cache (S31 §7). An empty pool is a counted drop, never a wait.
 - **BLOC locking**: `BLOC_PROTECT` masks interrupts on the owning core. A pool is owned by one core; cross-core
   traffic goes through the SPSC rings, so no pool is touched by two cores at once.
 - **Placement**: hot code in IRAM (`ESPIQ_HOT`), hot data and DSP state in internal SRAM; PSRAM only for cold or large
@@ -401,6 +401,8 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
   rate has no meaning. The search takes the chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and
   FT232R (`0403:6001`). A port that stays silent for 0.6 s is given back with its old settings; one that prints
   anything may be booting and gets 2.5 s.
+- **USB bulk** (through libusb, optional) is named `usb:<serial>` and searched first. Received samples have 64 requests
+  open; otherwise there is at most one, because open requests slow down sending (S31 §7).
 - **DTR and RTS** drive the reset circuit of many boards. libespiq never uses them and keeps the system from dropping
   them when the port closes (`HUPCL` off). The host resets a chip with `REBOOT`.
 - **Slow lines**: a write on a UART carries at most 20 ms of data (at least one frame), so a command never waits long
@@ -503,18 +505,18 @@ TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ PSRAM ─ core
 the cores, a filter runs in `take()`. TX reads the blocks with `span()` from `feed()`. Loops and snapshots use the
 functions for them.
 
-**A TX frame is one USB transfer.** Its header makes the last packet short, so every frame starts in a new block and its
-payload never moves. A frame that arrives otherwise goes through the ordinary receiver, with a copy.
+**A TX frame is one USB transfer** (`PROTOCOL.md` 2.1), so every frame starts in a new slot. One of full length stays
+there until it is played; a shorter one would waste most of a slot and is copied into blocks of 1 KiB.
 
 **Changes in shared code**, each neutral for the other chips and covered by the host tests:
 
 | Where | Change | Reason |
 |---|---|---|
-| `espiq_transport` | new driver `usb_vendor.c` (TinyUSB, vendor class) | new link |
+| `espiq_transport` | transport `usb`: only its queue (`frame_out`); the driver is `chips/esp32s31/usb_driver.c`, because it handles the cache of the chip | new link |
 | `espiq_core`, `PROTOCOL.md` 3.4 | payload of `DATA` to the host as a property of the transport: 1024 bytes, on this link 16 384 | 39 000 frames per second otherwise, one USB transfer each |
 | `espiq_core/src/tx.c` | a block is released only when `latency` samples have been played behind it | core 0 still reads it after `span()` |
 | `PROTOCOL.md` 2.1, 2.2 | USB bulk as third transport, how a host finds it | new link |
-| `libespiq` | the port behind an interface: serial as now, USB bulk through libusb; `espiq` and SoapySDR do not notice | not a serial port |
+| `libespiq` | the port behind an interface: serial as before, USB bulk through libusb; `espiq` and SoapySDR do not notice | not a serial port |
 
 **Profiles.** Each one for RX and TX. The table lists targets; a profile counts after its tests.
 

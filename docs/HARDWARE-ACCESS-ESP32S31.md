@@ -1030,6 +1030,10 @@ on. No recalibration during capture. [Ref]
 | Measured chip → PC, bulk IN, no error in the data: 44.8 MB/s (behind a hub, through usbip) | [HW] |
 | Measured PC → chip, bulk OUT: 45.0 MB/s, with 8 as with 200 transfers in flight | [HW] |
 | **The IN endpoint needs a FIFO of at least two packets**: with one packet 36.9 MB/s. TinyUSB: `tud_configure()`, `bm_double_buffered` | [HW] |
+| **An open request to read slows down PC → chip**: 37.5 instead of 43.7 MB/s, with one request as with 64, because the bus asks the chip again and again. While the PC sends 20 MSa/s it may ask only now and then | [HW] |
+| PC → chip: a program that is killed cuts a transfer off. The rest of the frame never comes, the next one starts a new transfer: end the frame with the transfer | [HW] |
+| Through usbipd-win an empty packet from the PC never arrives: a transfer of whole packets does not end, and the next one is appended to it. One more byte ends it | [HW] |
+| Through usbipd-win, cancelling many requests to read during a transfer leaves the endpoint blocked (stall) | [HW] |
 | No gain from a FIFO of five packets, DMA burst length, transfers of 52 instead of 16 KiB, next transfer started in the interrupt | [HW] |
 | USB-Serial/JTAG has its own PHY and socket and keeps working next to High-Speed | [HW] |
 | The USB event task must run at a higher priority than the Wi-Fi task, or the ring starves | [Ref] |

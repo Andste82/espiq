@@ -24,6 +24,7 @@ extern "C" {
 typedef struct {
     uint32_t baud;                    /* 0 for USB */
     uint16_t max_payload;             /* the largest DATA frame it takes */
+    uint16_t rx_payload;              /* of an RX DATA frame; 0: ESPIQ_RX_BYTES */
     bool log_events;                  /* the device has no other port for text: statistics go out as LOG frames */
     espiq_err_t (*prepare)(void);     /* what has to happen before the chip's radio init; NULL: nothing */
     espiq_err_t (*start)(espiq_core_t *core);   /* after espiq_core_init(), before the first frame */

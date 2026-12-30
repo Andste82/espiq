@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <linux/serial.h>
@@ -127,7 +128,7 @@ int serial_describe(serial_port_t *p, const char *name)
     return ESPIQ_E_OK;
 }
 
-int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max)
+int serial_list(char (*paths)[ESPIQ_PORT_LEN], int max)
 {
     struct { int rank; char name[ESPIQ_PORT_LEN - sizeof ESPIQ_DEV]; } found[32], one;
     const int cap = sizeof found / sizeof found[0];
@@ -217,4 +218,46 @@ void serial_give_back(const serial_port_t *p, int fd)
     tcflush(fd, TCIOFLUSH);
     if (!p->usb) tcsetattr(fd, TCSANOW, &p->before);
     close(fd);
+}
+
+/* ---------- the link ---------- */
+
+static int wait_for(int fd, bool output, int timeout_ms)
+{
+    fd_set s;
+    FD_ZERO(&s);
+    FD_SET(fd, &s);
+    struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = timeout_ms % 1000 * 1000};
+    const int r = select(fd + 1, output ? NULL : &s, output ? &s : NULL, NULL, &tv);
+    return r < 0 && errno != EINTR ? ESPIQ_E_IO : r > 0;
+}
+
+static long link_write(link_t *l, const uint8_t *p, size_t n, int timeout_ms)
+{
+    ssize_t w = write(l->fd, p, n);
+    if (w > 0) return w;
+    if (w < 0 && errno != EINTR && errno != EAGAIN) return ESPIQ_E_IO;
+    const int r = wait_for(l->fd, true, timeout_ms);
+    return r < 0 ? r : 0;
+}
+
+static long link_read(link_t *l, const uint8_t **data, int timeout_ms)
+{
+    const int r = wait_for(l->fd, false, timeout_ms);
+    if (r <= 0) return r;
+    const ssize_t n = read(l->fd, l->chunk, sizeof l->chunk);
+    if (!n) return ESPIQ_E_IO;                   /* readable and yet nothing there: the port is gone */
+    if (n < 0) return errno == EAGAIN || errno == EINTR ? 0 : ESPIQ_E_IO;
+    *data = l->chunk;
+    return n;
+}
+
+static void link_drop_output(link_t *l) { tcflush(l->fd, TCOFLUSH); }
+static void link_close(link_t *l) { close(l->fd); }
+
+void serial_link(link_t *l, int fd)
+{
+    static const link_ops_t ops = {link_write, link_read, NULL, NULL, link_drop_output, link_close};
+    l->ops = &ops;
+    l->fd = fd;
 }
