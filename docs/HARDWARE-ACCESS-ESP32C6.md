@@ -509,6 +509,18 @@ when the FIFO is read until the status bit says it is empty. [HW]
 
 → capability: tx loop of up to 16 383 samples at 80 or 40 MSa/s.
 
+**Linear up to an amplitude of 300 of 511**, twice as far as the C5. 2447 MHz, vendor's tone at back-off 84, tones at
++1.0 and +1.3 MHz, amplitude of the peak: [HW]
+
+| Amplitude | 25 | 100 | 200 | 300 | 350 | 400 | 500 |
+|---|---|---|---|---|---|---|---|
+| Gain, relative to 100 | 0 dB | 0 | 0 | −1.4 dB | −2 dB | −2 dB | −4 dB |
+| Third order, two tones | −49 dBc | −48 dBc | −48 dBc | −44 dBc | −37 dBc | −32 dBc | −24 dBc |
+| Carrier | −25 dBc | −37 dBc | −43 dBc | −46 dBc | −49 dBc | −53 dBc | −59 dBc |
+
+The image stays at −25 to −27 dBc at every amplitude. ESPIQ uses 150 for full scale: the filter of 10.4 can overshoot
+to 306, which is then still clean and needs no limiter.
+
 ### 10.3 DC register `0x600a0444`
 
 I `[9:0]`, Q `[19:10]`; keep the upper bits. The DAC holds the last value. The CPU writes it at the sample rate.
@@ -613,7 +625,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 2. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
 3. Rotation of the ring as on the C5: is every sample there? (3.3)
 4. Image of the transmitter: can it be corrected in the samples? (10.2)
-5. Linear range of the transmitter over the amplitude; absolute level. (10.2)
+5. Absolute level of the transmitter. (10.2)
 6. Gain steps below index 40; how often a forced gain gets lost. (7.1)
 7. Which watchdog reset stops the transmitter. (2.5)
 8. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
