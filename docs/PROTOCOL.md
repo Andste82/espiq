@@ -229,7 +229,7 @@ and then repeated without a gap; its length is a multiple of 4.
 | 0x20 | `FREQ` | stream | `u64` Hz, centre frequency | in the first band | RX yes, TX no |
 | 0x21 | `FREQ_CORR` | device | `i32` ppb, −100 000 to 100 000: every tuning is multiplied by `1 + ppb / 10⁹` | 0 | RX yes, TX no |
 | 0x22 | `PROFILE` | stream | `u16` id | the first one | no |
-| 0x23 | `FORMAT` | stream | `u8` (5.5) | CI16 if the profile has it | no |
+| 0x23 | `FORMAT` | stream | `u8` (5.5) | CI16 if the profile has it, else CI8 | no |
 | 0x24 | `GAIN_MODE` | stream | `u8`: 0 manual, 1 automatic | 0 | yes |
 | 0x25 | `GAIN` | stream | `i32` cdB. TX: level, 0 is `full_scale` at the lowest setting of the output stage | `CAP_GAIN`; TX: 0 | yes |
 
@@ -246,6 +246,10 @@ and then repeated without a gap; its length is a multiple of 4.
 |---|---|---|---|
 | 0 | `CI16` | 4 | `i16 I`, `i16 Q` |
 | 1 | `CI8` | 2 | `i8 I`, `i8 Q` |
+| 2 | `CI10` | 5 for 2 samples | `i10 I0`, `i10 Q0`, `i10 I1`, `i10 Q1`, the first one in the lowest bits |
+
+With `CI10` a frame holds an even number of samples from an even index on, and an odd `count` in `START` gives
+`OUT_OF_RANGE`.
 
 A signal above the centre frequency has a positive frequency in I + jQ, for RX and TX.
 

@@ -47,7 +47,7 @@ uint64_t fake_frequency(fake_t *f, int sid);
 int32_t fake_gain(fake_t *f, int sid);
 void fake_stop(fake_t *f);
 
-/* Sample number index in format (enum espiq_format). */
+/* Sample number index in format (enum espiq_format); with CI10 the two samples from an even index on. */
 void fake_pattern(uint64_t index, uint8_t format, uint8_t *out);
 
 #endif

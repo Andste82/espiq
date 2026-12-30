@@ -337,8 +337,8 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   - Rotation and demodulation both on core 1 fill it to 94 % at 20 MSa/s, although the vector unit packs there.
 - **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms. With
   8 MB a pause of 150 ms costs nothing. Core 0 packs straight into PSRAM; cycles per half, of 131 000 at 20 MSa/s: 8
-  bits 95 000 to 108 000, with claimed cache lines (section 7) 69 000 (63 600 into internal SRAM), 10 bits, 5 bytes
-  for 2 samples, up to 129 000 (42 100). [HW]
+  bits 95 000 to 108 000, with claimed cache lines (section 7) 69 000 (63 600 into internal SRAM); 10 bits, 5 bytes
+  for 2 samples, up to 129 000, with claimed lines 78 000 (42 100). [HW]
 - **A task that uses the vector unit on core 0** is moved to core 1 by FreeRTOS without a message. FPU and vector unit
   are switched on by their first instruction through an exception: use them once before masking the interrupts. [HW]
 - **During a stream neither core may run code that needs ROM data in group B.** The PHY library breaks this once per
@@ -613,7 +613,8 @@ while the engine runs, the CPU refills the released group.
 - **Core 0 must not read from PSRAM at 20 MSa/s.** With the level it needs all of the time on average, and with the
   next block fetched ahead by the cache (`CACHE_L1_DCACHE_PRELOAD_CTRL_REG`) 75 to 80 %, but 120 000 to 200 000 cycles
   now and then. Without the level (a fixed shift): 108 000 at most. 10 bits (5 bytes for 2 samples, packed as in 3.7)
-  from PSRAM at 16 MSa/s: 134 000.
+  from PSRAM at 16 MSa/s: 134 000. Better: core 1 unpacks to 16 bits and sets the level with the vector unit, then core
+  0 only converts, 66 000, less than with 8 bits.
 - **10 bits pay off for weak signals**: a tone 32 dB below full scale has its strongest spurious line at −43 dBc with 10
   bits, at −25 dBc with 8.
 - A pause of the PC of 60 ms passes with 390 blocks (8 MB) filled before the start. At 16 MSa/s with 10 bits USB

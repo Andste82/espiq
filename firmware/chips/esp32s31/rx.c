@@ -109,14 +109,16 @@ static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_
     const uint32_t soon = p->rate_num / p->rate_den / FRAMES_PER_S;
     const bool ring = !p->r1 && p->halfbands;
     if (p->r1 && !espiq_rx_chain_init(&s31_rx_chain, &chain)) return ESPIQ_ERR_NOT_SUPPORTED;
-    if (!p->r1 && !ring && (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF))
+    const bool ten = cfg->format == ESPIQ_FMT_CI10;
+    if (!p->r1 && !ring && (ten ? cfg->frame_samples < S31_HALF / 2u
+                                : cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF))
         return ESPIQ_ERR_NOT_SUPPORTED;
     if (!s31_set_rate(p->native_hz)) return ESPIQ_ERR_NOT_SUPPORTED;
     s31_filter_for(p->native_hz);
     esp_rom_delay_us(S31_SETTLE_US);
     s31_rx_cfg = (s31_rx_cfg_t){.ctrl = reset_ctrl | S31_DUMP_RING | 2u * S31_HALF, .mode = reg_read(S31_DUMP_MODE_REG),
                                 .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz,
-                                .ring = ring,
+                                .ring = ring, .ten = ten,
                                 .decimation = p->r1 ? espiq_rx_decimation(&chain) : 1u,
                                 .frame = soon < cfg->frame_samples ? soon : cfg->frame_samples,
                                 .bytes = cfg->format == ESPIQ_FMT_CI8 ? 2u : 4u};

@@ -340,7 +340,7 @@ static bool long_frame(const uint8_t *p, uint32_t n, espiq_frame_t *f)
     const uint32_t bytes = f->kind == ESPIQ_KIND_DATA ? espiq_core_tx_bytes(core, f->sid) : 0;
     const uint32_t behind = n - ESPIQ_HDR_LEN - f->len;
     if (!bytes || f->pcrc || f->len % bytes || behind > 1u) return false;
-    return f->len == OUT_PAYLOAD || (f->len >= OUT_LONG && bloc_pool_free_count(&out_pool) > OUT_SPARE);
+    return f->len + bytes > OUT_PAYLOAD || (f->len >= OUT_LONG && bloc_pool_free_count(&out_pool) > OUT_SPARE);
 }
 
 /* The finished transfers, a few at a time: the filter of the transmitter, in the same task, has to go on. */
@@ -355,7 +355,7 @@ static void receive(void)
         espiq_frame_t f;
         if (long_frame(data, n, &f)) {
             espiq_block_t *b = (espiq_block_t *)(void *)(data + ESPIQ_HDR_LEN) - 1;
-            *b = (espiq_block_t){.owner = slot, .n = (uint16_t)(f.len / espiq_core_tx_bytes(core, f.sid))};
+            *b = (espiq_block_t){.owner = slot, .n = (uint16_t)espiq_format_samples(core->tx.format, f.len)};
             rx.frames++;
             stats.direct++;
             espiq_core_on_blocks(core, &f, b);

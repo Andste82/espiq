@@ -114,7 +114,8 @@ typedef struct {
 typedef struct {
     espiq_block_t *oldest, *last;
     espiq_block_t *volatile current;
-    uint32_t bytes;                   /* per sample */
+    uint32_t bytes;                   /* espiq_format_unit(); 0: takes no samples */
+    uint8_t format;
     volatile uint64_t play, underrun, tail;   /* tail: zeros pulled after the last sample */
     uint64_t count;                   /* of START */
     uint64_t contig, lost;            /* everything below contig has arrived or is zero */

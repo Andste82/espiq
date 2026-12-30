@@ -30,6 +30,7 @@ enum {
     ESPIQ_E_SPACE = -6,     /* a caller buffer was too small */
     ESPIQ_E_BUSY = -7,      /* the port is in use by another ESPIQ program */
     ESPIQ_E_BAUD = -8,      /* the named baud rate is impossible: the port, the line or the device cannot do it */
+    ESPIQ_E_ARG = -9,       /* an odd number of samples in CI10 */
 };
 
 /* Opens a port and identifies an ESPIQ device on it with PING (PROTOCOL.md 2.3). A
@@ -99,6 +100,11 @@ int espiq_rx_poll(espiq_dev_t *dev, int timeout_ms);
 bool espiq_rx_active(const espiq_dev_t *dev);
 const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *dev);
 
+/* n samples in CI10 (PROTOCOL.md 5.5), an even number, to 16 bits times 32: with the scale of the device's CI16. */
+void espiq_ci10_unpack(const void *in, uint32_t n, int16_t *iq);
+/* The reverse, rounded. */
+void espiq_ci10_pack(const int16_t *iq, uint32_t n, void *out);
+
 /* ---------- TX streams (one at a time, never together with RX) ---------- */
 
 /* What the last TXSTAT said (PROTOCOL.md 7.2), plus the host's position. */
@@ -123,11 +129,10 @@ int espiq_tx_start(espiq_dev_t *dev, const espiq_tx_start_t *start, uint16_t *st
 /* Sends the next n samples in device format as the device has room for them, for up to timeout_ms. Returns the number
  * sent, which is less when the time is up or the stream has ended, or a negative ESPIQ_E_* code. After an
  * underrun sent jumps ahead: the samples go on after a gap of silence. Calls with 16 KiB or more use USB best;
- * the fastest profiles need that. */
+ * the fastest profiles need that. In CI10 n is even. */
 long espiq_tx_write(espiq_dev_t *dev, const void *samples, uint32_t n, int timeout_ms);
-/* Bytes of samples in the longest frame. Writes of a multiple of it leave no short frames, which a fast stream cannot
- * afford. */
-uint32_t espiq_tx_frame_bytes(const espiq_dev_t *dev);
+/* Samples in the longest frame. Writes of a multiple of it leave no short frames, which a fast stream cannot afford. */
+uint32_t espiq_tx_frame_samples(const espiq_dev_t *dev, uint8_t format);
 
 /* Receives reports for up to timeout_ms, or until the stream has ended. This also keeps the stream alive: the device
  * switches off when it hears nothing for 500 ms. */

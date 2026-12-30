@@ -7,7 +7,6 @@
 #include "espiq/items.h"
 
 uint16_t espiq_status_of(espiq_err_t e);
-uint8_t espiq_format_bytes(uint8_t format);
 const espiq_profile_t *espiq_find_profile(const espiq_stream_caps_t *s, uint16_t id);
 
 static inline bool espiq_stream_active(const espiq_core_t *c, uint8_t sid)
@@ -20,7 +19,7 @@ static inline bool espiq_data_crc(const espiq_core_t *c) { return c->info.baud !
 /* Samples per RX DATA frame */
 static inline uint32_t espiq_rx_samples(const espiq_core_t *c)
 {
-    return c->info.rx_payload / espiq_format_bytes(c->set[ESPIQ_SID_RX].format);
+    return espiq_format_samples(c->set[ESPIQ_SID_RX].format, c->info.rx_payload);
 }
 
 /* stream.c. start and stop only set c->announce; the dispatcher calls espiq_stream_announce() after the RSP. */

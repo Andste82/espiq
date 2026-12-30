@@ -22,7 +22,7 @@ static const espiq_band_t bands[] = {{.min_hz = 2400000000u, .max_hz = 248000000
 static const espiq_profile_t rx_p[] = {{.id = 0, .rate_num = 78125, .rate_den = 1, .formats = 1,
     .native_hz = 20000000, .r1 = 20, .r2_log2 = 1, .halfbands = 2}};
 static const espiq_profile_t tx_p[] = {
-    {.id = 0, .rate_num = 64000, .rate_den = 1, .formats = 3, .native_hz = 40000000},
+    {.id = 0, .rate_num = 64000, .rate_den = 1, .formats = 7, .native_hz = 40000000},
     {.id = 2, .rate_num = 20000000, .rate_den = 1, .formats = 3, .max_samples = 4000, .native_hz = 20000000}};
 static const espiq_stream_caps_t streams[] = {
     {.bands = bands, .n_bands = 1, .profiles = rx_p, .n_profiles = 1, .gain = {.max_cdb = 6000, .step_cdb = 100}},
@@ -141,8 +141,31 @@ static void h_enter(void)
 static void h_leave(void) { CHECK_EQ(--depth, 0); espiq_fi_reset(&fi); CHECK(espiq_fo_carve(2048)); }
 static void h_service(void) {}
 static uint32_t h_now(void) { return now; }
+/* CI10: the samples 2k and 2k + 1 are the number k with 40 bits. */
+static bool ten;
+static uint32_t ten_next, ten_wrong, ten_silent;
+static void ten_frame(uint32_t first, uint32_t n)
+{
+    static uint8_t p[2560];
+    memset(p, 0, sizeof p);
+    for (uint32_t k = 0; k < n / 2; k++) espiq_put_u32(p + 5 * k, first / 2 + k);
+    const espiq_frame_t f = {.kind = ESPIQ_KIND_DATA, .sid = 1, .aux = first, .payload = p,
+                             .len = (uint16_t)(n / 2 * 5)};
+    espiq_core_on_frame(&core, &f);
+}
+static void ten_samples(uint32_t n)
+{
+    for (uint32_t k; n; n -= k) {
+        const uint8_t *p = chip.src.span(chip.src.ctx, n, &k);
+        CHECK(k >= 2 && k <= n && k % 2 == 0);
+        if (!p) ten_silent += k;
+        else for (uint32_t i = 0; i < k / 2; i++) ten_wrong += espiq_get_u32(p + 5 * i) != ten_next / 2 + i;
+        ten_next += k;
+    }
+}
 static void take_samples(uint32_t n, int32_t *out)
 {
+    if (ten) { ten_samples(n); return; }
     if (!by_span) { chip.src.pull(chip.src.ctx, n, out); return; }
     own.gain = *chip.src.gain;
     while (n) {
@@ -471,6 +494,41 @@ static void test_odd_frames(void)
     }
 }
 
+static void ten_step(void)
+{
+    static const uint32_t lengths[] = {818, 256, 2, 410};
+    while (host.sent < host.target && host.sent + 818 <= st.credit) {
+        uint32_t n = lengths[rnd() % 4];
+        if (n > host.target - host.sent) n = (uint32_t)(host.target - host.sent);
+        ten_frame((uint32_t)host.sent, n);
+        if (rnd() % 8 == 0) ten_frame((uint32_t)host.sent, n);             /* twice: discarded */
+        ten_frame((uint32_t)host.sent + n + 1, 4);                         /* an odd index is none */
+        host.sent += n;
+    }
+}
+static void test_ci10(void)
+{
+    setup();
+    ten = true;
+    ten_next = ten_wrong = ten_silent = 0;
+    set(ESPIQ_KEY_FORMAT, ESPIQ_FMT_CI10, 1);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    start(20001, 0, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OUT_OF_RANGE);
+    CHECK(espiq_core_len_check(&core, ESPIQ_KIND_DATA, 1, 15) && !espiq_core_len_check(&core, ESPIQ_KIND_DATA, 1, 16));
+    host.target = 60000;
+    start(host.target, 0, 0);
+    CHECK_EQ(run_cmd(), ESPIQ_ST_OK);
+    step = ten_step;
+    espiq_core_poll(&core, now);
+    CHECK_EQ(st.state, ESPIQ_STATE_ENDED);
+    CHECK_EQ(st.play, host.target);
+    CHECK_EQ(st.lost + st.underrun, 0);
+    CHECK_EQ(ten_wrong, 0);
+    CHECK_EQ(ten_next - ten_silent, host.target);
+    ten = false;
+}
+
 /* More than 2^32 samples of silence from the host: then new samples are played, and nothing old. */
 static uint32_t loud(uint32_t n)
 {
@@ -663,6 +721,7 @@ int main(void)
     RUN(test_underrun);
     RUN(test_lost_end);
     RUN(test_odd_frames);
+    RUN(test_ci10);
     RUN(test_long_silence);
     RUN(test_lost_bytes);
     RUN(test_control);

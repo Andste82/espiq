@@ -21,8 +21,6 @@ uint16_t espiq_status_of(espiq_err_t e)
     }
 }
 
-uint8_t espiq_format_bytes(uint8_t format) { return format == ESPIQ_FMT_CI8 ? 2u : 4u; }
-
 const espiq_profile_t *espiq_find_profile(const espiq_stream_caps_t *s, uint16_t id)
 {
     for (uint8_t i = 0; i < s->n_profiles; i++)
@@ -316,5 +314,5 @@ bool espiq_core_len_check(void *core, uint8_t kind, uint8_t sid, uint16_t len)
 {
     const espiq_core_t *c = core;
     if (kind != ESPIQ_KIND_DATA) return true;
-    return sid < c->caps->n_streams && len % espiq_format_bytes(c->set[sid].format) == 0;
+    return sid < c->caps->n_streams && len % espiq_format_unit(c->set[sid].format) == 0;
 }

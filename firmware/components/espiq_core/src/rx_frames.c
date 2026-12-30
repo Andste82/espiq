@@ -45,7 +45,7 @@ static void send_block(espiq_core_t *c, espiq_block_t *b)
         return;
     }
     if (!c->hooks.block_send(b, ESPIQ_SID_RX, (uint32_t)r->next & 0xffffffu,
-                             (uint16_t)(n * espiq_format_bytes(t->format)), espiq_data_crc(c)))
+                             (uint16_t)espiq_format_bytes(t->format, n), espiq_data_crc(c)))
         r->dropped += n;
     r->next += n;
 }

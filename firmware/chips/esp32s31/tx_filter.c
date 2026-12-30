@@ -2,7 +2,8 @@
  *
  * The filter of the transmitter, in the control task on core 1: from the rate of the stream up to 16 or 20 MSa/s with
  * the vector unit. The first stage is the sharp halfband. Where the ratio has a factor of 3, a filter for that comes
- * next. The others are wide halfbands. Every stage asks the one before it for its input.
+ * next. The others are wide halfbands. Every stage asks the one before it for its input. Samples in ci10 are at the
+ * rate of the converter already: they pass without any stage.
  */
 #include <string.h>
 
@@ -55,28 +56,48 @@ static void ESPIQ_HOT times3(const int16_t *x, int16_t *out, uint32_t n)
     }
 }
 
-/* The next samples of the stream times the gain: raw times 16, which leaves room for what the filters overshoot. */
+/* ci10 to 16 bits, times 64 */
+static void ESPIQ_HOT unpack(const uint32_t *restrict in, uint32_t *restrict out, uint32_t n)
+{
+#define WIDE(s) ((s) << 6 & 0xffc0u) | ((s) << 12 & 0xffc00000u)
+    for (; n; n -= 8, in += 5, out += 8) {
+        const uint32_t a = in[0], b = in[1], c = in[2], d = in[3], e = in[4];
+        out[0] = WIDE(a);
+        out[1] = WIDE(a >> 20 | b << 12);
+        out[2] = WIDE(b >> 8);
+        out[3] = WIDE(b >> 28 | c << 4);
+        out[4] = WIDE(c >> 16 | d << 16);
+        out[5] = WIDE(d >> 4);
+        out[6] = WIDE(d >> 24 | e << 8);
+        out[7] = WIDE(e >> 12);
+    }
+#undef WIDE
+}
+
+/* The next samples of the stream times the gain: raw times 16, which leaves room for what the filters overshoot.
+ * Without filters, ci10: raw times 64. */
 static void ESPIQ_HOT fetch(int16_t *out, uint32_t n)
 {
-    static _Alignas(16) int8_t bytes[2u * MOST];
-    const bool ci8 = from->format == ESPIQ_FMT_CI8;
-    const uint32_t size = ci8 ? 2u : 4u;
-    uint8_t *to = ci8 ? (uint8_t *)bytes : (uint8_t *)out;
-    for (uint32_t left = n, k; left; left -= k, to += k * size) {
+    static _Alignas(16) int8_t bytes[MOST / 2u * 5u];
+    const uint8_t format = from->format;
+    uint8_t *to = format == ESPIQ_FMT_CI16 ? (uint8_t *)out : (uint8_t *)bytes;
+    for (uint32_t left = n, k, size; left; left -= k, to += size) {
         const void *p = from->span(from->ctx, left, &k);
+        size = espiq_format_bytes(format, k);
         if (p) {
             /* The samples lie one behind the other in a slot of the USB driver. */
             const uint32_t piece = (uint32_t)(uintptr_t)p / AHEAD;
             if (piece != loaded) s31_preload((const uint8_t *)p + AHEAD, AHEAD);
             loaded = piece;
-            memcpy(to, p, k * size);
+            memcpy(to, p, size);
         } else {
-            memset(to, 0, k * size);
+            memset(to, 0, size);
         }
     }
     const int16_t gain = (int16_t)*from->gain;             /* at most 19200, for 300 raw */
-    if (ci8) s31_widen(bytes, out, n / 8u);
-    s31_gain(out, out, n / 4u, &gain, ci8 ? 17u : 16u);
+    if (format == ESPIQ_FMT_CI8) s31_widen(bytes, out, n / 8u);
+    if (format == ESPIQ_FMT_CI10) unpack((const uint32_t *)(const void *)bytes, (uint32_t *)(void *)out, n);
+    s31_gain(out, out, n / 4u, &gain, format == ESPIQ_FMT_CI10 ? 15u : format == ESPIQ_FMT_CI8 ? 17u : 16u);
 }
 
 static uint32_t past_of(uint32_t k) { return !k ? S31_HB_SHARP_PAST : k == third ? THIRD_PAST : S31_HB_WIDE_PAST; }
@@ -125,5 +146,6 @@ _Static_assert(MOST == 4u * LEAST && sizeof s31_work >= 4u * (STAGES * PAST + 5u
 /* The next half of the ring. */
 void ESPIQ_HOT s31_tx_filter(uint32_t *half)
 {
-    for (uint32_t k = 0; k < S31_HALF; k += 2u * MOST) run(stages - 1u, (int16_t *)(void *)(half + k));
+    if (!stages) for (uint32_t k = 0; k < S31_HALF; k += MOST) fetch((int16_t *)(void *)(half + k), MOST);
+    else for (uint32_t k = 0; k < S31_HALF; k += 2u * MOST) run(stages - 1u, (int16_t *)(void *)(half + k));
 }

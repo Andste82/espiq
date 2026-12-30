@@ -2,8 +2,8 @@
  *
  * espiq: command line tool (PLAN.md 8).
  *   espiq [-p PORT] info | caps | ping [count] | bench [seconds] | reboot
- *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F ci16|ci8] [-o FILE]
- *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F ci16|ci8]
+ *   espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F ci16|ci8|ci10] [-o FILE]
+ *   espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F ci16|ci8|ci10]
  *   espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-c PPM] [-N SWEEPS] [-a BLOCKS] [-P PROFILE]
  *         [-o FILE]
  * PORT is a path, for a UART also path:baud; without -p the ports of known USB ids are searched.
@@ -83,6 +83,15 @@ static int cmd_info(espiq_dev_t *d)
     return 0;
 }
 
+static const char *const formats[] = {"ci16", "ci8", "ci10"};       /* by number */
+static const char *format_name(uint8_t f) { return f < sizeof formats / sizeof *formats ? formats[f] : "?"; }
+static int format_of(const char *name)
+{
+    for (int f = 0; f < (int)(sizeof formats / sizeof *formats); f++)
+        if (!strcmp(name, formats[f])) return f;
+    return -1;
+}
+
 static int cmd_caps(espiq_dev_t *d)
 {
     uint8_t items[1024];
@@ -105,9 +114,9 @@ static int cmd_caps(espiq_dev_t *d)
             printf("    band %d: %.3f-%.3f MHz\n", band++, espiq_get_u64(v) / 1e6, espiq_get_u64(v + 8) / 1e6);
         if (it.key == ESPIQ_CAP_PROFILE && it.len >= ESPIQ_PROFILE_LEN) {
             const uint32_t most = espiq_get_u32(v + 15);
-            printf("    profile %u: %.3f kSa/s, usable %.1f kHz, formats%s%s, ", espiq_get_u16(v),
+            printf("    profile %u: %.3f kSa/s, usable %.1f kHz, formats%s%s%s, ", espiq_get_u16(v),
                    (double)espiq_get_u32(v + 2) / espiq_get_u32(v + 6) / 1e3, espiq_get_u32(v + 10) / 1e3,
-                   v[14] & 1 ? " ci16" : "", v[14] & 2 ? " ci8" : "");
+                   v[14] & 1 ? " ci16" : "", v[14] & 2 ? " ci8" : "", v[14] & 4 ? " ci10" : "");
             if (most) printf("%s of up to %" PRIu32 " samples\n", stream == ESPIQ_SID_TX ? "loop" : "snapshot", most);
             else printf("continuous\n");
         }
@@ -116,7 +125,7 @@ static int cmd_caps(espiq_dev_t *d)
                    (int32_t)espiq_get_u32(v + 4) / 100.0, (int32_t)espiq_get_u32(v + 8) / 100.0,
                    (int32_t)espiq_get_u32(v + 12) / 100.0, v[16] ? ", AGC" : "");
         if (it.key == ESPIQ_CAP_LEVEL && it.len >= 5)
-            printf("    full scale %s: %" PRId32 "\n", v[0] == ESPIQ_FMT_CI8 ? "ci8" : "ci16",
+            printf("    full scale %s: %" PRId32 "\n", format_name(v[0]),
                    (int32_t)espiq_get_u32(v + 1));
     }
     return ir.bad;
@@ -182,7 +191,7 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
     espiq_iw_begin(&w, ESPIQ_KEY_FORMAT, ESPIQ_SID_RX); espiq_iw_u8(&w, format); espiq_iw_end(&w);
     int r = espiq_set(d, buf, w.len, out, sizeof out, &n, &st);
     if (!r && !st) r = espiq_rx_start(d, 0, count_samples, &samples, &st);
-    printf("%7u  %-6s", profile, format == ESPIQ_FMT_CI8 ? "ci8" : "ci16");
+    printf("%7u  %-6s", profile, format_name(format));
     if (r || st) { printf("  not started: %d, %s\n", r, espiq_status_name(st)); return 1; }
     const espiq_rx_status_t *q = espiq_rx_status(d);
     double ping = 0;
@@ -209,7 +218,7 @@ static int bench_stream(espiq_dev_t *d, uint16_t profile, uint8_t format, double
     if (!r) r = e;
     printf("  %10.3f  %10.3f  %7.1f  %8llu  %8.1f\n",
            q->rate_den ? (double)q->rate_num / q->rate_den / 1e3 : 0, rate / 1e3,
-           rate * (format == ESPIQ_FMT_CI8 ? 2 : 4) / 1e3, (unsigned long long)q->gaps, ping * 1e3);
+           rate * espiq_format_unit(format) / espiq_format_step(format) / 1e3, (unsigned long long)q->gaps, ping * 1e3);
     if (r || !alive) fprintf(stderr, "the stream broke off: %d, state %u\n", r, q->state);
     return r || !alive || q->gaps;
 }
@@ -230,13 +239,14 @@ static int cmd_bench(espiq_dev_t *d, double seconds)
         const uint8_t *v = it.value;
         if (it.key != ESPIQ_CAP_PROFILE || it.scope != ESPIQ_SID_RX || it.len < ESPIQ_PROFILE_LEN) continue;
         if (espiq_get_u32(v + 15)) continue;               /* a snapshot */
-        for (uint8_t f = ESPIQ_FMT_CI16; f <= ESPIQ_FMT_CI8; f++)
+        for (uint8_t f = ESPIQ_FMT_CI16; f <= ESPIQ_FMT_CI10; f++)
             if (v[14] & (1u << f)) bad |= bench_stream(d, espiq_get_u16(v), f, seconds);
     }
     return bad;
 }
 
-typedef struct { FILE *f; uint64_t written; size_t bytes; bool failed; } sink_t;
+/* ci10 is ci16 in the file. */
+typedef struct { FILE *f; uint64_t written; size_t bytes; bool ten, failed; } sink_t;
 
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
@@ -244,6 +254,17 @@ static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t 
     sink_t *s = ctx;
     if (!s->f) return;
     for (; s->written < index; s->written++) s->failed |= fwrite(zeros, s->bytes, 1, s->f) != 1;
+    if (s->ten) {
+        int16_t wide[2 * 1024];
+        const uint8_t *in = samples;
+        for (uint32_t k; n; n -= k, in += espiq_format_bytes(ESPIQ_FMT_CI10, k)) {
+            k = n < 1024 ? n : 1024;
+            espiq_ci10_unpack(in, k, wide);
+            s->failed |= fwrite(wide, s->bytes, k, s->f) != k;
+            s->written += k;
+        }
+        return;
+    }
     s->failed |= fwrite(samples, s->bytes, n, s->f) != n;
     s->written += n;
 }
@@ -273,8 +294,7 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
         else if (!strcmp(o, "-g")) gain = atof(v);
         else if (!strcmp(o, "-c")) ppm = atof(v);
         else if (!strcmp(o, "-o")) path = v;
-        else if (!strcmp(o, "-F") && !strcmp(v, "ci16")) format = ESPIQ_FMT_CI16;
-        else if (!strcmp(o, "-F") && !strcmp(v, "ci8")) format = ESPIQ_FMT_CI8;
+        else if (!strcmp(o, "-F") && format_of(v) >= 0) format = format_of(v);
         else { fprintf(stderr, "bad option %s %s\n", o, v); return 2; }
     }
     if (profile < 0) { fprintf(stderr, "rx needs -P\n"); return 2; }
@@ -298,7 +318,8 @@ static int cmd_rx(espiq_dev_t *d, int argc, char **argv)
     while (espiq_ir_next(&ir, &it))
         if (it.key == ESPIQ_KEY_FORMAT && it.scope == ESPIQ_SID_RX) format = it.value[0];
 
-    sink_t s = {.f = path ? fopen(path, "wb") : NULL, .bytes = format == ESPIQ_FMT_CI8 ? 2 : 4};
+    sink_t s = {.f = path ? fopen(path, "wb") : NULL, .bytes = format == ESPIQ_FMT_CI8 ? 2 : 4,
+                .ten = format == ESPIQ_FMT_CI10};
     if (path && !s.f) { perror(path); return 1; }
     r = espiq_rx_start(d, count, on_samples, &s, &st);
     if (r || st) fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st));
@@ -365,15 +386,14 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
         else if (!strcmp(o, "-c")) ppm = atof(v);
         else if (!strcmp(o, "-r")) start.repeat = (uint32_t)strtoul(v, NULL, 0);
         else if (!strcmp(o, "-i")) path = v;
-        else if (!strcmp(o, "-F") && !strcmp(v, "ci16")) format = ESPIQ_FMT_CI16;
-        else if (!strcmp(o, "-F") && !strcmp(v, "ci8")) format = ESPIQ_FMT_CI8;
+        else if (!strcmp(o, "-F") && format_of(v) >= 0) format = format_of(v);
         else { fprintf(stderr, "bad option %s %s\n", o, v); return 2; }
     }
     if (profile < 0 || !path) { fprintf(stderr, "tx needs -P and -i\n"); return 2; }
     FILE *f = strcmp(path, "-") ? fopen(path, "rb") : stdin;
     if (!f) { perror(path); return 1; }
 
-    static uint8_t items[1024], buf[65536];
+    static _Alignas(4) uint8_t items[1024], buf[65536];
     size_t n;
     uint16_t st;
     int r = espiq_get_info(d, items, sizeof items, &n);
@@ -404,9 +424,13 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     espiq_ir_init(&ir, items, n);
     while (espiq_ir_next(&ir, &it))
         if (it.key == ESPIQ_KEY_FORMAT && it.scope == scope) format = it.value[0];
-    const size_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;
+    const size_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;      /* in the file: ci10 is ci16 there */
+    const size_t step = espiq_format_step((uint8_t)format);
+    static uint8_t packed[sizeof buf];
 
-    const size_t most = sizeof buf / 4, piece = most - most % espiq_tx_frame_bytes(d);
+    const uint32_t frame = espiq_tx_frame_samples(d, (uint8_t)format);
+    const uint32_t most = espiq_format_samples((uint8_t)format, sizeof buf / 4);
+    const size_t piece = (most - most % frame) * bytes;
     size_t have = 0;
     if (loop) {                                      /* its length is needed at the start */
         have = fread(buf, bytes, sizeof buf / bytes, f);
@@ -414,10 +438,10 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     } else {
         const off_t end = f != stdin ? lseek(fileno(f), 0, SEEK_END) : 0;
         if (end > 0) {
-            start.count = (uint64_t)end / bytes;     /* the device ends the stream by itself */
+            start.count = (uint64_t)end / bytes / step * step;     /* the device ends the stream by itself */
             lseek(fileno(f), 0, SEEK_SET);
         }
-        have = read_samples(d, fileno(f), buf, piece, bytes);     /* the source may need a while */
+        have = read_samples(d, fileno(f), buf, piece, bytes * step) * step;     /* the source may need a while */
     }
     r = espiq_tx_start(d, &start, &st);
     if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
@@ -430,11 +454,16 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     while (!r && espiq_tx_active(d) && !interrupted) {
         if (at == have && !eof) {
             at = 0;
-            have = read_samples(d, fileno(f), buf, piece, bytes);
+            have = read_samples(d, fileno(f), buf, piece, bytes * step) * step;
             eof = have == 0;
         }
         if (at < have) {
-            const long k = espiq_tx_write(d, buf + at * bytes, (uint32_t)(have - at), 1000);
+            const uint8_t *p = buf + at * bytes;
+            if (format == ESPIQ_FMT_CI10) {
+                espiq_ci10_pack((const int16_t *)(const void *)p, (uint32_t)(have - at), packed);
+                p = packed;
+            }
+            const long k = espiq_tx_write(d, p, (uint32_t)(have - at), 1000);
             if (k < 0) r = (int)k;
             else { at += (size_t)k; total += (unsigned long long)k; }
         } else {
@@ -487,10 +516,11 @@ int main(int argc, char **argv)
     if (i + 1 < argc && !strcmp(argv[i], "-p")) { port = argv[i + 1]; i += 2; }
     if (i >= argc) {
         fprintf(stderr, "usage: espiq [-p PORT] info | caps | ping [count] | bench [seconds] | reboot\n"
-                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F ci16|ci8] [-o FILE]\n"
-                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F ci16|ci8]\n"
+                        "       espiq [-p PORT] rx -P PROFILE [-n COUNT] [-f HZ] [-g DB] [-c PPM] [-F FORMAT] [-o FILE]\n"
+                        "       espiq [-p PORT] tx -P PROFILE -i FILE [-f HZ] [-l DB] [-c PPM] [-r REPEAT] [-F FORMAT]\n"
                         "       espiq [-p PORT] sweep [-f START:STOP] [-w HZ] [-g DB] [-c PPM] [-N SWEEPS] [-a BLOCKS]"
                         " [-P PROFILE] [-o FILE]\n"
+                        "FORMAT: ci16, ci8, or ci10, which only goes over USB: its files have ci16.\n"
                         "PORT: a path, for a UART also path:baud. Without -p known USB ports are searched.\n");
         return 2;
     }

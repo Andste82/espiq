@@ -117,7 +117,8 @@ void espiq_core_on_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t
     uint64_t end = credit(c);
     if (t->count && end > t->count) end = t->count;
     uint64_t index = espiq_index_near(t->contig, f->aux);     /* 7.2 */
-    const uint64_t behind = index + f->len / t->bytes;
+    if (index % espiq_format_step(t->format)) { release_list(c, list); return; }
+    const uint64_t behind = index + espiq_format_samples(t->format, f->len);
     while (list) {
         espiq_block_t *b = list;
         list = b->next;
@@ -156,7 +157,7 @@ espiq_block_t *espiq_core_to_blocks(const espiq_core_t *c, const espiq_frame_t *
         n -= n % bytes;
         memcpy(b + 1, f->payload + at, n);
         b->first = 0;
-        b->n = (uint16_t)(n / bytes);
+        b->n = (uint16_t)espiq_format_samples(c->tx.format, n);
         b->next = NULL;
         if (last) last->next = b;
         else list = b;
@@ -261,7 +262,7 @@ static const void *tx_span(void *ctx, uint32_t most, uint32_t *n)
         use_up(b, play + k);
     } else {
         if (k > b->n - (uint32_t)at) k = b->n - (uint32_t)at;
-        p = (const uint8_t *)(b + 1) + t->bytes * (b->first + (uint32_t)at);
+        p = (const uint8_t *)(b + 1) + espiq_format_bytes(t->format, b->first + (uint32_t)at);
     }
     t->play = play + k;
     t->current = b;
@@ -287,7 +288,7 @@ static espiq_err_t play_loop(espiq_core_t *c)
     uint32_t *words = tx->loop_buffer(), at = 0;
     for (const espiq_block_t *b = c->tx.oldest; b; b = b->next) {
         while (at < b->index) words[at++] = 0;             /* a gap */
-        espiq_tx_raw((const uint8_t *)(b + 1) + b->first * c->tx.bytes, c->set[ESPIQ_SID_TX].format, b->n, gain,
+        espiq_tx_raw((const uint8_t *)(b + 1) + espiq_format_bytes(c->tx.format, b->first), c->tx.format, b->n, gain,
                      tx->raw_limit, words + at);
         at += b->n;
     }
@@ -317,6 +318,7 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint64_t count, uint32_t prebuf, uint32
     t->count = count;
     t->repeat = repeat;
     t->loop = p->max_samples != 0;
+    t->format = st->format;
     const uint32_t most = s->tx_ring - s->tx_reserve;
     /* Below the credit, so that the host can go on after a loss at the end: the next samples show the gap. */
     const uint32_t full = most - most / 8u;
@@ -328,7 +330,7 @@ uint16_t espiq_tx_start(espiq_core_t *c, uint64_t count, uint32_t prebuf, uint32
     t->heard = true;                  /* the dead-man time begins with the first poll after this command */
     espiq_tx_interp_init(&t->interp, gain_of(c), tx->raw_limit);
     __asm__ volatile("" ::: "memory");     /* from here on the transport's interrupt accepts samples; same core */
-    t->bytes = espiq_format_bytes(st->format);
+    t->bytes = espiq_format_unit(st->format);
     c->state[ESPIQ_SID_TX] = ESPIQ_STATE_PREBUF;
     return ESPIQ_ST_OK;
 }

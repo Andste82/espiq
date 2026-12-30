@@ -2,7 +2,7 @@
  *
  * The continuous receiver of the ESP32-S31 between its two sides: rx.c in the control task on core 1, rx_loop.c on
  * core 0 (PLAN.md 10.1). They share the two rings and a few volatile words. Three ways of a sample:
- *   native rate          core 0 packs into blocks
+ *   native rate          core 0 packs into blocks, with ci10 two for each half of the ring
  *   333 kSa/s and less   core 0 filters into blocks, with the chain of espiq_dsp
  *   between them         core 0 fills s31_rx_ring, core 1 filters into blocks (rx_filter.c)
  */
@@ -23,6 +23,7 @@ typedef struct {
     uint32_t mode;                     /* S31_DUMP_MODE_REG */
     uint32_t cycles;                   /* CPU cycles per raw sample: exact, both clocks come from one crystal */
     bool ring;                         /* core 1 filters */
+    bool ten;                          /* ci10 */
     uint32_t decimation;               /* of the filter on core 0; 1: none */
     uint32_t frame;                    /* samples per block with a filter */
     uint32_t bytes;                    /* per sample */

@@ -121,7 +121,7 @@ def main():
     gains = [(g, peak(spectrum(cap(lo0 - TONE, g)), TONE)[0]) for g in points]
     # In ci8 a line below half a step may vanish in the rounding, one near its largest value clips: no statement there.
     least, most = (20 * math.log10(v / RX.full["ci8"]) for v in (0.5, 100))
-    shown = [g for g in gains if FMT == "ci16" or least < g[1] < most]
+    shown = [g for g in gains if FMT != "ci8" or least < g[1] < most]
     steps = [(b[1] - a_[1]) / (b[0] - a_[0]) for a_, b in zip(shown, shown[1:])]
     check(steps and all(0.5 < s < 1.5 for s in steps), "gain: " + ", ".join("%.1f: %.1f dBFS" % g for g in gains))
 

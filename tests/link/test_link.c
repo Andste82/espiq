@@ -247,12 +247,12 @@ typedef struct { uint64_t next, wrong; uint8_t format; } seen_t;
 static void on_samples(void *ctx, uint64_t index, const void *samples, uint32_t n)
 {
     seen_t *s = ctx;
-    const uint32_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
-    s->wrong += index != s->next;
-    for (uint32_t i = 0; i < n; i++) {
-        uint8_t want[4];
+    const uint32_t bytes = espiq_format_unit(s->format), step = espiq_format_step(s->format);
+    s->wrong += index != s->next || n % step;
+    for (uint32_t i = 0; i < n; i += step) {
+        uint8_t want[5];
         fake_pattern(index + i, s->format, want);
-        s->wrong += memcmp(want, (const uint8_t *)samples + i * bytes, bytes) != 0;
+        s->wrong += memcmp(want, (const uint8_t *)samples + i / step * bytes, bytes) != 0;
     }
     s->next = index + n;
 }
@@ -322,6 +322,62 @@ static void send_stream(fake_t *f, uint16_t profile, uint8_t format, double rate
     CHECK_EQ(s.longest, espiq_baud(d) ? 1024 : 2048);
     if (espiq_baud(d)) CHECK(longest < 0.1);           /* the call ends near its time-out, not after all 16 KiB */
     espiq_close(d);
+}
+
+/* Two samples in five bytes */
+static void test_ci10(void)
+{
+    static const int16_t in[8] = {32, -32, 16352, -16384, 0, 2048, -2048, 64};
+    static const uint8_t packed[10] = {0x01, 0xfc, 0xff, 0x1f, 0x80, 0x00, 0x00, 0x01, 0xbc, 0x00};   /* data_ci10 */
+    static const int16_t rough[4] = {15, -17, 32767, -32768}, clean[4] = {0, -32, 16352, -16384};
+    uint8_t p[10];
+    int16_t out[8];
+    espiq_ci10_pack(in, 4, p);
+    CHECK(!memcmp(p, packed, sizeof p));
+    espiq_ci10_unpack(p, 4, out);
+    CHECK(!memcmp(in, out, sizeof in));
+    espiq_ci10_pack(rough, 2, p);
+    espiq_ci10_unpack(p, 2, out);
+    CHECK(!memcmp(clean, out, sizeof clean));
+    for (int v = -512; v < 512; v++) {
+        const int16_t four[4] = {(int16_t)(v * 32), (int16_t)(-v * 31), (int16_t)((v ^ 341) * 32), (int16_t)(v * 32)};
+        espiq_ci10_pack(four, 2, p);
+        espiq_ci10_unpack(p, 2, out);
+        CHECK(out[0] == four[0] && abs(out[1] - four[1]) <= 32 && out[2] == four[2] && out[3] == four[3]);
+    }
+
+    fake_t *f = fake_start(&(fake_config_t){.baud = 0, .max_payload = 2048});
+    espiq_dev_t *d = NULL;
+    uint16_t st = 0xffff;
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (d) {
+        seen_t seen = {.format = ESPIQ_FMT_CI10};
+        set(d, 0, 0, ESPIQ_FMT_CI10);
+        CHECK_EQ(espiq_rx_start(d, 78124, on_samples, &seen, &st), ESPIQ_E_OK);
+        espiq_rx_poll(d, 3000);
+        const espiq_rx_status_t *q = espiq_rx_status(d);
+        CHECK(q->state == ESPIQ_STATE_ENDED && q->format == ESPIQ_FMT_CI10 && q->received == 78124);
+        CHECK_EQ(q->gaps + q->bad_frames + seen.wrong, 0);
+
+        static uint8_t block[4096 / 2 * 5];
+        set(d, 1, 0, ESPIQ_FMT_CI10);
+        CHECK_EQ(espiq_tx_frame_samples(d, ESPIQ_FMT_CI10), 818);
+        CHECK_EQ(espiq_tx_start(d, &(espiq_tx_start_t){.count = 78124, .fill = 8001}, &st), ESPIQ_E_OK);
+        const espiq_tx_status_t *t = espiq_tx_status(d);
+        CHECK_EQ(espiq_tx_write(d, block, 3, 2), ESPIQ_E_ARG);
+        while (espiq_tx_active(d) && t->sent < 78124) {
+            const uint32_t n = 78124 - t->sent < 4096 ? (uint32_t)(78124 - t->sent) : 4096;
+            for (uint32_t i = 0; i < n; i += 2) fake_pattern(t->sent + i, ESPIQ_FMT_CI10, block + i / 2 * 5);
+            if (espiq_tx_write(d, block, n, 2) < 0) break;
+        }
+        espiq_tx_poll(d, 2000);
+        const fake_stats_t s = fake_stats(f);
+        CHECK_EQ(t->state, ESPIQ_STATE_ENDED);
+        CHECK_EQ(s.played, 78124);
+        CHECK_EQ(s.wrong + s.lost + s.late + s.underrun + s.bad_frames, 0);
+    }
+    espiq_close(d);
+    fake_stop(f);
 }
 
 static void test_tx(void)
@@ -503,6 +559,7 @@ int main(void)
     RUN(test_boot);
     RUN(test_search);
     RUN(test_rx);
+    RUN(test_ci10);
     RUN(test_tx);
     RUN(test_tx_lost_end);
     RUN(test_tx_lost_commands);

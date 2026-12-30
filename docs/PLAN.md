@@ -513,6 +513,7 @@ RX, 333 kSa/s     RF-SRAM ─ core 0 filters (espiq_dsp) ─▶ block in PSRAM �
 and less
 TX, native rate   USB ─▶ block in PSRAM ─ core 1 copies ─▶ internal RAM ─ core 0 unpacks ─▶ RF-SRAM
 TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ internal RAM ─ core 0 unpacks ─▶ RF-SRAM
+or ci10                          (ci10: unpacks, level)
 ```
 
 **Fits the interfaces that exist.** RX is an `espiq_rx_frames_t` (3.1): `give()` and `take()` pass the blocks between
@@ -536,7 +537,7 @@ there until it is played; a short one would waste most of a slot and is copied i
 | Rate | Formats | Way |
 |---|---|---|
 | 20 and 16 MSa/s | `ci8` | native, unfiltered |
-| 16 MSa/s | `ci10` (step 7) | native, unfiltered |
+| 16 MSa/s | `ci10` | native, unfiltered |
 | 10, 5, 2.5 and 1 MSa/s, and the raster of section 6 from 333 kSa/s down | `ci16`, `ci8` | filtered |
 | up to 80 MSa/s | `ci16`, `ci8` | snapshot, loop |
 

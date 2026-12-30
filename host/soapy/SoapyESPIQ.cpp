@@ -85,7 +85,7 @@ struct Side {
     SoapySDR::Range gain{0, 0};
     bool agc = false;
     double full_scale = 32768;                /* of 16-bit samples */
-    int ci8_scale = 256;                      /* ci8 to the scale of ci16 */
+    int ci8_scale = 256;                      /* ci8 to the scale of ci16; ci10 is brought to that by libespiq */
 
     uint64_t freq = 0;
     int32_t gain_cdb = 0;
@@ -127,7 +127,9 @@ public:
             info_ = describe(dev_);
             const auto format = args.find("format");
             if (format != args.end())
-                wanted_ = 1u << (format->second == "ci8" ? ESPIQ_FMT_CI8 : ESPIQ_FMT_CI16);
+                wanted_ = 1u << (format->second == "ci8"    ? ESPIQ_FMT_CI8
+                                 : format->second == "ci10" ? ESPIQ_FMT_CI10
+                                                             : ESPIQ_FMT_CI16);
             read_caps();
             for (Side &d : side_)
                 if (d.exists) select_profile(d, d.profiles.front());
@@ -243,8 +245,8 @@ public:
     }
     void setSampleRate(const int dir, const size_t, const double rate) override
     {
-        /* Of profiles with the same rate: the one with the format asked for (device argument format=ci16 or ci8), else
-         * the first one. */
+        /* Of profiles with the same rate: the one with the format asked for (device argument format=ci16, ci8 or
+         * ci10), else the first one. */
         const auto nearer = [rate, this](const Profile &a, const Profile &b) {
             const double da = std::fabs(a.rate - rate), db = std::fabs(b.rate - rate);
             if (da != db) return da < db;
@@ -384,20 +386,24 @@ public:
         const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout_us);
         size_t n = std::min(count, TX_MTU);
         uint8_t raw[4 * TX_MTU];
-        size_t done = 0, converted = 0;             /* bytes per sample in raw: a new rate can change them */
+        size_t done = 0;
+        int converted = -1;                         /* format of raw: a new rate can change it */
         for (;;) {
             Lock lock(*this);
             const espiq_tx_status_t *s = espiq_tx_status(dev_);
-            const size_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4, frame = espiq_tx_frame_bytes(dev_) / bytes;
+            const uint8_t format = s->format;
+            const size_t frame = espiq_tx_frame_samples(dev_, format), step = espiq_format_step(format);
             if (!done && n > frame) n -= n % frame;          /* the application comes back with the rest */
-            if (bytes != converted) to_device(d, buffs[0], n, converted = bytes, raw);
-            const long k = espiq_tx_write(dev_, raw + done * bytes, static_cast<uint32_t>(n - done), 2);
+            if (n > 1 && !done) n -= n % step;               /* a single sample gets a zero behind it */
+            if (format != converted) to_device(d, buffs[0], n, converted = format, raw);
+            const long k = espiq_tx_write(dev_, raw + espiq_format_bytes(format, static_cast<uint32_t>(done)),
+                                          static_cast<uint32_t>(n - done + (n - done) % step), 2);
             if (k < 0) return SOAPY_SDR_STREAM_ERROR;
-            done += static_cast<size_t>(k);
+            done = std::min(n, done + static_cast<size_t>(k));
             /* Between two bursts the device plays zeros, which is no underflow. */
             if (k > 0 && quiet_until_ == UINT64_MAX) quiet_until_ = s->sent - static_cast<uint64_t>(k);
             if (done == n && (flags & SOAPY_SDR_END_BURST) && n == count) {
-                finish_prebuffer(bytes);
+                finish_prebuffer(format);
                 quiet_until_ = UINT64_MAX;
             }
             if (done == n || !espiq_tx_active(dev_) || std::chrono::steady_clock::now() >= end) break;
@@ -505,7 +511,9 @@ private:
     void select_profile(Side &d, const Profile &p)
     {
         const uint8_t usable = p.formats & wanted_ ? p.formats & wanted_ : p.formats;
-        const uint8_t format = usable & (1u << ESPIQ_FMT_CI16) ? ESPIQ_FMT_CI16 : ESPIQ_FMT_CI8;
+        const uint8_t format = usable & (1u << ESPIQ_FMT_CI16)   ? ESPIQ_FMT_CI16
+                               : usable & (1u << ESPIQ_FMT_CI10) ? ESPIQ_FMT_CI10
+                                                                 : ESPIQ_FMT_CI8;
         set(Items(d.sid).u16(ESPIQ_KEY_PROFILE, p.id).u8(ESPIQ_KEY_FORMAT, format), "sample rate");
     }
 
@@ -592,6 +600,8 @@ private:
             const int8_t *in = static_cast<const int8_t *>(samples);
             for (size_t k = 0; k < b.iq.size(); k++)
                 b.iq[k] = static_cast<int16_t>(in[k] * side_[SOAPY_SDR_RX].ci8_scale);
+        } else if (s->format == ESPIQ_FMT_CI10) {
+            espiq_ci10_unpack(samples, n, b.iq.data());
         } else {
             std::memcpy(b.iq.data(), samples, 4u * n);
         }
@@ -626,29 +636,35 @@ private:
     /* ---------- transmit ---------- */
 
     /* The application's samples as device samples. */
-    static void to_device(const Side &d, const void *in, size_t n, size_t bytes, uint8_t *raw)
+    static void to_device(const Side &d, const void *in, size_t n, uint8_t format, uint8_t *raw)
     {
-        const double scale = bytes == 2 ? d.full_scale / d.ci8_scale : d.full_scale;
-        const long lo = bytes == 2 ? -128 : -32768, hi = bytes == 2 ? 127 : 32767;
+        const bool narrow = format == ESPIQ_FMT_CI8;
+        const double scale = narrow ? d.full_scale / d.ci8_scale : d.full_scale;
+        const long lo = narrow ? -128 : -32768, hi = narrow ? 127 : 32767;
+        int16_t pair[4] = {};                       /* of ci10 */
         for (size_t k = 0; k < 2 * n; k++) {
             long v;
             if (d.as_float) v = std::lround(static_cast<const float *>(in)[k] * scale);
-            else if (bytes == 2)
+            else if (narrow)
                 v = std::lround(static_cast<double>(static_cast<const int16_t *>(in)[k]) / d.ci8_scale);
             else v = static_cast<const int16_t *>(in)[k];
             v = std::min(std::max(v, lo), hi);
-            if (bytes == 2) raw[k] = static_cast<uint8_t>(static_cast<int8_t>(v));
-            else espiq_put_u16(raw + 2 * k, static_cast<uint16_t>(v));
+            if (narrow) raw[k] = static_cast<uint8_t>(static_cast<int8_t>(v));
+            else if (format == ESPIQ_FMT_CI16) espiq_put_u16(raw + 2 * k, static_cast<uint16_t>(v));
+            else {
+                pair[k % 4] = static_cast<int16_t>(v);
+                if (k % 4 == 3 || k + 1 == 2 * n) espiq_ci10_pack(pair, 2, raw + k / 4 * 5);
+            }
         }
     }
 
     /* A burst that is shorter than the device's prebuffer would never start: zeros behind it. dev_mutex_ held. */
-    void finish_prebuffer(size_t bytes)
+    void finish_prebuffer(uint8_t format)
     {
         const espiq_tx_status_t *s = espiq_tx_status(dev_);
         static const uint8_t zeros[1024] = {};
         while (s->state == ESPIQ_STATE_PREBUF && s->sent < prebuf_)
-            if (espiq_tx_write(dev_, zeros, static_cast<uint32_t>(sizeof zeros / bytes), 100) <= 0) return;
+            if (espiq_tx_write(dev_, zeros, espiq_format_samples(format, sizeof zeros), 100) <= 0) return;
     }
 
     /* dev_mutex_ held */
@@ -707,7 +723,7 @@ private:
             Lock lock(*this);
             const espiq_tx_status_t *s = espiq_tx_status(dev_);
             if (!espiq_tx_active(dev_)) return;
-            finish_prebuffer(s->format == ESPIQ_FMT_CI8 ? 2 : 4);
+            finish_prebuffer(s->format);
             if (s->play >= s->sent || std::chrono::steady_clock::now() > end) break;
             espiq_tx_poll(dev_, 2);
         }
