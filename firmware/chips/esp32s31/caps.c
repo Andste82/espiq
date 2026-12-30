@@ -57,7 +57,8 @@ static const espiq_stream_caps_t streams[] = {{
 }, {
     .bands = bands, .n_bands = COUNT(bands),
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
-    .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
+    /* §5.7: 0 is the end of the linear range at the lowest setting of the output stage */
+    .gain = {.min_cdb = -4000, .max_cdb = S31_TX_MOST_CDB, .step_cdb = 1, .default_cdb = 0},
     /* The slots of the USB driver, without those the USB port and the loop on core 0 have in use. */
     .tx_ring = 2883584, .tx_reserve = 131072,
     .levels = levels, .n_levels = COUNT(levels),

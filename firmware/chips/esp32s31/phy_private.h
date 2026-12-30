@@ -22,6 +22,7 @@ void phy_set_txclk_en(int on);
 /* §5.1 transmitter [HW] */
 extern uint8_t phy_param[];
 void phy_pbus_debugmode(void);
+void phy_pbus_force_test(uint32_t block, uint32_t mode, uint32_t value);   /* registers only, no data of the ROM */
 void phy_pbus_xpd_tx_on(uint32_t pa, uint32_t bb);
 uint32_t phy_txbbgain_to_index(uint32_t bb);
 void phy_pbus_set_dco(const uint16_t *dco);

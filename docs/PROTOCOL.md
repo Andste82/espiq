@@ -229,7 +229,7 @@ and then repeated without a gap; its length is a multiple of 4.
 | 0x22 | `PROFILE` | stream | `u16` id | the first one | no |
 | 0x23 | `FORMAT` | stream | `u8` (5.5) | CI16 if the profile has it | no |
 | 0x24 | `GAIN_MODE` | stream | `u8`: 0 manual, 1 automatic | 0 | yes |
-| 0x25 | `GAIN` | stream | `i32` cdB. TX: digital level, 0 is `full_scale` | `CAP_GAIN`; TX: 0, the full level | yes |
+| 0x25 | `GAIN` | stream | `i32` cdB. TX: level, 0 is `full_scale` at the lowest setting of the output stage, more only where that can be set; the maximum can lie beyond the linear range | `CAP_GAIN`; TX: 0 | yes |
 
 - All or nothing: if one item is not possible, the device changes nothing.
 - The device rounds to what it can do. The response has the real values.

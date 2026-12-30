@@ -189,6 +189,9 @@ typedef struct {
 typedef struct {
     int32_t raw_full, raw_limit;        /* raw amplitude at the linear limit (CAP_LEVEL), and the one never exceeded */
     uint32_t prebuf_min;                /* samples: what the engine takes at once when it starts, and a reserve */
+    /* Sets the output stage for this level and returns the rest for the samples, above 0 only at the highest stage. At
+     * any time after on(), also while it plays. NULL: the stage is fixed, the samples carry the whole level. */
+    int32_t (*power)(int32_t cdb);
     /* The transmitter on, at hz, silent. Slow (C5: 100 ms). Arms a hardware watchdog that resets the chip unless feed()
      * is called at least once a second. */
     espiq_err_t (*on)(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
