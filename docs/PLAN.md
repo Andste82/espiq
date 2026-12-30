@@ -50,7 +50,7 @@ The chip documents are the specification; this table only decides the order.
 |---|---|---|---|---|
 | **ESP32-C5** | [HW], `HARDWARE-ACCESS-ESP32C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
 | ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (`ESP32SDR`: the engine signals "done", nothing is sent); to verify | A (TX conditional) |
-| ESP32-S31 | [HW], `HARDWARE-ACCESS-ESP32S31.md` | bank ring (S31 §3.7), PARLIO in the backlog (10.1) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [HW] (S31 §5.5) | A (performance) |
+| ESP32-S31 | [HW], `HARDWARE-ACCESS-ESP32S31.md` | bank ring (S31 §3.7), PARLIO in the backlog (10.2) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [HW] (S31 §5.5) | A (performance) |
 | ESP32-C6 | [HW], `HARDWARE-ACCESS-ESP32C6.md` | IQ estimator as the first filter stage (C6 §8); the ring is too fast for the CPU | loop; stream through the DC register or by playback with rotation (C6 §10) | B |
 | ESP32-C61 | [Ref], document to be written | ring [Ref] | [Open] | B |
 | ESP32 | [HW], `HARDWARE-ACCESS-ESP32.md` | yes: bank exchange + CIC2/FIR on core 1 (ESP32 §3, §8) | streamed TX, the same rates as RX, and loop, core 1 as sample clock (ESP32 §10) | A |
@@ -471,14 +471,87 @@ Transmitting tests run at minimum level, at short range or into a load, with a H
 | 3 | C5 TX: loop playback, paced/streamed TX with credit | T8 passes on 2.4 and 5 GHz; GNU Radio transmits through SoapySDR |
 | 4 | ESP32: engines on core 1, UART transport, search for serial ports on the host | T1–T9 pass on UART0 and UART2 |
 | 5 | S3: hardware document, `fam_dump33`, RX ring + FIR on core 1, USB vendor FS transport, TX playback and bank flip | S3 passes T1–T9 |
-| 6 | S31: USB HS vendor transport, bank rotation for RX and TX (20 MSa/s with 8 bits, 16 MSa/s with 10 bits), TX loop; then Ethernet/UDP transport | S31 passes T1–T9 at its fastest clean profile |
+| 6 | S31: USB High-Speed on chip and host, bank rotation for RX and TX, filtered profiles, packed 10-bit format (10.1) | S31 passes T1–T9 in all its profiles |
 | 7 | C6: RX stream through the IQ estimator, TX loop, TX stream; C61 on `fam_modem`: RX ring, TX research | T1–T7 per chip |
 | 8 | tier C chips: snapshot profiles | T1–T3 per chip |
 
 Each new chip starts with its `HARDWARE-ACCESS-<CHIP>.md` (facts with tags, open questions), then its chip directory,
 then profiles one by one as their tests pass.
 
-### 10.1 Backlog
+### 10.1 Phase 6: ESP32-S31
+
+**Who does what** (S31 §3.7, §5.5):
+
+| Core | Task |
+|---|---|
+| 0 | bank rotation, RX and TX: harvest, pack, unpack; interrupts masked, open for a moment once per half |
+| 1 | everything else: `app_main` and control loop, USB, radio settings, filters with the vector unit, later applications |
+
+`app_main` moves with `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1`; `main.c` stays as it is.
+
+**The way of a sample.** One copy in each direction, because USB needs internal RAM and the reserve for the pauses of
+the host lies in PSRAM:
+
+```
+RX, native rate   RF-SRAM ─ core 0 packs ─▶ block in PSRAM ─ core 1 copies ─▶ USB
+RX, filtered      RF-SRAM ─ core 0 packs or decimates ─▶ PSRAM ─ core 1 filters ─▶ block ─▶ USB
+TX, native rate   USB ─ core 1 copies ─▶ block in PSRAM ─ core 0 unpacks ─▶ RF-SRAM
+TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ PSRAM ─ core 0 unpacks ─▶ RF-SRAM
+```
+
+**Fits the interfaces that exist.** RX is an `espiq_rx_frames_t` (3.1): `give()` and `take()` pass the blocks between
+the cores, a filter runs in `take()`. TX reads the blocks with `span()` from `feed()`. Loops and snapshots use the
+functions for them.
+
+**Changes in shared code**, each neutral for the other chips and covered by the host tests:
+
+| Where | Change | Reason |
+|---|---|---|
+| `espiq_transport` | new driver `usb_vendor.c` (TinyUSB, vendor class) | new link |
+| `espiq_core`, `PROTOCOL.md` 3.4 | payload of `DATA` to the host as a property of the transport: 1024 bytes, on this link 16 384 | 39 000 frames per second otherwise, one USB transfer each |
+| `espiq_core/src/tx.c` | a block is released only when `latency` samples have been played behind it | core 0 still reads it after `span()` |
+| `PROTOCOL.md` 2.1, 2.2 | USB bulk as third transport, how a host finds it | new link |
+| `libespiq` | the port behind an interface: serial as now, USB bulk through libusb; `espiq` and SoapySDR do not notice | not a serial port |
+
+**Profiles.** Each one for RX and TX. The table lists targets; a profile counts after its tests.
+
+| Rate | Formats | Way |
+|---|---|---|
+| 20 and 16 MSa/s | `ci8` | native, unfiltered |
+| 16 MSa/s | `ci10` (step 7) | native, unfiltered |
+| 10 MSa/s and below, down to about 250 kSa/s | `ci16`, `ci8` | filtered |
+| up to 80 MSa/s | `ci16`, `ci8` | snapshot, loop |
+
+**Steps.** Each ends with a firmware that works and its tests; the later ones build on the earlier ones.
+
+| Step | Content | Done when |
+|---|---|---|
+| 1 | `chips/esp32s31`: build, pinned IDF 6.1 and TinyUSB, memory reservations and guards, radio bring-up, caps without profiles | it builds from clean, boots, and the C5, C6 and ESP32 builds are unchanged |
+| 2 | USB link on chip and host, long frames | `espiq info` and `caps` answer; `PING` under load; plugging in and out; 40 MB/s in both directions |
+| 3 | tuning, gain, orientation, packet watchdog off after each tuning; snapshots | T1–T3, T5, T7 over 2180–2910 MHz; `espiq sweep` runs |
+| 4 | RX at 20 and 16 MSa/s in `ci8`, retuning during the stream | T4, T6, T9; SDR++ receives |
+| 5 | TX loop, TX at 20 and 16 MSa/s in `ci8`, dead-man rule, RTC watchdog | T8; carrier gone after stop, dead-man and reset |
+| 6 | filtered profiles for RX, then for TX | T5 with the alias rejection of the filter; T6, T8 |
+| 7 | `ci10`: format 2 in `PROTOCOL.md` 5.5, 5 bytes for 2 samples, on chip, libespiq and SoapySDR | host tests and vectors; T4, T6, T8 at 16 MSa/s |
+
+**To be measured before the step that needs it:**
+
+- Step 3: tuning from core 1 while a stream pauses. The PHY library uses ROM data that lies in the RF-SRAM, so the
+  rotation has to stand still and the gate be 0 meanwhile (S31 §3.7).
+- Step 4: whether the USB DMA can read PSRAM directly. Then the copy goes, which matters most for TX (40 to 60 % of
+  core 1).
+- Step 6: who filters. Either the generic chain of `espiq_dsp` on core 0, which leaves the vector unit to applications,
+  or a FIR with the vector unit on core 1. The first one is preferred if it fits into 16 cycles per word at 20 MSa/s.
+  And the lowest native rate that the analog filter protects.
+- Step 7: nothing, rates and packing are measured (S31 §3.7, §5.5).
+
+**Not in this phase**: demodulation and modulation on the chip, a network, PARLIO, the periodic bursts of the hardware.
+The split of the cores keeps room for them.
+
+**Open, the owner's decision**: the USB product ID. Espressif gives IDs under its vendor ID `303a` to projects on
+request; until then a test ID.
+
+### 10.2 Backlog
 
 Ideas without a phase. None of them is needed for the phases above.
 
@@ -494,6 +567,7 @@ Ideas without a phase. None of them is needed for the phases above.
     filter within the time core 1 has.
   - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
   - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
+- **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
 - **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees most of core 1, for demodulation on
   the chip beyond what fits next to the bank rotation (S31 §3.7). Costs: only 8 bits, 17 unconnected pins (a setting
   per board, checked at the start), a search for the clock edge at every start, a second receive path; it cannot
@@ -519,7 +593,8 @@ Ideas without a phase. None of them is needed for the phases above.
 | Undocumented hardware differs between chips | wrong assumptions | chip document first, tags per fact, hardware tests before profiles |
 | Memory traps (ROM-reserved areas, allocation during capture) | silent corruption, later crashes | reservations and linker guards per chip; no allocation during streams; fill limits in the chip layer |
 | Interrupt-masked loops | missed USB events, watchdog trips | polled transport with bounded service per block; RTC watchdog only; TX dead-man |
-| The S31 PARLIO stream skips samples at rates below its clock (S31 §3) | aliasing at its high rates | fold test; such a profile is never the first one |
+| The S31 skips samples at rates below 80 MSa/s, its analog filter passes at least 13 MHz (S31 §3.6, §6.5) | aliasing in unfiltered profiles | fold test per native rate; filtered profiles for all lower rates |
+| The S31 streams at 90 % of what USB carries | gaps after pauses of the host | 8 MB of buffer; slower profiles |
 | Host pauses while a fast TX profile runs (C5 §10.9: profile 6 needs ≈ 90 % of the USB port) | gaps in the signal | reserve on the device; several frames per write; after an underrun the library leaves a gap and builds the reserve again; slower profiles have more room |
 | Little internal RAM left on the C5 (≈ 1.2 KB, C5 §10.9) | no room for further tasks or drivers | static memory only; cold data in PSRAM; the ready line reports what is free |
 | Crystal drift (C5 §6) | narrow-band signals wander | `FREQ_CORR`, host-side tracking |
