@@ -25,6 +25,17 @@
       }
     },
     {
+      "name": "esp32s31",
+      "displayName": "ESP32-S31 (ESP-IDF 6.1)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../build/esp32s31",
+      "cacheVariables": {
+        "IDF_TARGET": "esp32s31",
+        "SDKCONFIG": "${sourceDir}/../build/esp32s31/sdkconfig",
+        "SDKCONFIG_DEFAULTS": "${sourceDir}/chips/sdkconfig.common;${sourceDir}/chips/esp32s31/sdkconfig.defaults"
+      }
+    },
+    {
       "name": "esp32",
       "displayName": "ESP32 (ESP-IDF 6.1)",
       "generator": "Ninja",
@@ -39,6 +50,7 @@
   "buildPresets": [
     {"name": "esp32c5", "configurePreset": "esp32c5"},
     {"name": "esp32c6", "configurePreset": "esp32c6"},
+    {"name": "esp32s31", "configurePreset": "esp32s31"},
     {"name": "esp32", "configurePreset": "esp32"}
   ]
 }
