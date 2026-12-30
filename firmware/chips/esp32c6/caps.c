@@ -35,11 +35,34 @@ static const espiq_profile_t rx_profiles[] = {
 /* ci16 = raw x 32 (10-bit full scale +-512 -> +-16384); ci8 = ci16 >> 7 */
 static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
+/* ---------- TX (§10): the same rates and formats as RX ---------- */
+
+#define TX_STREAM(id_, num, den, fmts, usable)                                                                         \
+    {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .formats = fmts, .native_hz = 40000000}
+#define TX_LOOP(id_, rate)                                                                                             \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = 16000000, .formats = CI16 | CI8,                      \
+     .max_samples = 16383, .native_hz = rate}
+static const espiq_profile_t tx_profiles[] = {
+    TX_STREAM(0, 78125, 1, CI16 | CI8, 62500),
+    TX_STREAM(1, 156250, 1, CI16 | CI8, 125000),
+    TX_STREAM(4, 312500, 1, CI8, 250000),
+    TX_STREAM(5, 400000, 1, CI8, 320000),
+    TX_STREAM(6, 1250000, 3, CI8, 333333),
+    TX_LOOP(2, 40000000),
+    TX_LOOP(3, 80000000),
+};
+
 static const espiq_stream_caps_t streams[] = {{
     .bands = bands, .n_bands = COUNT(bands),
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),
     /* §7.1: absolute level unknown. AGC: samples are not normalised to the gain */
     .gain = {.min_cdb = 0, .max_cdb = 7900, .step_cdb = 100, .default_cdb = 7000, .agc = true},
+    .levels = levels, .n_levels = COUNT(levels),
+}, {
+    .bands = bands, .n_bands = COUNT(bands),
+    .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
+    .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
+    .tx_ring = 24064, .tx_reserve = 1024,
     .levels = levels, .n_levels = COUNT(levels),
 }};
 

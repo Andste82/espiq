@@ -15,6 +15,7 @@
 /* §2.2 SRAM owner register [HW]; 0 = all blocks belong to the CPU */
 #define C6_SRAM_OWNER_REG     0x60095004
 #define C6_OWNER_MASK         0x10f00
+#define C6_OWNER_BLOCK1       0x200
 #define C6_OWNER_BLOCK2       0x400
 
 /* §3.1, §3.2 dump engine [HW] */
@@ -37,6 +38,18 @@
 #define C6_MODEM_CLK_CONF_REG       0x600a9804
 #define C6_MODEM_CLK_CONF1_REG      0x600a9814
 #define C6_MODEM_CLK_FORCE_REG      0x600a980c
+
+/* §10.1, §10.2 transmitter [HW] */
+#define C6_PLAY_REG           0x600a900c
+#define C6_PLAY_80M           0x00008000   /* else 40 MSa/s */
+#define C6_PLAY_LOOP          0x00080000
+#define C6_PLAY_RUN           0x80000000
+#define C6_PLAY_MAX           16383
+#define C6_TX_TONE_I_REG      0x600a0420
+#define C6_TX_TONE_Q_REG      0x600a0424
+#define C6_TX_TONE            0x00040000
+#define C6_TX_BACKOFF         84           /* of the vendor's tone while the chain goes on, quarter dB */
+#define C6_SETUP_CHANNEL_MHZ  2412         /* §6.2: any Wi-Fi channel; the PLL is moved afterwards */
 
 /* §8.1 IQ estimator [HW] */
 #define C6_EST_MODE_REG       0x600a0470

@@ -9,6 +9,7 @@ static const espiq_chip_t c6_chip = {
     .tune = c6_tune,
     .set_gain = c6_set_gain,
     .rx = &c6_rx_engine,
+    .tx = &c6_tx_engine,
 };
 
 const espiq_chip_t *espiq_chip_get(void) { return &c6_chip; }

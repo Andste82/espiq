@@ -29,7 +29,7 @@ limits and measured performance. It does not cover the host protocol (`PROTOCOL.
 | Tuning, 1 kHz steps, RX | verified [HW] |
 | TX: looped playback, 80 and 40 MSa/s | verified on air [HW] |
 | TX: change of the bank during playback, writes to the DC register | verified for 2 s with samples from memory [HW] |
-| TX stream with the host | not built yet; section 10.4 is an estimate [Hyp] |
+| TX streams up to 416.7 kSa/s | verified without a gap over one minute, on air [HW] |
 | Transmitter off when the host falls silent | verified [HW] |
 | Simultaneous RX and TX, absolute power | not tested [Open] |
 
@@ -470,8 +470,7 @@ when the FIFO is read until the status bit says it is empty. [HW]
 4. Off: `esp_phy_wifi_tx_tone(0, …)`, then the whole receiver setup (2.4, steps 3–5). The receiver then works as
    before. [HW]
 
-- `zsdr` limits transmission to 2400–2500 MHz because of step 1. Step 3 moves the PLL anywhere, and transmission through
-  the 5/6 divider was measured. [Ref+M] So a wider range is likely. [Hyp]
+- Step 3 moves the PLL over the whole range of the receiver (10.4), whatever channel step 1 has used. [HW]
 - Step 1 radiates a carrier until step 2. Use the largest backoff.
 - **The backoff has no effect on the samples afterwards**: 84 and 60 give the same level within 1.5 dB. [HW] The level
   follows the amplitude of the samples.
@@ -485,7 +484,8 @@ when the FIFO is read until the status bit says it is empty. [HW]
 | 18 | done, after a single pass | [Ref+M] |
 | 15 | 1 = 80 MSa/s, 0 = 40 MSa/s (on the C5 it is bit 17, inverted) | [HW] |
 | `[13:0]` | words, up to 16 383, from the start of the block | [Ref+M] |
-| `[27:20]` | repeat count on the C5; not tried here, keep 0 | [Open] |
+| `[27:20]` | repeat count on the C5; no effect on the length of a single pass here, keep 0 | [HW] |
+| 14, 16, 17 | no effect on the rate, nor have the dividers of 3.1: nothing is slower than 40 MSa/s | [HW] |
 
 - Word: I `[9:0]`, Q `[19:10]`. A tone comes out on the expected side. Its image is 26 dB down, the carrier 36 dB for
   amplitude 100. [HW] `zsdr` reports 37 to 40 dB for the image: another chip. Whether it can be corrected in the samples
@@ -494,8 +494,7 @@ when the FIFO is read until the status bit says it is empty. [HW]
   "done" comes on time, but nothing is radiated. [Ref+M]
 - No Espressif code uses this register. [RE]
 - **The owner can change between blocks 1 and 2 during playback.** With the same tone in both, switched every 0.1 to 1
-  ms at any position, nothing is added to the spectrum down to −43 dBc; with two tones both appear. [HW] So the TX
-  stream of the C5 (C5 §10.9) is possible.
+  ms at any position, nothing is added to the spectrum down to −43 dBc; with two tones both appear. [HW]
 
 → capability: tx loop of up to 16 383 samples at 80 or 40 MSa/s.
 
@@ -515,12 +514,30 @@ The hold leaves images at multiples of the write rate. Tone at 50 kHz [HW]:
 
 ### 10.4 Stream from the host
 
-This section is [Hyp]: worked out from the measurements above and the costs on the C5, which has the same kind of core.
+Playback at 40 MSa/s with a ring in blocks 1 and 2, handed over in an overlap as on the C5 (C5 §10.9). One word lasts
+only 4 CPU cycles. All values [HW].
 
-| Way | Available | Needed | Verdict |
-|---|---|---|---|
-| Playback at 40 MSa/s with rotation | 4 cycles per word | 3.2 to 3.6 for 78 kSa/s, 4.3 for 156 kSa/s (C5 §10.9) | 78 kSa/s at the limit; cleanest signal |
-| **DC register at 1.25 MSa/s** | 128 per write | ≈ 15 for the write, the rest for interpolation and USB | **first choice**, with images at −28 dBc |
+| Rate | Formats | Words per sample | Interpolation | Load of the interrupt |
+|---|---|---|---|---|
+| 78.125 kSa/s | ci16, ci8 | 512 | two halfbands, ramps of 4 steps | 61 % (ci16) |
+| 156.25 kSa/s | ci16, ci8 | 256 | the same | 85 % (ci16) |
+| 312.5 kSa/s | ci8 | 128 | one halfband, ramps of 4 steps | 70 % |
+| 400 kSa/s | ci8 | 100 | the same, steps of 12 and 13 words | 83 % |
+| 416.7 kSa/s | ci8 | 96 | the same | 85 % |
+
+- **The filter of the C5 is too slow here**: 341 cycles per sample at 96 words, of 384. One halfband with ramps between
+  its outputs takes 240, with both rails in one word. Calculated at full scale: nothing above −66 dB in the band;
+  images −38 dB for a tone at 0.1 of the rate, −28 dB at 0.3, −23 dB at 0.4.
+- **Overlap at least 768 words.** The interrupt can be 500 words late, because the control task masks interrupts while
+  it reads a packet. ESPIQ uses 896.
+- **USB**: 16.6 cycles per byte with the packet's length from its register, 28 when asking before every byte. The port
+  then takes 917 kB/s, 852 with nothing but `FF` (8.3); looking only every 1600 cycles costs 7 %.
+- **The interrupt has to take every packet**, also the end and the head of a frame, and leave those to the task in a
+  small queue. Waiting for the task instead costs 0.1 ms per frame, 5 % at 400 kSa/s. Shorter interrupts do not cure
+  that and cost 5 % CPU.
+- Weak spot: a stream of nothing but −1 runs at 400, not at 416.7 kSa/s.
+- 98 KB of buffers hold 58 ms at 400 kSa/s.
+- Works from 1845 to 2875 MHz, below 2210 MHz with the 5/6 divider (6.3).
 
 ### 10.5 TX safety rules
 
@@ -544,6 +561,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | Forcing the gain before the front-end calls | they cancel it (7.1) | [HW] |
 | Setting the TX level with the backoff | no effect on the samples (10.1) | [HW] |
 | Wi-Fi driver beside a ring over two banks | its image needs one of them (2.1) | [Ref+M] |
+| REGDMA as a TX engine: a list of copies from memory to the DC register | one value per 97 cycles, and the pace changes with every register access of the CPU; images only 20 to 25 dB down | [HW], [Hyp] |
 
 ---
 
@@ -552,7 +570,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | Capability | C6 value | Basis |
 |---|---|---|
 | RX frequency range | 1840 to 2880 MHz | §6.1 [HW] |
-| TX frequency range | verified 2447 MHz; the range of the PLL is likely | §10.1 [HW], [Hyp] |
+| TX frequency range | 1845 to 2875 MHz | §10.4 [HW] |
 | Tuning step | 1 kHz | §6.2 [HW] |
 | Retune time | 0.26 ms for a small step; 3 ms to settle after a full setup | §6.2 [HW] |
 | Raw sample format | 10-bit signed I/Q, spectrum not mirrored | §4 [HW] |
@@ -561,7 +579,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | RX gain | 0.9 dB per step from index 53 to 79, manual or AGC | §7.1 [HW] |
 | RX analog bandwidth | 12 to 54 MHz | §7.2 [Ref+M] |
 | TX loop | ≤ 16 383 samples at 80 or 40 MSa/s | §10.2 [HW] |
-| TX stream | goal: 78.125 kSa/s, ci16 and ci8 | §10.4 [Hyp] |
+| TX stream | 78.125 and 156.25 kSa/s in ci16 and ci8, 312.5, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
 | TX purity | carrier −36 dBc, image −26 dBc | §10.2 [HW] |
 | Duplex | half duplex; both at once not tested | [Open] |
 | Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip | §9 [HW] |
@@ -580,17 +598,14 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 
 ## 14. Open questions
 
-1. Cost of the interpolation and USB beside the writes to the DC register, and beside playback with rotation. (10.4)
-2. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
-3. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
-4. Rotation of the ring as on the C5: is every sample there? (3.3)
-5. Image of the transmitter: can it be corrected in the samples? (10.2)
-6. Linear range of the transmitter over the amplitude; absolute level. (10.2)
-7. Transmission outside 2400–2483.5 MHz. (10.1)
-8. Gain steps below index 53; how often a forced gain gets lost. (7.1)
-9. Which watchdog reset stops the transmitter. (2.5)
-10. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
-11. Who sets `phy_param[423]`, the unit of the offset. (6.2)
-12. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
-13. Repeat count of the playback. (10.2)
-14. Full duplex. (12)
+1. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
+2. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
+3. Rotation of the ring as on the C5: is every sample there? (3.3)
+4. Image of the transmitter: can it be corrected in the samples? (10.2)
+5. Linear range of the transmitter over the amplitude; absolute level. (10.2)
+6. Gain steps below index 53; how often a forced gain gets lost. (7.1)
+7. Which watchdog reset stops the transmitter. (2.5)
+8. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
+9. Who sets `phy_param[423]`, the unit of the offset. (6.2)
+10. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
+11. Full duplex. (12)
