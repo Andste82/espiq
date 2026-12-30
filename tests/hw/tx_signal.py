@@ -80,7 +80,7 @@ def tone_file(rate, fmt, loop, seconds):
     unnoticed. A loop holds 175 whole periods."""
     n = period(is_wide(rate, loop))
     path = os.path.join(hwlib.TMP, "t.iq")
-    full, code = (16384, "h") if fmt == "ci16" else (127, "b")
+    full, code = (127, "b") if fmt == "ci8" else (16384, "h")
     one = [round(full * fn(math.tau * k / n)) for k in range(n) for fn in (math.cos, math.sin)]
     periods = 175 if loop else int(rate * seconds / n)
     with open(path, "wb") as f:

@@ -88,7 +88,21 @@ enum espiq_set_key {
 };
 
 /* 5.5 sample formats */
-enum espiq_format { ESPIQ_FMT_CI16 = 0, ESPIQ_FMT_CI8 = 1 };
+enum espiq_format { ESPIQ_FMT_CI16 = 0, ESPIQ_FMT_CI8 = 1, ESPIQ_FMT_CI10 = 2 };
+/* The least that is whole: one sample, with CI10 two. */
+static inline uint32_t espiq_format_unit(uint8_t format)
+{
+    return format == ESPIQ_FMT_CI8 ? 2u : format == ESPIQ_FMT_CI10 ? 5u : 4u;
+}
+static inline uint32_t espiq_format_step(uint8_t format) { return format == ESPIQ_FMT_CI10 ? 2u : 1u; }
+static inline uint32_t espiq_format_bytes(uint8_t format, uint32_t samples)
+{
+    return samples / espiq_format_step(format) * espiq_format_unit(format);
+}
+static inline uint32_t espiq_format_samples(uint8_t format, uint32_t bytes)
+{
+    return bytes / espiq_format_unit(format) * espiq_format_step(format);
+}
 
 /* 6.1 stream states */
 enum espiq_state {

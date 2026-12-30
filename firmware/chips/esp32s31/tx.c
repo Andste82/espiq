@@ -191,6 +191,7 @@ static void s31_tx_feed(void)
 static espiq_err_t s31_stream_start(const espiq_profile_t *p, const espiq_tx_source_t *s, uint32_t *latency)
 {
     source = *s;
+    if (source.format == ESPIQ_FMT_CI10) s31_tx.filtered = true;
     if (!s31_tx.filtered && source.format != ESPIQ_FMT_CI8) return ESPIQ_ERR_NOT_SUPPORTED;
     s31_tx.head = s31_tx.tail = 0;
     s31_tx.table = s31_tx.table_used = &tables[1];

@@ -90,6 +90,11 @@ def cmd(seq, op, args=b""): return frame(1, 0, seq, struct.pack("<H", OP[op]) + 
 def rsp(seq, op, status=0, results=b""): return frame(2, 0, seq, struct.pack("<HH", OP[op], status) + results)
 
 
+def ci10(*v):
+    """I, Q, I, Q ... with 10 bits each, the first one in the lowest bits"""
+    return sum((c & 0x3FF) << 10 * k for k, c in enumerate(v)).to_bytes(len(v) * 10 // 8, "little")
+
+
 def start_fields(sid, tag, count=0, prebuf=0, repeat=0):
     return f"sid:u8={sid} tag:u32={tag} count:u64={count} prebuf:u32={prebuf} repeat:u32={repeat}"
 
@@ -136,6 +141,7 @@ V = [
     ("data_tx_crc", frame(4, 1, 0x100, bytes(range(16, 32)))),
     ("data_ci16", frame(4, 0, 0, struct.pack("<8h", 1, -1, 32767, -32768, 0, 256, -256, 2))),
     ("data_ci8", frame(4, 0, 0, struct.pack("<8b", 1, -1, 127, -128, 0, 16, -16, 2))),
+    ("data_ci10", frame(4, 0, 0, ci10(1, -1, 511, -512, 0, 64, -64, 2))),
 ]
 for name, kind, sid, aux, fields in [
     ("cmd_start_rx", 1, 0, 6, "opcode:u16=4 " + start_fields(0, 0xCAFE0001)),

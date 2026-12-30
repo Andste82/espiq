@@ -40,7 +40,24 @@ static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci8(uint32_t *restric
     }
 }
 
-/* The same to I and Q with 16 bits, times 64; the samples 0, 2, ... to even and the others to odd. */
+/* The same to ci10: all bits of 8 samples in 5 words, I first. */
+static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci10(uint32_t *restrict to, const uint32_t *restrict from,
+                                                                uint32_t n)
+{
+#define SWAP(w) ((w) >> 10 & 0x3ffu) | ((w) & 0x3ffu) << 10
+    for (; n; n -= 8, from += 8, to += 5) {
+        const uint32_t a = SWAP(from[0]), b = SWAP(from[1]), c = SWAP(from[2]), d = SWAP(from[3]);
+        const uint32_t e = SWAP(from[4]), f = SWAP(from[5]), g = SWAP(from[6]), h = SWAP(from[7]);
+        to[0] = a | b << 20;
+        to[1] = b >> 12 | c << 8 | d << 28;
+        to[2] = d >> 4 | e << 16;
+        to[3] = e >> 16 | f << 4 | g << 24;
+        to[4] = g >> 8 | h << 12;
+    }
+#undef SWAP
+}
+
+/* Raw samples to I and Q with 16 bits, times 64; the samples 0, 2, ... to even and the others to odd. */
 static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci16(uint32_t *restrict odd, uint32_t *restrict even,
                                                                 const uint32_t *restrict from)
 {
@@ -126,7 +143,8 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
     reg_write(S31_DUMP_CTRL_REG, cfg.ctrl | S31_DUMP_RUN);
     const uint32_t begin = espiq_cycles();
     if (!first) {                                          /* the index is time */
-        const uint32_t missing = (begin - *at) / cfg.cycles;
+        uint32_t missing = (begin - *at) / cfg.cycles;
+        if (cfg.ten) missing = (missing + 1u) & ~1u;       /* ci10 only has pairs */
         *index += missing;
         if (cfg.decimation > 1u) skip(missing, number);
     }
@@ -146,14 +164,23 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
         for (const uint32_t t = espiq_cycles(); espiq_cycles() - t < GATE_CYCLES;) { }
 
         const uint32_t *const from = (const uint32_t *)(second ? S31_HALF_B : S31_HALF_A);
-        espiq_block_t *b = NULL;
+        espiq_block_t *b = NULL, *b2 = NULL;
         const uint32_t head = atomic_load_explicit(&s31_rx_ring.head, memory_order_relaxed);
         const bool room = cfg.ring &&
                           head - atomic_load_explicit(&s31_rx_ring.tail, memory_order_acquire) < S31_RX_HALVES;
         if (room) pack_ci16(s31_rx_part(head % S31_RX_HALVES, 0), s31_rx_part(head % S31_RX_HALVES, 1), from);
         else if (cfg.ring) s31_rx_stats.overruns = ++s31_rx_overruns;     /* core 1 is late, the index runs on */
         else if (cfg.decimation > 1u) filter(from, S31_HALF, number);
-        else if ((b = espiq_spsc_take(&s31_rx_empty))) {
+        else if (cfg.ten) {
+            for (uint32_t k = 0; k < S31_HALF; k += S31_HALF / 2u) {
+                espiq_block_t *const e = espiq_spsc_take(&s31_rx_empty);
+                if (!e) continue;
+                s31_claim(e + 1, S31_HALF / 4u * 5u);
+                pack_ci10((uint32_t *)(void *)(e + 1), from + k, S31_HALF / 2u);
+                if (k) b2 = e;
+                else b = e;
+            }
+        } else if ((b = espiq_spsc_take(&s31_rx_empty))) {
             s31_claim(b + 1, 2u * S31_HALF);
             pack_ci8((uint32_t *)(void *)(b + 1), from);
         }
@@ -163,8 +190,14 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
         if (b) {
             b->index = *index;
             b->first = (uint16_t)number;
-            b->n = late ? 0 : S31_HALF;
+            b->n = late ? 0 : cfg.ten ? S31_HALF / 2u : S31_HALF;
             espiq_spsc_put(&s31_rx_full, b);
+        }
+        if (b2) {
+            b2->index = *index + S31_HALF / 2u;
+            b2->first = (uint16_t)number;
+            b2->n = late ? 0 : S31_HALF / 2u;
+            espiq_spsc_put(&s31_rx_full, b2);
         }
         if (room && !late) {
             s31_rx_ring.half[head % S31_RX_HALVES].index = *index;

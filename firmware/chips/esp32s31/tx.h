@@ -22,7 +22,8 @@ typedef struct { uint32_t i[256], q[256]; } s31_tx_table_t;
 typedef struct {
     uint32_t cycles;                   /* CPU cycles per sample: exact, both clocks come from one crystal */
     volatile bool end;                 /* the loop shall end */
-    /* stream: ci8, or behind the filter raw samples times 64, I and Q with 16 bits, in half as many buffers */
+    /* stream: ci8, or from tx_filter.c (filters, ci10) raw samples times 64, I and Q with 16 bits, in half as many
+     * buffers */
     bool filtered;
     _Alignas(16) uint8_t buffer[S31_TX_BUFFERS][2u * S31_HALF];
     uint8_t more[S31_TX_MORE];         /* behind buffer, for the receiver (rx.h) */

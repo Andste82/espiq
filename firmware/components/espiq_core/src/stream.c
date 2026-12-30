@@ -82,6 +82,7 @@ uint16_t espiq_cmd_start(espiq_core_t *c, const uint8_t *a, size_t n)
     if (!espiq_core_idle(c) || c->run.in_loop) return ESPIQ_ST_STATE;
     const espiq_profile_t *p = espiq_find_profile(&c->caps->streams[sid], c->set[sid].profile);
     if (p->max_samples && (count < 1 || count > p->max_samples)) return ESPIQ_ST_OUT_OF_RANGE;
+    if (count % espiq_format_step(c->set[sid].format)) return ESPIQ_ST_OUT_OF_RANGE;
     uint16_t st;
     if (sid == ESPIQ_SID_TX) {
         if (p->max_samples && count % ESPIQ_LOOP_MULTIPLE) return ESPIQ_ST_OUT_OF_RANGE;
@@ -112,15 +113,15 @@ uint16_t espiq_cmd_stop(espiq_core_t *c)
 static bool send_data(espiq_core_t *c)
 {
     const uint8_t format = c->set[ESPIQ_SID_RX].format;
-    const uint32_t bytes = espiq_format_bytes(format), most = espiq_rx_samples(c);
+    const uint32_t most = espiq_rx_samples(c);
     const uint64_t left = c->run.count - c->run.next;
-    const uint32_t n = left < most ? (uint32_t)left : most;
+    const uint32_t n = left < most ? (uint32_t)left : most, bytes = espiq_format_bytes(format, n);
     size_t cap;
     uint8_t *p = c->out.begin(c->out.ctx, ESPIQ_KIND_DATA, &cap);
-    if (!p || cap < n * bytes) return false;
+    if (!p || cap < bytes) return false;
     espiq_raw_convert(c->run.words + c->run.next, n, c->chip->rx->mirrored, format, p);
     if (!c->out.commit(c->out.ctx, ESPIQ_KIND_DATA, ESPIQ_SID_RX, (uint32_t)c->run.next & 0xffffffu,
-                       (uint16_t)(n * bytes), espiq_data_crc(c)))
+                       (uint16_t)bytes, espiq_data_crc(c)))
         return false;
     c->run.next += n;
     return true;
@@ -151,9 +152,9 @@ static void close_frame(espiq_core_t *c)
 {
     espiq_run_t *r = &c->run;
     if (!r->fill) return;
-    const uint32_t bytes = espiq_format_bytes(c->set[ESPIQ_SID_RX].format);
+    const uint32_t bytes = espiq_format_bytes(c->set[ESPIQ_SID_RX].format, r->fill);
     if (!r->frame || !c->out.commit(c->out.ctx, ESPIQ_KIND_DATA, ESPIQ_SID_RX, (uint32_t)r->next & 0xffffffu,
-                                    (uint16_t)(r->fill * bytes), espiq_data_crc(c)))
+                                    (uint16_t)bytes, espiq_data_crc(c)))
         r->dropped += r->fill;
     r->next += r->fill;
     r->fill = 0;
@@ -242,7 +243,7 @@ static espiq_err_t run_engine(espiq_core_t *c)
     const espiq_profile_t *p = rx_profile(c);
     const espiq_rx_engine_t *rx = c->chip->rx;
     const uint8_t format = c->set[ESPIQ_SID_RX].format;
-    const uint64_t bytes_per_s = (uint64_t)p->rate_num * espiq_format_bytes(format) / p->rate_den;
+    const uint64_t bytes_per_s = (uint64_t)espiq_format_bytes(format, p->rate_num) / p->rate_den;
     const espiq_rx_chain_cfg_t cfg = {
         .r1 = p->r1, .r2_log2 = p->r2_log2, .halfbands = p->halfbands, .mirrored = rx->mirrored,
         .format = format, .idle = bytes_per_s > OFTEN_BYTES ? c->hooks.service : NULL};

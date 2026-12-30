@@ -68,7 +68,7 @@ static const profile_t *profiles(const fake_t *f, int *n)
 {
     static const profile_t slow[] = {{0, 125000, 3, 2}, {2, 62500, 3, 3}};
     static const profile_t fast[] = {{0, 125000, 1, 2}, {1, 62500, 1, 3}};
-    static const profile_t usb[] = {{0, 78125, 1, 3}};
+    static const profile_t usb[] = {{0, 78125, 1, 7}};
     *n = f->baud ? 2 : 1;
     return !f->baud ? usb : f->baud < 3000000 ? slow : fast;
 }
@@ -82,8 +82,6 @@ static const profile_t *profile(const fake_t *f, int sid)
     return p;
 }
 
-static uint32_t sample_bytes(const fake_t *f, int sid) { return f->set[sid].format == ESPIQ_FMT_CI8 ? 2 : 4; }
-
 void fake_pattern(uint64_t i, uint8_t format, uint8_t *out)
 {
     out[0] = (uint8_t)i;
@@ -91,6 +89,7 @@ void fake_pattern(uint64_t i, uint8_t format, uint8_t *out)
     if (format == ESPIQ_FMT_CI8) return;
     out[2] = (uint8_t)(i >> 16);
     out[3] = (uint8_t)~i;
+    if (format == ESPIQ_FMT_CI10) out[4] = (uint8_t)(i * 3);
 }
 
 /* ---------- sending ---------- */
@@ -172,17 +171,19 @@ static void run_rx(fake_t *f, double t)
 {
     if (!running(f, RX_SID) || t < f->t0) return;         /* started after this round took the time */
     const profile_t *r = profile(f, RX_SID);
-    const uint32_t bytes = sample_bytes(f, RX_SID);
+    const uint8_t format = f->set[RX_SID].format;
     const uint64_t have = (uint64_t)((t - f->t0) * r->num / r->den);
     uint8_t p[FRAME_BYTES];
     for (;;) {
-        uint32_t n = FRAME_BYTES / bytes;
+        uint32_t n = espiq_format_samples(format, FRAME_BYTES);
         if (f->count && f->count - f->next < n) n = (uint32_t)(f->count - f->next);
         if (!n) { enter(f, RX_SID, ESPIQ_STATE_ENDED); return; }
         if (have < f->next + n) break;
-        for (uint32_t i = 0; i < n; i++) fake_pattern(f->next + i, f->set[RX_SID].format, p + i * bytes);
+        for (uint32_t i = 0; i < n; i += espiq_format_step(format))
+            fake_pattern(f->next + i, format, p + espiq_format_bytes(format, i));
         if (f->queue.n < POOL)
-            put(&f->queue, ESPIQ_KIND_DATA, RX_SID, (uint32_t)f->next & 0xffffffu, p, (uint16_t)(n * bytes),
+            put(&f->queue, ESPIQ_KIND_DATA, RX_SID, (uint32_t)f->next & 0xffffffu, p,
+                (uint16_t)espiq_format_bytes(format, n),
                 f->baud != 0);
         f->next += n;
     }
@@ -212,7 +213,8 @@ static void run_tx(fake_t *f, double t)
 
 static void tx_data(fake_t *f, const espiq_frame_t *q)
 {
-    const uint32_t bytes = sample_bytes(f, TX_SID), n = q->len / bytes;
+    const uint8_t format = f->set[TX_SID].format;
+    const uint32_t n = espiq_format_samples(format, q->len);
     if (q->len > f->stats.longest) f->stats.longest = q->len;
     if (!running(f, TX_SID) || q->sid != TX_SID) return;
     const int32_t delta = (int32_t)((q->aux - (uint32_t)f->contig) << 8) >> 8;
@@ -220,10 +222,11 @@ static void tx_data(fake_t *f, const espiq_frame_t *q)
     if (delta < 0 || f->contig + (uint32_t)delta + n > f->play + RING - RESERVE) { f->stats.late += n; return; }
     f->stats.lost += (uint32_t)delta;
     f->contig += (uint32_t)delta;
-    for (uint32_t i = 0; i < n; i++) {
-        uint8_t want[4];
-        fake_pattern(f->contig + i, f->set[TX_SID].format, want);
-        f->stats.wrong += memcmp(want, q->payload + i * bytes, bytes) != 0;
+    f->stats.wrong += q->len % espiq_format_unit(format) != 0;
+    for (uint32_t i = 0; i < n; i += espiq_format_step(format)) {
+        uint8_t want[5];
+        fake_pattern(f->contig + i, format, want);
+        f->stats.wrong += memcmp(want, q->payload + espiq_format_bytes(format, i), espiq_format_unit(format)) != 0;
     }
     f->contig += n;
     f->stats.played += n;
@@ -335,7 +338,8 @@ static void on_frame(void *ctx, const espiq_frame_t *q)
     f->heard = now_s();
     f->trial_end = 0;
     if (q->kind == ESPIQ_KIND_DATA) {
-        if (f->cfg.lose_end && f->contig + q->len / sample_bytes(f, TX_SID) == f->cfg.lose_end) f->cfg.lose_end = 0;
+        if (f->cfg.lose_end && f->contig + espiq_format_samples(f->set[TX_SID].format, q->len) == f->cfg.lose_end)
+            f->cfg.lose_end = 0;
         else tx_data(f, q);
         return;
     }

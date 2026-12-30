@@ -83,7 +83,8 @@ def capture(profile, lo, n, gain=76, fmt="ci16"):
     there a capture with a gap is taken again, twice at most."""
     path = os.path.join(TMP, "s.iq")
     global tuned
-    full = caps().rx.full[fmt]
+    wide = fmt != "ci8"                      # ci10 has the scale of ci16 in the file
+    full = caps().rx.full["ci16" if wide else fmt]
     for _ in range(3 if caps().uart else 1):
         r = subprocess.run(cli("rx", "-P", profile, "-n", n, "-f", round(lo), "-g", gain, "-F", fmt, "-o", path),
                            capture_output=True, text=True, timeout=30)
@@ -94,15 +95,15 @@ def capture(profile, lo, n, gain=76, fmt="ci16"):
         sys.exit("espiq rx failed: " + r.stdout + r.stderr)
     tuned = float(re.search(r"([\d.]+) MHz", r.stdout)[1]) * 1e6
     with open(path, "rb") as f:
-        v = struct.unpack("<%d%s" % (2 * n, "h" if fmt == "ci16" else "b"), f.read())
+        v = struct.unpack("<%d%s" % (2 * n, "h" if wide else "b"), f.read())
     # A receiver always shows noise. Many equal samples in a row mean that it, or the capture engine, stood still. In
     # ci8 the noise can be below one step, then some hundred equal samples happen by chance: 2048 are needed, and
     # enough gain.
     # A strong packet of somebody else drives the converter to its end: equal samples there are no standstill.
-    run = 128 if fmt == "ci16" else 4096
+    run = 128 if wide else 4096
     ends = [(min(v[c::2]), max(v[c::2])) for c in (0, 1)]
     loud = gain + 20 * math.log10(full / 128)
-    for k in range(0, 2 * n - run + 1, run) if fmt == "ci16" or loud >= 60 else ():
+    for k in range(0, 2 * n - run + 1, run) if wide or loud >= 60 else ():
         if (len(set(v[k:k + run:2])) == 1 and len(set(v[k + 1:k + run:2])) == 1
                 and not (max(abs(c) for c in v[k:k + 2]) > full / 4 and v[k] in ends[0] and v[k + 1] in ends[1]
                          and all(low < high for low, high in ends))):

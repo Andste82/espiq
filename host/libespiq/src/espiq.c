@@ -132,10 +132,9 @@ static void on_data(espiq_dev_t *d, const espiq_frame_t *f)
 {
     if (!d->rx_open) return;
     espiq_rx_status_t *s = &d->rx_st;
-    const uint32_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
     const uint64_t index = espiq_index_near(s->next, f->aux);
-    if ((int64_t)(index - s->next) < 0 || f->len % bytes) { s->bad_frames++; return; }
-    const uint32_t n = f->len / bytes;
+    if ((int64_t)(index - s->next) < 0 || f->len % espiq_format_unit(s->format)) { s->bad_frames++; return; }
+    const uint32_t n = espiq_format_samples(s->format, f->len);
     s->gaps += index - s->next;
     s->received += n;
     s->next = index + n;
@@ -572,6 +571,36 @@ bool espiq_rx_active(const espiq_dev_t *d) { return d->rx_armed || d->rx_open; }
 
 const espiq_rx_status_t *espiq_rx_status(const espiq_dev_t *d) { return &d->rx_st; }
 
+/* ---------- CI10 (PROTOCOL.md 5.5) ---------- */
+
+void espiq_ci10_unpack(const void *in, uint32_t n, int16_t *iq)
+{
+    const uint8_t *p = in;
+    for (uint32_t k = 0; k < 2 * n; k += 4, p += 5) {
+        /* the upper bits of each value to the upper bits of the result, times 32 */
+        iq[k] = (int16_t)((uint16_t)(p[0] << 6 | p[1] << 14)) / 2;
+        iq[k + 1] = (int16_t)((uint16_t)((p[1] & 0xfc) << 4 | p[2] << 12)) / 2;
+        iq[k + 2] = (int16_t)((uint16_t)((p[2] & 0xf0) << 2 | p[3] << 10)) / 2;
+        iq[k + 3] = (int16_t)((uint16_t)((p[3] & 0xc0) | p[4] << 8)) / 2;
+    }
+}
+
+static uint32_t ten_bits(int16_t v)
+{
+    const int32_t r = (v + 16) >> 5;
+    return (uint32_t)(r > 511 ? 511 : r < -512 ? -512 : r) & 0x3ffu;
+}
+
+void espiq_ci10_pack(const int16_t *iq, uint32_t n, void *out)
+{
+    uint8_t *p = out;
+    for (uint32_t k = 0; k < 2 * n; k += 4, p += 5) {
+        const uint32_t d = ten_bits(iq[k + 3]);
+        espiq_put_u32(p, ten_bits(iq[k]) | ten_bits(iq[k + 1]) << 10 | ten_bits(iq[k + 2]) << 20 | d << 30);
+        p[4] = (uint8_t)(d >> 2);
+    }
+}
+
 /* ---------- TX ---------- */
 
 /* Samples the device takes now. */
@@ -602,7 +631,7 @@ int espiq_tx_start(espiq_dev_t *d, const espiq_tx_start_t *start, uint16_t *stat
     for (int i = 0; i < REQUESTS_MAX && !r && link->open_requests && link->open_requests(&d->link) > 1; i++)
         r = espiq_command(d, ESPIQ_OP_PING, NULL, 0, NULL, 0, NULL, status);
     if (r) return r;
-    d->tx_fill = start->fill;
+    d->tx_fill = start->fill + start->fill % espiq_format_step(d->tx_st.format);
     d->tx_ahead = d->tx_resume = 0;
     d->tx_late = false;
     d->tx_last_len = 0;
@@ -650,28 +679,37 @@ static void tx_catch_up(espiq_dev_t *d)
     if (!d->tx_late) return;
     d->tx_late = false;
     d->tx_resume = (s->play > s->sent ? s->play : s->sent) + d->tx_ahead;
+    d->tx_resume += d->tx_resume % espiq_format_step(s->format);
     s->sent = d->tx_resume;
 }
 
-uint32_t espiq_tx_frame_bytes(const espiq_dev_t *d)
+/* The longest payload */
+static uint32_t frame_bytes(const espiq_dev_t *d)
 {
     if (d->max_payload < ESPIQ_MIN_PAYLOAD) return ESPIQ_MIN_PAYLOAD;
     if (d->bulk) return d->max_payload < TX_FRAME_MAX ? d->max_payload / 4u * 4u : TX_FRAME_MAX;
     return d->max_payload < TX_FRAME_BYTES ? d->max_payload / 512u * 512u : TX_FRAME_BYTES;
 }
 
+uint32_t espiq_tx_frame_samples(const espiq_dev_t *d, uint8_t format)
+{
+    return espiq_format_samples(format, frame_bytes(d));
+}
+
 static int tx_batch(const espiq_dev_t *d)
 {
     if (d->bulk) return 1;
     if (!d->baud) return TX_BATCH;
-    const uint32_t frame = ESPIQ_HDR_LEN + espiq_tx_frame_bytes(d) + ESPIQ_PCRC_LEN;
+    const uint32_t frame = ESPIQ_HDR_LEN + frame_bytes(d) + ESPIQ_PCRC_LEN;
     const uint32_t n = d->baud / 10u * UART_BATCH_MS / 1000u / frame;
     return n < 1 ? 1 : n > TX_BATCH ? TX_BATCH : (int)n;
 }
 
 long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout_ms)
 {
-    const uint32_t bytes = d->tx_st.format == ESPIQ_FMT_CI8 ? 2 : 4, frame = espiq_tx_frame_bytes(d) / bytes;
+    const uint8_t format = d->tx_st.format;
+    const uint32_t frame = espiq_tx_frame_samples(d, format);
+    if (n % espiq_format_step(format)) return ESPIQ_E_ARG;
     const int batch = tx_batch(d);
     const long long end = now_ms() + timeout_ms;
     uint32_t done = 0;
@@ -693,7 +731,8 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
             last = m;
             m += espiq_frame_encode(fr + m, sizeof fr - m, ESPIQ_KIND_DATA, ESPIQ_SID_TX,
                                     (uint32_t)d->tx_st.sent & 0xffffffu,
-                                    (const uint8_t *)samples + (size_t)done * bytes, (uint16_t)(k * bytes),
+                                    (const uint8_t *)samples + espiq_format_bytes(format, done),
+                                    (uint16_t)espiq_format_bytes(format, k),
                                     d->baud != 0);
             d->tx_st.sent += k;
             done += k;
