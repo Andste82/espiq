@@ -278,7 +278,8 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   packet to the host; between harvests it calls `control()`, which reads at most one packet, parses complete `CMD`
   frames and answers them (live settings, `STOP`, `PING`). For a retune interrupts are on. C5 §8 shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
 - **Streaming on dual cores (ESP32, S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
-  keeps FreeRTOS, the USB/Ethernet stack and the control loop. Buffers cross between the cores through lock-free
+  keeps FreeRTOS, the USB/Ethernet stack and the control loop. On the S31 the cores are swapped: only its core 1 has the
+  vector unit, which filters and demodulation need (S31 §3.7). Buffers cross between the cores through lock-free
   single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
 - **UART**: one interrupt moves all bytes, in every state of the program. Received frames wait for the control task in a
   queue (samples) and a mailbox (commands). There is no polled mode (`uart_link.h`).
