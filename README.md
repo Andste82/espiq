@@ -16,23 +16,23 @@ Espressif doesn't document this part of the chip. How it works is written down i
 
 ## Supported chips
 
-| | ESP32-C5 | ESP32 |
-|---|---|---|
-| **Bands** | 2.4 GHz, 5 GHz | 2.4 GHz |
-| **Receive** | stream, snapshot | stream, snapshot |
-| **Transmit** | stream, loop | stream, loop |
-| **Stream rate** | 78 / 156 / 208 / 312 / 417 kSa/s | 21 / 36 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ also 125 kSa/s |
-| **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ up to 116 and 119 kHz |
-| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 10–32 MHz bandwidth; loop 1 / 4 MSa/s |
-| **Snapshot length** | 16,380 samples | 16,380 samples |
-| **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 80 MSa/s | 8,192 samples |
-| **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
-| **Tuning step** | 1 kHz | 1 kHz |
-| **Duplex** | half | half |
-| **Board needs** | 4 MB flash, PSRAM | 4 MB flash |
-| **Interface** | USB (Full Speed, built into the chip) | UART through the USB bridge of the board |
-| **Throughput** | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹ |
-| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
+| | ESP32-C5 | ESP32-C6 | ESP32 |
+|---|---|---|---|
+| **Bands** | 2.4 GHz, 5 GHz | 2.4 GHz (1.84–2.88 GHz) | 2.4 GHz |
+| **Receive** | stream, snapshot | stream, snapshot | stream, snapshot |
+| **Transmit** | stream, loop | stream, loop | stream, loop |
+| **Stream rate** | 78 / 156 / 208 / 312 / 417 kSa/s | RX 78 / 156 / 312 / 400 kSa/s; TX also 417 kSa/s | 21 / 36 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ also 125 kSa/s |
+| **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz | RX 62–240 kHz, TX 62–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ up to 116 and 119 kHz |
+| **Snapshot, loop** | 20 / 80 MSa/s, 16 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 8–40 MHz bandwidth; loop 40 / 80 MSa/s | snapshot 16 / 40 / 80 MSa/s, 10–32 MHz bandwidth; loop 1 / 4 MSa/s |
+| **Snapshot length** | 16,380 samples | 16,380 samples | 16,380 samples |
+| **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 80 MSa/s | 16,383 samples | 8,192 samples |
+| **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), from 312 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
+| **Tuning step** | 1 kHz | 1 kHz | 1 kHz |
+| **Duplex** | half | half | half |
+| **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 4 MB flash |
+| **Interface** | USB (Full Speed, built into the chip) | USB (Full Speed, built into the chip) | UART through the USB bridge of the board |
+| **Throughput** | about 0.8 MB/s each way | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹ |
+| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
 
 ¹ Depends on the USB bridge of the board: a CP2102 does 921,600 baud, a CH340 2 Mbaud (TX then up to 62.5 kSa/s), a
 CH9102 or an FT232R 3 Mbaud. The host tools pick the highest rate that works. On a board with a slow bridge you can
@@ -43,7 +43,8 @@ open.
 
 **1. Firmware.** Download the file for your chip from the [releases](https://github.com/Andste82/espiq/releases) and
 write it to the board. It replaces everything on the board. The port is often `/dev/ttyACM0` for the ESP32-C5 and
-`/dev/ttyUSB0` for the ESP32.
+the ESP32-C6, and `/dev/ttyUSB0` for the ESP32. For the ESP32-C6 there is no file yet:
+[build it yourself](#building-the-firmware).
 
 ```sh
 pip install esptool
@@ -76,7 +77,7 @@ SOAPY_SDR_PLUGIN_PATH=$PWD/build/hostside/soapy SoapySDRUtil --find="driver=espi
 
 ## Building the firmware
 
-You need ESP-IDF 6.1. For the ESP32 use the preset `esp32`.
+You need ESP-IDF 6.1. For the other chips use the preset `esp32c6` or `esp32`.
 
 ```sh
 . $IDF_PATH/export.sh
