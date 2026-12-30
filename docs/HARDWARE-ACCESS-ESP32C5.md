@@ -917,9 +917,29 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
 | 100 | −42 | −35…−36 | −43…−44 | −68…−69 |
 
 - LO leakage falls with amplitude: a fixed absolute residue (DC offset), independent of amplitude [Hyp].
-- The image includes that of the receiver, so the C5 alone is at least that good. [HW]
-- **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression and ≈ 35 dBc image. [HW]
+- **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression. [HW]
 - Absolute power is unknown (no calibrated receiver) [Open].
+
+**Mirror image: ≈ −50 dBc with the PHY's own correction**, which its calibration leaves without effect. After every
+start of the chain, in `0x600a0c0c`: [HW]
+
+| Bits | Content | Tag |
+|---|---|---|
+| `[5:0]` | amplitude, first byte of the pair (signed) | [RE] |
+| `[12:6]` | phase, second byte | [RE] |
+| 13 | 1 = correction on | [RE] |
+| 14 | 0; with 1 the values have no effect | [HW] |
+
+The pairs lie in `phy_param`: at 164 for 2.4 GHz, from 194 on for 5240, 5320, 5560, 5640, 5755, 5835 and 5885 MHz.
+[RE] Those at 168 and 208 belong to another setting of the chain and are worse: −42 dBc at 5240 MHz. [HW]
+
+| Image, tone ± 1 MHz | without | with |
+|---|---|---|
+| 2447 MHz, amplitude 75 | −31 dBc | −50…−52 dBc |
+| 5240 MHz, amplitude 75 | −36 dBc | −55…−56 dBc |
+| 2447 MHz, amplitude 5 | −31 dBc | −31 dBc: the correction rounds to whole DAC steps |
+
+All [HW]. The table of purity above and those of 10.6 and 10.9 are without it.
 
 ### 10.6 5 GHz TX
 
@@ -1130,7 +1150,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s | §10.4 [HW] |
 | TX continuous stream | from the host ≤ 208.3 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
 | TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
-| TX purity | LO leakage −27…−42 dBc, image −30…−40 dBc (HackRF-limited) | §10.5 [HW] |
+| TX purity | LO leakage −27…−42 dBc, image ≈ −50 dBc | §10.5 [HW] |
 | Full duplex (RX while TX) | not tested | [Open] |
 | Host link | USB-Serial/JTAG FS: ≈ 0.84 MB/s up, ≈ 0.83 MB/s down during a stream | §9, §10.9 [HW] |
 | BLE packet TX | no | §11.1 [HW] |
@@ -1170,8 +1190,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 8. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks (and whether the level tables
    taken with `0x10600` reflect a doubled amplitude); function of `0x600a9010/14/1c`; meaning of the scale register at
    small amplitudes; bit 25 (I/Q swap per [Ref]) being set in the default `0x600a0c08` state. (10.3, 10.4)
-9. TX image rejection of the C5 alone (needs a better receiver than the HackRF). (10.5)
-10. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
-11. Full duplex: RX capture while the TX chain is on. (12)
-12. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
-13. TX at 2483–2500, 5250–5725 and 5875–5895 MHz. (10.6)
+9. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
+10. Full duplex: RX capture while the TX chain is on. (12)
+11. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
+12. TX at 2483–2500, 5250–5725 and 5875–5895 MHz. (10.6)
