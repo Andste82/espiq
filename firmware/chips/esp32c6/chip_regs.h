@@ -90,7 +90,9 @@
 #define C6_FILTER_REG_I       4
 #define C6_FILTER_REG_Q       5
 #define C6_FILTER_MASK        0x3f
-#define C6_FILTER_NARROW      60           /* +-6 MHz */
+#define C6_FILTER_12MHZ       60           /* width between the -3 dB points */
+#define C6_FILTER_28MHZ       18
+#define C6_FILTER_40MHZ       8
 #define C6_ANALOG_HOST        1
 
 /* §7.1 RX gain [HW] */

@@ -310,15 +310,25 @@ noise at 2484 MHz [Ref+M]:
 |---|---|---|---|---|---|---|---|---|---|---|
 | MHz | 54 | 48 | 39 | 33 | 28 | 23 | 20 | 17 | 15 | 12 |
 
-- 40 MSa/s: code for 31 MHz keeps ± 15 MHz flat; beyond 25 MHz the folds are 15 to 25 dB down. [Ref+M]
-- 16 MSa/s: code 60. What folds to the centre from ± 16 MHz is 40 dB weaker. [HW]
-- Measured with a tone, relative to 0.5 MHz [HW]:
+| Rate | Code | Usable, level at its edge | Folds into it |
+|---|---|---|---|
+| 80 MSa/s | 8 | ± 20 MHz, −2.5 dB | ≤ −24 dB |
+| 40 MSa/s | 18 | ± 15 MHz, −3.5 dB | ≤ −27 dB |
+| 16 MSa/s | 60 | ± 4 MHz, +1 dB | ≤ −31 dB; 40 dB to the centre |
 
-| Offset | 6 MHz | 8 MHz | 10 MHz | 12 MHz | 16 MHz | 20 MHz | 30 MHz |
+All [HW]. A wider filter does not help at 80 MSa/s: with code 0 what lies at ± 50 MHz folds in at −17 dB.
+
+- Measured with a tone at 2484 MHz, relative to ± 1 MHz [HW]:
+
+| Offset | 10 MHz | 15 MHz | 20 MHz | 25 MHz | 30 MHz | 35 MHz | 45 MHz |
 |---|---|---|---|---|---|---|---|
-| code 0 | 0 | −1 dB | −2 dB | −3 dB | −2 dB | −3 dB | −2 dB |
-| after tuning (code 29) | 0 | 0 | — | −7 dB | −25 dB | −36 dB | −56 dB |
-| code 60 | −1 dB | −16 dB | −31 dB | −38 dB | −40 dB | −47 dB | −44 dB |
+| code 0 | −1 dB | −4 dB | −3 dB | −3 dB | −5 dB | −5 dB | −11 dB |
+| code 8 | −1 dB | −1 dB | −2 dB | −8 dB | −18 dB | −27 dB | −40 dB |
+| code 13 | 0 | −1 dB | −9 dB | −21 dB | −31 dB | −40 dB | −51 dB |
+| code 18 | 0 | −4 dB | −20 dB | −32 dB | −42 dB | −48 dB | −53 dB |
+| code 24 | 0 | −13 dB | −30 dB | −42 dB | −50 dB | −52 dB | −52 dB |
+
+  Code 60 is 16 dB down at 8 MHz and 31 dB at 10 MHz. The channel setup itself leaves a code near 24.
 
 - Leave the bandwidth argument of `chip_v7_set_chan` at 0: the 40 MHz mode ignores the code and is 16 to 21 dB down at
   ± 25 MHz. [Ref+M]

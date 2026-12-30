@@ -38,7 +38,8 @@ static espiq_err_t c6_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
 {
     const int code = divider_code(p->native_hz);
     if (code < 0 || n < 1 || n > C6_SNAPSHOT_MAX) return ESPIQ_ERR_ARG;
-    c6_filter(p->native_hz < 40000000u);
+    c6_filter(p->native_hz == 80000000u ? C6_FILTER_40MHZ : p->native_hz == 40000000u ? C6_FILTER_28MHZ
+                                                                                       : C6_FILTER_12MHZ);
     esp_rom_delay_us(SETTLE_US);
 
     c6_modem_clocks();
@@ -187,7 +188,7 @@ static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_
     rx.format = cfg->format;
     rx.idle = cfg->idle;
     rx.sample_bytes = cfg->format == ESPIQ_FMT_CI8 ? 2u : 4u;
-    c6_filter(true);
+    c6_filter(C6_FILTER_12MHZ);
     c6_sampler_init();
     rx.start = espiq_cycles();
     resume(SETTLE_CYCLES);
