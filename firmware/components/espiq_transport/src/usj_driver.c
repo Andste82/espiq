@@ -6,6 +6,7 @@
  * masked, FIFOs accessed directly) inside one (PLAN.md 6.2, C5 §9.3).
  */
 #include <stdio.h>
+#include <string.h>
 
 #include "bloc/bloc.h"
 #include "driver/usb_serial_jtag.h"
@@ -63,8 +64,8 @@ static uint8_t *spill(void) { return spill_mem; }
 #else
 /* Internal RAM the static data cannot reach on every chip; the heap can. Taken once at the start. */
 #undef SPILL_BYTES
-#define SPILL_BYTES    65536u
-static uint8_t *spill(void) { return heap_caps_malloc(SPILL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+#define SPILL_BYTES    86016u
+static uint8_t *spill(void) { return heap_caps_aligned_alloc(8, SPILL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
 #endif
 static bloc_handle_t sending;         /* the frame that is partly sent */
 static const uint8_t *send_pos;
@@ -170,6 +171,15 @@ static uint32_t in_used;              /* bytes of the current packet already rea
 static uint32_t driver_interrupts;
 static volatile bool in_busy = true;  /* the task is in the middle of a frame's bookkeeping, or no TX stream runs */
 
+/* Packets the short way does not take (heads and ends of frames) wait here for the task: a port that waits for the task
+ * instead loses up to the length of the output's interrupt with every frame. */
+#define KEPT 8u
+static struct {
+    uint8_t data[KEPT][PACKET];
+    uint8_t len[KEPT];
+    volatile uint32_t in, out;        /* packets so far: in moves with interrupts masked, out in the task */
+} kept;
+
 static void enter_tx(void)
 {
     usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
@@ -178,6 +188,7 @@ static void enter_tx(void)
     usb_serial_jtag_ll_disable_intr_mask(driver_interrupts);
     espiq_fi_init(&in, &rx, in.core);
     in_used = 0;
+    kept.in = kept.out = 0;
     polled = true;
     driver_empty = false;
 }
@@ -218,27 +229,34 @@ static bool ESPIQ_HOT take_payload(void)
     return true;
 }
 
+static bool ESPIQ_HOT keep_packet(void)
+{
+    if (kept.in - kept.out == KEPT) return false;
+    const uint32_t n = packet_left(), slot = kept.in % KEPT;
+    if (!n) return false;
+    read_fifo(kept.data[slot], n, n);
+    kept.len[slot] = (uint8_t)n;
+    __asm__ volatile("" ::: "memory");
+    kept.in++;
+    return true;
+}
+
+/* The next packet, the short way if possible. Interrupts are masked. */
+static bool ESPIQ_HOT next_packet(void)
+{
+    return (!in_busy && kept.in == kept.out && take_payload()) || keep_packet();
+}
+
 /* From the output's interrupt: USB must not wait for a long one. */
 static void ESPIQ_HOT tx_relay(void)
 {
-    if (!in_busy) take_payload();
+    if (usb_serial_jtag_ll_rxfifo_data_available() && driver_empty) next_packet();
 }
 
-/* Reads one packet from the FIFO, the samples of a DATA frame straight into the blocks the core keeps. */
+/* Reads packets from the FIFO, the samples of a DATA frame straight into the blocks the core keeps. */
 static void ESPIQ_HOT read_packet(void)
 {
     uint8_t *dst;
-    if (driver_empty) {
-        if (!in.spare) espiq_fi_prepare(&in);
-        for (bool more = true; more;) {
-            const uint32_t state = espiq_irq_mask();
-            more = take_payload();
-            espiq_irq_restore(state);
-        }
-        if (!usb_serial_jtag_ll_rxfifo_data_available()) return;
-    }
-    in_busy = true;
-    __asm__ volatile("" ::: "memory");               /* same core: only the compiler has to keep the order */
     if (!driver_empty) {                               /* first what the driver had received before the switch */
         const size_t n = espiq_fi_room(&in, &dst);
         const int got = usb_serial_jtag_read_bytes(dst, n, 0);
@@ -247,14 +265,30 @@ static void ESPIQ_HOT read_packet(void)
         in_busy = !driver_empty;
         return;
     }
-    for (uint32_t left = packet_left(); left;) {
+    if (!in.spare) {
+        in_busy = true;
+        espiq_fi_prepare(&in);
+        in_busy = false;
+    }
+    for (bool more = true; more && kept.in == kept.out;) {
+        const uint32_t state = espiq_irq_mask();
+        more = next_packet();
+        espiq_irq_restore(state);
+    }
+    if (kept.in == kept.out) return;
+    in_busy = true;
+    __asm__ volatile("" ::: "memory");               /* same core: only the compiler has to keep the order */
+    const uint8_t *from = kept.data[kept.out % KEPT];
+    for (uint32_t left = kept.len[kept.out % KEPT]; left;) {
         const size_t room = espiq_fi_room(&in, &dst);
         const uint32_t n = left < room ? left : (uint32_t)room;
-        read_fifo(dst, n, left);
+        memcpy(dst, from, n);
+        from += n;
         left -= n;
         espiq_fi_got(&in, n);
     }
     __asm__ volatile("" ::: "memory");
+    kept.out++;
     in_busy = false;
 }
 

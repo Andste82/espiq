@@ -263,9 +263,7 @@ static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     if (st.ramp < MIN_RAMP || (uint64_t)st.ramp * p->rate_num * ESPIQ_TX_UP != (uint64_t)native * p->rate_den ||
         RING_WORDS % st.ramp || OVERLAP_WORDS % st.ramp)
         return ESPIQ_ERR_ARG;
-    /* A step of 8 words is the fastest the CPU can afford. At 416.7 kSa/s (24 words per point) even that leaves USB too
-     * little time, so there it is 12. */
-    st.steps_log2 = 1;
+    st.steps_log2 = 2;
     while (st.ramp >> st.steps_log2 > 12) st.steps_log2++;
     st.hold = st.ramp >> st.steps_log2;
     st.pull = source->pull;

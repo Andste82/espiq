@@ -168,8 +168,8 @@ typedef struct {
     void (*pull)(void *ctx, uint32_t n, int32_t *out);
     void (*relay)(void);                /* call it at least every 40 us of a longer interrupt; NULL: not needed */
     /* For an engine with a filter of its own: the next samples in wire format where they were received, *n = 1..most
-     * of them; NULL: *n samples of silence. They count as played with that. Called from feed() and stream_start(); the
-     * samples stay valid until these return. */
+     * of them; NULL: *n samples of silence. They count as played with that. Called from stream_start(), then only from
+     * feed() or only from the engine's interrupt; the samples stay valid until these return. */
     const void *(*span)(void *ctx, uint32_t most, uint32_t *n);
     const volatile int32_t *gain;       /* for span(): espiq_tx_gain() of now, may change between two calls */
     uint8_t format;                     /* for span(): enum espiq_format */

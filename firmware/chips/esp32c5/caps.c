@@ -31,6 +31,7 @@ static const espiq_profile_t rx_profiles[] = {
     RX_STREAM(4, 156250, 1, CI16, 96000, 16, 1, 1),
     RX_STREAM(5, 312500, 1, CI8, 187500, 16, 0, 1),
     RX_STREAM(6, 1250000, 3, CI8, 250000, 12, 0, 1),      /* close to what USB carries */
+    RX_STREAM(7, 625000, 3, CI16, 128000, 12, 1, 1),
     RX_SNAPSHOT(2, 20000000),
     RX_SNAPSHOT(3, 80000000),
 };
@@ -53,6 +54,7 @@ static const espiq_profile_t tx_profiles[] = {
     TX_STREAM(4, 156250, 1, CI16, 125000),
     TX_STREAM(5, 312500, 1, CI8, 250000),
     TX_STREAM(6, 1250000, 3, CI8, 333333),
+    TX_STREAM(7, 625000, 3, CI16, 166667),
     TX_LOOP(2, 20000000, 40000000, 7680),
     TX_LOOP(3, 80000000, 80000000, 15360),
 };
