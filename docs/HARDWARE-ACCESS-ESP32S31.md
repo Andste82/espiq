@@ -323,36 +323,27 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   80 MSa/s. [HW]
 - The internal SRAM is not cached, the CPU sees the samples at once. [HW]
 - Gives the full 10 bits, needs neither pins nor PARLIO.
-- **Live to the PC**: core 1 captures with masked interrupts and packs, core 0 runs FreeRTOS and USB. No block lost in
-  5 s at 20 MSa/s with 8 bits and at 16 MSa/s with 10 bits; phase of a carrier without a step at 10, 13.3,
-  16 and 20 MSa/s. [HW]
-  - Core 0 may only run code that needs no ROM data in group B. **The PHY library breaks this once per second** (timer
-    of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
-  - Packing a half on core 1: 8 bits 63 600 cycles, 10 bits (5 bytes for 2 samples) 42 100, of 131 000 at 20 MSa/s. [HW]
-  - **Pack 8 bits with the vector unit** (`esp.vsr.u32`, `esp.vunzip.8`, `esp.vzip.8`): 51 000 cycles per half at most,
-    straight into PSRAM, instead of 104 000 with C; same samples. **Only core 1 has the vector unit.** FreeRTOS moves a
-    task that uses it on core 0 to core 1 without a message, where it waits until the capture ends. FPU and vector unit
-    are switched on by their first instruction through an exception: use both once before masking the interrupts. [HW]
-  - **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms.
-    Core 1 packs straight into PSRAM (95 000 to 108 000 cycles per half with 8 bits, up to 129 000 with 10), core 0
-    copies block by block into internal SRAM for the USB DMA (10 % of core 0 at 20 MSa/s with 8 bits). With 8 MB a
-    pause of 150 ms costs nothing. [HW]
-  - **FM demodulation (method of 3.8) fits next to the rotation on the same core**, on core 1 between two halves, 20
-    MSa/s to the PC at the same time: vector packing 39 %, demodulation 52 % of core 1, 123 000 of 131 000 cycles in
-    the worst half. No sample lost in 0.6 s, tone with 24 to 28 dB SNR. There is no room for more at this rate. [HW]
-  - **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
-    from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
-- **Best split: rotation on core 0, everything else on core 1**, for RX and TX. The rotation (packing with C) needs no
-  vector unit, so core 1 has it free for signal processing, and there a late answer costs nothing: 8 MB hold 200 ms. The
-  figures above and in 5.5 hold for either core. [HW]
-  - Checked at 20 MSa/s with 8 bits and 16 MSa/s with 10 bits, RX and TX live with the PC: no sample lost, no phase step
-    at the boundaries. Core 0 has at least 22 000 cycles left per half.
+- **Split of the cores: rotation on core 0, everything else on core 1**, for RX and TX. **Only core 1 has the vector
+  unit**; the rotation does not need it, filters and demodulation do. On core 1 a late answer costs nothing: 8 MB of
+  buffer hold 200 ms. [HW]
+  - Live with the PC at 20 MSa/s with 8 bits and 16 MSa/s with 10 bits, RX and TX: no sample lost, no phase step at the
+    boundaries. Core 0 has at least 22 000 cycles left per half.
   - **FreeRTOS counts its time on core 0.** With interrupts masked for the whole stream every delay and timeout on
     core 1 stands still. So let the interrupts in once per half, after the packing and only if 8000 cycles are left:
     that takes 2000 cycles at most, and `vTaskDelay(1)` on core 1 returns within 2.5 ms.
   - The capture task needs the highest priority, or the tick hands core 0 to another task. USB, its interrupts and
-    `esp_timer` (`CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1`, `…_ISR_AFFINITY_CPU1`) belong on core 1.
-  - Load of core 1 at 20 MSa/s: copying for USB 9 %, FM demodulation 55 %. In TX nothing is copied (section 7).
+    `esp_timer` belong on core 1 (section 8).
+  - Load of core 1 at 20 MSa/s: copying for USB 9 %, FM demodulation (method of 3.8) 55 %.
+  - Rotation and demodulation both on core 1 fill it to 94 % at 20 MSa/s, although the vector unit packs there.
+- **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms. With
+  8 MB a pause of 150 ms costs nothing. Core 0 packs straight into PSRAM; cycles per half, of 131 000 at 20 MSa/s: 8
+  bits 95 000 to 108 000 (63 600 into internal SRAM), 10 bits, 5 bytes for 2 samples, up to 129 000 (42 100). [HW]
+- **A task that uses the vector unit on core 0** is moved to core 1 by FreeRTOS without a message. FPU and vector unit
+  are switched on by their first instruction through an exception: use them once before masking the interrupts. [HW]
+- **During a stream neither core may run code that needs ROM data in group B.** The PHY library breaks this once per
+  second (timer of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
+- **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
+  from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
 - **The cache functions of ROM and IDF (`esp_cache_msync`) crash during a stream**: they find their table through
   `0x2f07ffbc` in group B. Use the registers: `CACHE_SYNC_MAP_REG` = 16, `CACHE_SYNC_ADDR_REG`, `CACHE_SYNC_SIZE_REG`,
   then `CACHE_SYNC_CTRL_REG` = 1 (invalidate) or 4 (write back, twice: erratum), and wait for `CACHE_SYNC_DONE`. [HW]
@@ -364,13 +355,12 @@ The receiver exposes 10-bit I and 10-bit Q on an internal diagnostic bus. The up
 back through the GPIO matrix onto 16 pins and captured by PARLIO (16 bit wide) with GDMA into RAM. Capture needs
 no CPU. Only 8 bits per component because PARLIO is 16 bits wide. [HW]
 
-**When to use it** [HW]: only if the chip itself has to compute more than fits next to the bank rotation, which keeps
-core 1 busy with masked interrupts at any rate (3.7).
+**When to use it** [HW]: only if the chip has to compute so much that core 0 is needed too. The bank rotation keeps it
+busy with masked interrupts at any rate (3.7).
 
 | At 20 MSa/s | Bank rotation (3.7) | PARLIO |
 |---|---|---|
-| Load of core 1, live to the PC | 100 % | 19 %, of it 11 % interrupts of the DMA |
-| Load of core 0 | copies and USB | 1 % (USB) |
+| Load of the cores, live to the PC | core 0 100 %, core 1 9 % | one 19 %, of it 11 % interrupts of the DMA; the other 1 % (USB) |
 | Bits per component | 10 | 8 |
 | RF-SRAM | both groups | only group B for a moment at the start; group A is free, for the DMA ring too |
 | Pins | none | 17, unconnected |
@@ -598,7 +588,7 @@ while the engine runs, the CPU refills the released group.
    at 20 MSa/s, counted from the start. CPU and engine clock do not drift apart.
 4. Half the overlap after each boundary: change the gate, refill the released group.
 
-- **Live from the PC**: USB writes into PSRAM (section 7), the other core unpacks from there and plays. No
+- **Live from the PC**: USB writes into PSRAM (section 7), core 0 unpacks from there and plays. No
   underrun, no phase step at the changes. Cycles per half with 64 samples of overlap, worst case:
 
   | Format | Rate | Unpacking | Time of a half |
@@ -1070,10 +1060,12 @@ Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-
 | interrupt and task watchdogs off (at least on the busy-polling core) | busy-poll with masked interrupts | bank rotation, gate-rotation TX |
 | Linker `-Wl,--wrap=phy_write_gain_mem`, `--wrap=phy_set_channel_rfpll_freq`, `--wrap=phy_set_rx_gain_cal_dc_new`, `--wrap=soc_get_available_memory_regions` | mirror gain memory, replace DC measurement frequency, detect measurement, reserve memory region | RX (`esp-sdr`) |
 | RF-SRAM `0x2f040000 … 0x2f07f170` excluded from heap and linker; static data below `0x2f040000` | section 2.2 | RX, TX |
-| 17 free GPIOs, not 33 and 34 | diagnostic-bus loopback (3.8) | stream RX |
+| `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1`, `CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1`, `CONFIG_ESP_TIMER_ISR_AFFINITY_CPU1` (with `CONFIG_ESP_TIMER_SHOW_EXPERIMENTAL`), `CONFIG_FREERTOS_TIMER_TASK_AFFINITY_CPU1` | core 0 only for the rotation (3.7) [HW] | RX, TX |
+| Internal RAM left for the calibration data of the PHY | `esp_phy_enable()` aborts without it [HW] | RX, TX |
+| 17 free GPIOs, not 33 and 34 | diagnostic-bus loopback (3.8) | PARLIO |
 | ESP-IDF with S31 support (`--preview` on `master` in the references; `v6.1` headers) | | all |
 
-All [Ref] except the option names themselves, which exist in the IDF.
+[Ref] if not marked; the option names exist in the IDF.
 
 ---
 
@@ -1081,11 +1073,10 @@ All [Ref] except the option names themselves, which exist in the IDF.
 
 | Capability | S31 value | Tag |
 |---|---|---|
-| RX `PF_CONTINUOUS` (PARLIO DMA) | diagnostic bus → PARLIO → GDMA, no CPU in capture, a core free (3.8) | [HW] |
-| RX stream rates | 80 MSa/s divided by a whole number, over USB up to 20; lower rates skip samples (aliasing) | [HW] |
-| RX stream format | ci8, I first | [HW] |
+| RX `PF_CONTINUOUS` (bank rotation) | live to the PC: 20 MSa/s with 8 bits, 16 MSa/s with 10 (3.7) | [HW] |
+| RX `PF_CONTINUOUS` (PARLIO), alternative | 8 bits, 17 pins, both cores nearly free; 80 MSa/s divided by a whole number, over USB up to 20 (3.8) | [HW] |
+| RX rates below 80 MSa/s | skip samples (aliasing) | [HW] |
 | RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s and more (3.6) | [HW] |
-| RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, 10 bit, 20 MSa/s and more (3.7) | [HW] |
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
 | TX `PF_LOOP` | RF-SRAM playback, ≤ 16 384 samples (5.3) | [HW] |
 | TX periodic bursts (not in protocol 1.0) | timer/ETM/REGDMA bursts, period ≥ duration + 25 µs | [Ref+M] |
