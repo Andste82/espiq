@@ -11,7 +11,7 @@
  * The rate is agreed with the host (PROTOCOL.md 2.4): the line starts at ESPIQ_UL_BAUD, changes on LINK_BAUD, and goes
  * back if nothing valid arrives at the new rate.
  *
- * A chip's driver (chips/<chip>/uart_driver.c) defines the port and espiq_transport. */
+ * The port is chips/esp32/uart_driver.c or uhci_driver.c. */
 #ifndef ESPIQ_UART_LINK_H
 #define ESPIQ_UART_LINK_H
 
@@ -45,8 +45,11 @@ const uint8_t *espiq_ul_next(uint32_t *n);
 void espiq_ul_sent(uint32_t n);
 
 /* ---------- in the control task ---------- */
-/* mem: the pool for samples, 8-byte aligned, of ESPIQ_UL_BLOCK units. Sets the port to ESPIQ_UL_BAUD. */
-bool espiq_ul_init(espiq_core_t *core, void *mem, size_t size);
+/* mem: the pool for samples, 8-byte aligned, of ESPIQ_UL_BLOCK units. spill: a second one for when it is empty, or
+ * NULL. Sets the port to ESPIQ_UL_BAUD. */
+bool espiq_ul_init(espiq_core_t *core, void *mem, size_t size, void *spill, size_t spill_size);
+/* Sends what waits and gives all memory back. The port may stop then, and init() starts it again. */
+void espiq_ul_end(void);
 extern const espiq_out_t espiq_ul_frames;
 void espiq_ul_hooks(espiq_hooks_t *h);      /* all but service, receive and tx_receive */
 bool espiq_ul_dispatch(void);               /* hands what has arrived to the core; false: nothing was there */

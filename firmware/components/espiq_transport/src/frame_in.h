@@ -14,9 +14,15 @@
  * frame size from this one up. espiq_fo_carve() has to be called with it. */
 #define ESPIQ_FI_BLOCK 512u
 
+/* Where a complete DATA frame goes: espiq_core_on_blocks(), or a queue in front of it if the bytes arrive in an
+ * interrupt. */
+typedef void (*espiq_fi_blocks_fn)(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list);
+
 typedef struct {
     espiq_rx_t *rx;
     espiq_core_t *core;
+    espiq_frame_fn on_frame;          /* all other frames; its ctx is the core */
+    espiq_fi_blocks_fn on_blocks;
     /* the DATA frame being received, if active */
     bool active, dropped;             /* dropped: no memory, the payload is read and forgotten */
     espiq_frame_t f;
@@ -30,7 +36,8 @@ typedef struct {
     uint8_t waste[64];
 } espiq_fi_t;
 
-void espiq_fi_init(espiq_fi_t *in, espiq_rx_t *rx, espiq_core_t *core);
+void espiq_fi_init(espiq_fi_t *in, espiq_rx_t *rx, espiq_core_t *core, espiq_frame_fn on_frame,
+                   espiq_fi_blocks_fn on_blocks);
 
 /* Where the next bytes of the link belong, and how many fit there (at least 1). */
 size_t espiq_fi_room(espiq_fi_t *in, uint8_t **dst);
@@ -46,11 +53,6 @@ void espiq_fi_prepare(espiq_fi_t *in);
 
 /* Abandons a frame that is half received, before its memory is cut anew. */
 void espiq_fi_reset(espiq_fi_t *in);
-
-/* Where complete frames go, defined by the transport: espiq_core_on_frame() and espiq_core_on_blocks(), or a queue in
- * front of them if the bytes arrive in an interrupt. deliver_frame() has the type espiq_frame_fn, core is the core. */
-void espiq_fi_deliver_frame(void *core, const espiq_frame_t *f);
-void espiq_fi_deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list);
 
 /* A block for the core (espiq_hooks_t). */
 espiq_block_t *espiq_fi_alloc(uint32_t *cap);

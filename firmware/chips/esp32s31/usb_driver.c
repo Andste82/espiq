@@ -486,7 +486,6 @@ static void usb_report(char *line, size_t cap)
 const espiq_transport_t espiq_transport = {
     .max_payload = OUT_PAYLOAD,
     .rx_payload = ESPIQ_BULK_BYTES,
-    .log_events = true,
     .start = usb_start,
     .out = &usb_out,
     .hooks = usb_hooks,

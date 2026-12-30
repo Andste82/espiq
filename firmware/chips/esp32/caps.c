@@ -8,9 +8,8 @@
  * every id.
  */
 #include "e32.h"
+#include "espiq/lines.h"
 
-#define CI16 (1u << ESPIQ_FMT_CI16)
-#define CI8  (1u << ESPIQ_FMT_CI8)
 #define COUNT(a) (sizeof (a) / sizeof (a)[0])
 
 /* ---------- RX ---------- */
@@ -74,21 +73,6 @@ static const espiq_band_t tx_bands[] = {
 /* The full scale becomes raw_full of tx.c, the end of the linear range (§10.4) */
 static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
-/* ---------- the streams of each class of line, S: RX or TX ---------- */
-
-/* A stream takes 2.07 bytes of the line per sample in ci8 and 4.15 in ci16. Every class fills at most 87 % of its line,
- * so that it catches up after a pause of the host; only the slowest class goes up to 94 %. The first one is the
- * default. */
-#define BOTH (CI16 | CI8)
-#define AT_921K(S) S##_42(CI8), S##_21(BOTH)
-#define AT_2M(S)   S##_42(BOTH), S##_21(BOTH), S##_63(CI8), S##_83(CI8)
-#define AT_3M(S)   S##_42(BOTH), S##_21(BOTH), S##_63(BOTH), S##_83(CI8), S##_125(CI8)
-#define AT_4M(S)   S##_42(BOTH), S##_21(BOTH), S##_63(BOTH), S##_83(BOTH), S##_125(CI8), S##_167(CI8)
-#define TO_125(S)  S##_42(BOTH), S##_21(BOTH), S##_63(BOTH), S##_83(BOTH), S##_125(BOTH)
-#define AT_6M(S)   TO_125(S), S##_167(CI8), S##_250(CI8)
-#define AT_8M(S)   TO_125(S), S##_167(BOTH), S##_250(CI8), S##_333(CI8)
-#define AT_12M(S)  TO_125(S), S##_167(BOTH), S##_250(BOTH), S##_333(CI8)
-
 /* ---------- the records ---------- */
 
 /* RX gain, §7.1: about 0.9 dB per step of the index; the absolute level is unknown. No AGC: the chip's jumps on a
@@ -119,10 +103,10 @@ RECORD(6m, AT_6M)
 RECORD(8m, AT_8M)
 RECORD(12m, AT_12M)
 
-/* The slowest rate of a class is the nominal one or, for bridges that only come close to it, up to 1 % less. */
 const espiq_caps_t *e32_caps(uint32_t baud)
 {
-    if (baud < 921600 || baud > 12000000) return NULL;
-    return baud < 1980000 ? &caps_921k : baud < 2970000 ? &caps_2m : baud < 3960000 ? &caps_3m
-           : baud < 5940000 ? &caps_4m : baud < 7920000 ? &caps_6m : baud < 11880000 ? &caps_8m : &caps_12m;
+    static const espiq_caps_t *const records[ESPIQ_LINES] = {&caps_921k, &caps_2m, &caps_3m, &caps_4m, &caps_6m,
+                                                             &caps_8m, &caps_12m};
+    const int line = espiq_line_of(baud);
+    return line < 0 ? NULL : records[line];
 }

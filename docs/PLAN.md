@@ -57,8 +57,9 @@ The chip documents are the specification; this table only decides the order.
 | S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
 The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board; an extra bridge on
-UART2 is an option (ESP32 §9). **There is one firmware per chip**, not one per board or bridge: rate and port are found
-out at run time (`PROTOCOL.md` 2.4), and the rate decides which profiles are offered.
+UART2 is an option (ESP32 §9). The C5 and C6 listen at their USB and at UART0. **There is one firmware per chip**, not
+one per board or bridge: rate and port are found out at run time (`PROTOCOL.md` 2.4), and the rate decides which
+profiles are offered.
 
 Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
 
@@ -222,7 +223,8 @@ Rules:
 - Generic components must not include chip headers or use `CONFIG_IDF_TARGET_*`. Chip differences reach them only
   through `espiq_chip_t`, the caps records and the profile tables.
 - No code for one chip and no `#ifdef` per chip in generic components. Drivers of a chip's peripherals belong in its
-  directory: `uart_link` has the queues and rules of a UART link, `chips/<chip>/uart_driver.c` its registers.
+  directory: `uart_link` has the queues and rules of a UART link, `chips/<chip>/uart_driver.c` its registers. A driver
+  that uses only the IDF's HAL and fits several chips lies in `espiq_transport` (`usj_driver.c`, `uhci_driver.c`).
 - Host-buildable components compile with a plain host compiler; the few device hooks they need (placement macros)
   come from `espiq_port.h` with a host and a device variant.
 - Every chip directory has the same file set; a new chip starts as a copy of its closest family member.
@@ -282,7 +284,8 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   vector unit, which filters and demodulation need (S31 §3.7). Buffers cross between the cores through lock-free
   single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
 - **UART**: one interrupt moves all bytes, in every state of the program. Received frames wait for the control task in a
-  queue (samples) and a mailbox (commands). There is no polled mode (`uart_link.h`).
+  queue (samples) and a mailbox (commands). Only where a receive stream masks the interrupts, on a single core, the
+  engine's `service()` does the work of the interrupt instead (`uart_link.h`, `uhci_driver.c`).
 - **Watchdogs**: interrupt and task watchdogs are off (masked loops would trip them). The RTC watchdog guards every
   transmitting path and is fed by the TX engine. A chip with `alive()` keeps it running in all other states too, fed by
   the control loop: on the ESP32 after 3 s, because its PHY library waits for the hardware without a limit.
@@ -307,8 +310,9 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   16 KiB lie in internal RAM; while they are taken (the host pauses for longer than ≈ 25…50 ms), the filter writes into
   256 KiB of buffers in PSRAM, which costs time only after a pause (C5 §8.6). `RSP` frames overtake at a frame boundary
   (`PROTOCOL.md` 3.5); `SINFO` and `LOG` have buffers of their own, so waiting `DATA` cannot take them.
-- **Transmit buffering on a UART**: the same queue without PSRAM. If all buffers for `SINFO` and `LOG` wait in the
-  queue, the next report waits for the line, at most as long as the queue takes to drain.
+- **Transmit buffering on a UART**: the same queue; on the C5 and C6 it takes over the memory of the USB link. If all
+  buffers for `SINFO` and `LOG` wait in the queue, the next report waits for the line, at most as long as the queue
+  takes to drain.
 
 ### 6.4 RX pipeline
 
@@ -330,8 +334,9 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
   raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
   that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6. The S31 gets
   the raster with 10.1 step 6.
-- **UART0 as second link of every chip** (open for C5, C6 and S31): the profiles of its baud rate, as on the ESP32. Each
-  chip needs its own `uart_driver.c`; the highest baud rate has to be measured.
+- **UART0 is a link on every chip** (open for the S31), with the profiles of its baud rate: the same on all chips
+  (`espiq/lines.h`), on the C6 up to 5 Mbaud (C6 §9.1). `two_links.c` switches between USB and UART0 while no stream
+  runs.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
   Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
   lower clean input rate frees CPU time for better filters (C5 §5, §7).
@@ -567,8 +572,8 @@ Ideas without a phase. None of them is needed for the phases above.
   the C5 (750 kB/s) or 83.3 kSa/s on the ESP32 at 3 Mbaud (250 kB/s). Costs: packing time on the chip, unpacking in
   libespiq and SoapySDR.
 - **Automatic detection of the baud rate**, for chips on a UART. A host that dies leaves the device at the fast rate,
-  and the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. After a receive stream the other
-  UART does not help either: the stream goes on without a host, and meanwhile nobody listens there. The UART of the
+  and the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. During a receive stream the other
+  port does not help either: the stream goes on without a host, and meanwhile nobody listens there. The UART of the
   ESP32 can measure the lengths of the pulses it receives. To be shown: that this finds the rate from a `HELLO`, up to
   the fastest rates.
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).

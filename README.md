@@ -30,7 +30,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Tuning step** | 1 kHz | 1 kHz | 1 kHz |
 | **Duplex** | half | half | half |
 | **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 4 MB flash |
-| **Interface** | USB (Full Speed, built into the chip) | USB (Full Speed, built into the chip) | UART through the USB bridge of the board |
+| **Interface** | USB (Full Speed, built into the chip), or UART¹ to 6 Mbaud | USB (Full Speed, built into the chip), or UART¹ to 4 Mbaud | UART through the USB bridge of the board |
 | **Throughput** | about 0.8 MB/s each way | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹, 0.6 MB/s at 8 Mbaud¹, 1 MB/s at 12 Mbaud¹ |
 | **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
 
