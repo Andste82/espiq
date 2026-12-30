@@ -11,6 +11,7 @@ espiq_err_t c6_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actua
 /* The analog filter, C6_FILTER_… (§7.2). Stays after a retune. */
 void c6_filter(uint32_t code);
 extern const espiq_rx_engine_t c6_rx_engine;
+#define C6_TX_MOST_CDB 3470            /* the highest setting of the output stage over the lowest one (§10.2) */
 extern const espiq_tx_engine_t c6_tx_engine;
 espiq_err_t c6_tx_init(void);
 

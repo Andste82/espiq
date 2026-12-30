@@ -2,7 +2,7 @@
  *
  * Hardware test of the SoapySDR module's transmit direction, used the way applications use it:
  *     SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_tx [seconds per rate] [MHz] [dB] [port]
- * THIS TRANSMITS a tone, by default at 2440 MHz and 14 dB below the linear limit. Short distance or a load.
+ * THIS TRANSMITS a tone, by default at 2440 MHz and 0 dB. Short distance or a load.
  */
 #include <SoapySDR/Device.hpp>
 #include <SoapySDR/Errors.hpp>
@@ -57,7 +57,7 @@ static long send(SoapySDR::Device *d, SoapySDR::Stream *s, double rate, double s
 int main(int argc, char **argv)
 try {
     const double seconds = argc > 1 ? std::atof(argv[1]) : 4, mhz = argc > 2 ? std::atof(argv[2]) : 2440;
-    const double level = argc > 3 ? std::atof(argv[3]) : -14;
+    const double level = argc > 3 ? std::atof(argv[3]) : 0;
     SoapySDR::Device *d = SoapySDR::Device::make(
         "driver=espiq" + (argc > 4 ? ",port=" + std::string(argv[4]) : std::string()));
     check(d->getNumChannels(SOAPY_SDR_TX) == 1 && !d->getFullDuplex(SOAPY_SDR_TX, 0),

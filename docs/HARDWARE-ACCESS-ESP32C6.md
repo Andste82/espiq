@@ -485,8 +485,8 @@ when the FIFO is read until the status bit says it is empty. [HW]
 
 - Step 3 moves the PLL over the whole range of the receiver (10.4), whatever channel step 1 has used. [HW]
 - Step 1 radiates a carrier until step 2. Use the largest backoff.
-- **The backoff has no effect on the samples afterwards**: 84 and 60 give the same level within 1.5 dB. [HW] The level
-  follows the amplitude of the samples.
+- **The backoff has no effect on the samples afterwards**: 84 and 60 give the same level within 1.5 dB. [HW] The output
+  stage has a setting of its own (10.2).
 
 ### 10.2 Playback engine `0x600a900c`
 
@@ -518,6 +518,15 @@ when the FIFO is read until the status bit says it is empty. [HW]
 | Gain, relative to 100 | 0 dB | 0 | 0 | −1.4 dB | −2 dB | −2 dB | −4 dB |
 | Third order, two tones | −49 dBc | −48 dBc | −48 dBc | −44 dBc | −37 dBc | −32 dBc | −24 dBc |
 | Carrier | −25 dBc | −37 dBc | −43 dBc | −46 dBc | −49 dBc | −53 dBc | −59 dBc |
+
+**Output stage**: `rom_pbus_force_test(5, 1, 0x1c0 + pa)`, `pa` 0 to 63, also while it transmits. The chain of 10.1
+leaves `pa` 22. Level at 2494 MHz, amplitude 15, within ±1 dB; at 2750 MHz up to 5 dB more: [HW]
+
+| `pa` | 0 | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 14 | 18 | 22 | 26 | 30 | 31 | 35 | 39 | 47 | 55 | 63 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dB over `pa` 0 | 0 | 6 | 10 | 12 | 14 | 17 | 6 | 19 | 22 | 17 | 25 | 20 | 28 | 28 | 25 | 30 | 32 | 33 | 35 |
+
+At full amplitude `pa` above 22 is not tested. At 2100 MHz more than `pa` 16 brings only 3 dB. [HW]
 
 ESPIQ uses 150 for full scale: the filters of 10.4 can overshoot to 306, which is then still clean.
 

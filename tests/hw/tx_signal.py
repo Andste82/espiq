@@ -205,16 +205,14 @@ def level_and_death(args):
 ap = argparse.ArgumentParser()
 hwlib.options(ap)
 ap.add_argument("--freq", type=float, default=2440)
-ap.add_argument("--level", type=float)
+ap.add_argument("--level", type=float, default=0)
 ap.add_argument("--vga", type=int, default=14, help="receive gain of the HackRF; more for a weak transmitter")
 ap.add_argument("--format", help="default: ci16 if the profile has it")
 ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()
 hwlib.use(a)
 TX = hwlib.caps().tx
-limit = min(hwlib.quiet() + 4, TX.gain[1])                  # a receiver close by takes no more
-if a.level is None:
-    a.level = hwlib.quiet()
+limit = min(4, TX.gain[1])                                  # a receiver close by takes no more
 for i, q in sorted(TX.profiles.items(), key=lambda kv: (kv[1].kind == "loop", kv[0])):
     if not a.format or a.format in q.formats:
         PROFILES[i] = (q.rate, a.format or q.formats[0], q.kind == "loop")
