@@ -5,8 +5,8 @@ this chip: addresses, bit fields, values, call sequences, limits and analysis re
 `PROTOCOL.md`, the implementation plan in `PLAN.md`. Where a fact decides what the chip can offer, a short
 "→ capability" note names the protocol capability it maps to.
 
-**Only lines with [HW] are verified on hardware by this project** (revision v0.0, IDF v6.1), so far the snapshot, tuning
-and gain of the receiver.
+**Only lines with [HW] are verified on hardware by this project** (revision v0.0, IDF v6.1), so far the snapshot, bank
+rotation, tuning, gain and filter of the receiver.
 
 ## Source tags
 
@@ -139,9 +139,15 @@ assigned to blocks by these bases only. [IDF-Block]
 | single bits (e.g. `0xfe000000`) | partial release; the CPU sees interleaved words, no contiguous window. Not usable. | [Ref], not usable [HW] |
 | bits `[15:0]` | **never set them**: with `0x0000ff00` the program stops, its own memory (presumably `0x2f020000` on) is gone | [HW] |
 
-- **The register survives a restart of the chip.** With a wrong value the chip starts over and over. Way out: `esptool
-  --no-stub --after no-reset write-mem 0x20586114 0`, then a reset. [HW] So the firmware should clear it as early as
-  possible. [Hyp]
+- **The register survives a restart of the chip.** [HW] The firmware has to clear it as early as possible, and no
+  code may hang or crash while RF owns a group:
+  - `0x0000ff00`: the program starts over and over. Way out: `esptool --no-stub --after no-reset write-mem 0x20586114
+    0`, then a reset.
+  - `0xff000000`: **the ROM itself crashes**, its data is in group B; not even the download mode starts. Way out:
+    write 0 over JTAG with the system bus of the debug module (OpenOCD, `riscv dmi_write` to `sbcs`, `sbaddress0`,
+    `sbdata0`), which needs no CPU.
+- **While RF owns group B, no ROM function that uses ROM data may run**, not even `esp_rom_delay_us`, and interrupts
+  stay masked until the gate is back at 0. [HW]
 - Use whole bytes only. After the write, a barrier, then a short settling time (RX side of the reference: 16
   sample periods). [Ref]
 - Switching groups is a **single register write** and works while the RF engine runs (RX). [Ref+M]
@@ -193,7 +199,7 @@ the references set only the subset above. [RE]
 | | bit 31 | writer running (start/stop) | [Ref], [RE] |
 | `0x20109008` | `[20:17]` | capture point / mode; dump and play use 3 (Espressif mode 5 also sets 3) | [Ref], [RE] |
 | | `[24:21]` | rate divider (tables in 3.4 and 5.2); Espressif writes `rate > 1 ? rate >> 1 : 0` | [Ref+M], [RE] |
-| | `[16:0]` read | capture write pointer | [Ref]; during playback [Open] |
+| | `[16:0]` read | capture write pointer: index in `[15:0]`, bit 16 = the ring has wrapped at least once | [HW]; during playback [Open] |
 | `0x2010900c` | low bits | playback count (width unknown) | [Ref], width [Open] |
 | | bit 19 | loop | [Ref+M] |
 | | bit 31 | start/enable; **the RX start clears this bit** | [Ref+M] |
@@ -295,29 +301,25 @@ Measured with the write pointer; 11 to 15 act like 0. [HW]
 
 ### 3.7 Path 2: gap-free bank rotation in RF-SRAM
 
-The writer runs once and cycles through a ring of 16 384 words; the gate decides which group it writes. [Ref+M]
+The writer runs once and cycles through a ring of 16 384 words; the gate decides which group it writes. Each group
+serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
 
-1. Fill both groups with marker words `0xa5c33c5a` (16 384 words each).
-2. `ctrl = (reset_ctrl & ~0x803fffff) | 16384 | 0x20000`.
-3. Mask interrupts.
-4. `0x20109008 = (v & ~0x01fe0000) | (div << 21) | (3 << 17)`.
-5. `0x20109004 = ctrl | 0x40000`; `0x20109004 = ctrl`.
-6. Gate `= 0x00ff0000` (group A to RF).
-7. `0x20109004 = ctrl | 0x80000000`.
-8. Per unit of 12 288 words: read pointer `0x20109008 & 0x3fff`; written words `= (ptr − expected) & 0x3fff`.
-   Before switching, mark the other group at the future start and end positions. At `≥ 12 288`, write the gate to
-   the other group (`0x00ff0000` ↔ `0xff000000`); barrier; wait 16 sample periods. The CPU reads the group just
-   released while the writer fills the other one.
-9. Find the real boundaries by marker search. Check: first sample of the new unit == continuation of the old one
-   (no gap, no overlap in ring index); unit length `12 288 … 12 288 + 800 + 128`.
-10. End: `0x20109004 = ctrl` (writer off), gate `= 0`.
+1. Mask interrupts. `ctrl = (reset_ctrl & ~0x803fffff) | 16384 | 0x20000`.
+2. `0x20109008 = (v & ~0x01fe0000) | (div << 21) | (3 << 17)`; `0x20109004 = ctrl | 0x40000`; `0x20109004 = ctrl`.
+3. Gate `= 0x00ff0000` (group A to RF); `0x20109004 = ctrl | 0x80000000`.
+4. Per half: when the pointer is 128 words before the end of the half, gate `= 0xffff0000`: **the writer fills both
+   groups**. When it has passed the end, gate `=` the group of the next half. The released half is complete; read it.
+5. End: `0x20109004 = ctrl` (writer off), gate `= 0`, only then interrupts on.
 
-- The switch is **not sample-exact**; up to ~800 samples of delay are accepted. [Ref]
-- Verified by the reference through hardware sample indices and group boundaries, **not** by phase measurement on
-  an RF signal. [Ref+M]
-- Busy-poll with interrupts masked; interrupt and task watchdogs must be off. [Ref]
-- Gives the full dump word width (10 bit) instead of 8 bit. [Hyp]
-- → capability: RX profile `PF_CONTINUOUS` via bank ring (gap-free), rates as 3.6; throughput limited by the CPU copy out of RF-SRAM.
+- **Step 4 needs the overlap.** The switch itself is exact to the sample, no word is lost or doubled at 4 to 80 MSa/s.
+  But the CPU switches a few words after the boundary, and those words would be missing in the next half. [HW]
+- 20 MSa/s: 4 s without a lost sample, checked by the phase of a carrier over 511 boundaries. At 40 MSa/s no loss was
+  seen, at a lower resolution. At 80 MSa/s the CPU keeps up, the phase is not checked. [HW]
+- Reading a half (8192 words, sum of all) takes 19 700 cycles, 2.4 per word: 15 % of one core at 20 MSa/s, 60 % at
+  80 MSa/s. [HW]
+- The internal SRAM is not cached, the CPU sees the samples at once. [HW]
+- Gives the full 10 bits, needs neither pins nor PARLIO.
+- → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
 
@@ -394,7 +396,6 @@ callback; DMA burst 64; queue depth 1. Buffer size is free (reference: 8 nodes �
 - Rates: 4, 8, 16, 20, 40 MSa/s (Ethernet); 4, 8, 16, 20 MSa/s (USB). The path runs in the 80 MSa/s clock
   configuration (mux 1, divider 0); lower rates take every n-th sample, **no digital decimation**, aliasing is
   possible at 4 and 8 MSa/s. Marked experimental by the reference. [Ref]
-- Whether internal SRAM is cached on the S31 (need for `esp_cache_msync` on hand-over): [Open].
 - → capability: RX profile `PF_CONTINUOUS` via PARLIO DMA, format `CI8`, rates 4/8/16/20 MSa/s over USB (40 MSa/s only above USB HS
   bandwidth).
 
@@ -408,7 +409,7 @@ PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all stat
 | Path | Word | Layout | Tag |
 |---|---|---|---|
 | RX stream (PARLIO) | 16 bit per sample | byte 0 = I[9:2], byte 1 = Q[9:2], signed 8 bit each, usable directly as `I + jQ` | layout [Hyp], signed/usable [Ref] |
-| RX snapshot / bank ring (RF-SRAM) | 32 bit | two 10-bit signed values in `[9:0]` and `[19:10]`, `[31:20]` = 0. **I is `[19:10]`, Q is `[9:0]`**; the other way round the spectrum is mirrored | [HW] |
+| RX snapshot / bank ring (RF-SRAM) | 32 bit | two 10-bit signed values in `[9:0]` and `[19:10]`; `[31:20]` can be anything, mask them. **I is `[19:10]`, Q is `[9:0]`**; the other way round the spectrum is mirrored | [HW] |
 | TX playback (RF-SRAM) | 32 bit | I (10 bit signed) in `[9:0]`, Q (10 bit signed) in `[19:10]`, `[31:20]` = 0 | [Ref+M] |
 
 - Derivation of the stream layout: PARLIO bits 0–7 read probe 12–15 and LCD 0–3 (`modem_diag[19:12]`), bits 8–15
@@ -582,7 +583,7 @@ Everything in this section is [Hyp]/[Open]; no reference implements it.
 - Loop playback with ring `R = 2·U`; each group holds a half-ring. Every `U` samples the CPU switches the gate to
   the other group while the engine keeps running; the released group (CPU-owned) is refilled with the next `U`
   samples before its turn.
-- The switch is presumably not sample-exact (as in RX bank rotation, 3.7). Samples around the boundary are stored
+- The CPU presumably switches a few words late (as in RX bank rotation, 3.7). Samples around the boundary are stored
   identically in **both** groups (overlap `±s`), so an early or late switch does not matter.
 - Pacing: busy-poll the playback pointer if it is readable; otherwise timer/ETM/REGDMA writing the gate. The timers
   run at 20 MHz, the playback rate comes from another clock chain; drift is unchecked.
@@ -870,6 +871,8 @@ selects automatically from the rate (min. 13 MHz). Approximate reference values,
 |---|---|---|---|---|---|---|---|
 | MHz | 54 | 36 | 30 | 21 | 18 | 15 | 13 |
 
+Measured with noise, −3 dB: code 28 ≈ 23 MHz, 40 ≈ 18 MHz, 60 ≈ 13 MHz. The PHY leaves 31. [HW]
+
 ### 6.6 DC calibration
 
 **PHY side (on retune)** [Ref]: the calibration runs inside `phy_set_rx_gain_table`. Before: `0x2010702c &=
@@ -1027,7 +1030,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | RX stream rates | 4, 8, 16, 20 MSa/s over USB; 40 MSa/s only on Ethernet; lower rates decimate by skipping (aliasing) | [Ref] |
 | RX stream format | ci8 (I[9:2], Q[9:2], signed) | [Ref], layout [Hyp] |
 | RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s and more (3.6) | [HW] |
-| RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, ring 16 384 words, unit 12 288 | [Ref+M] |
+| RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, 10 bit, 20 MSa/s and more (3.7) | [HW] |
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
 | TX `PF_LOOP` | RF-SRAM playback, ≤ 16 380 samples (larger [Open]) | [Ref+M] |
 | TX periodic bursts (not in protocol 1.0) | timer/ETM/REGDMA bursts, period ≥ duration + 25 µs | [Ref+M] |
@@ -1054,7 +1057,6 @@ All [Ref] except the option names themselves, which exist in the IDF.
 |---|---|
 | Playback register `0x2010900c` and rate/mux in playback have no primary source | hardware tests; `esp32-iq-tx` is the only source |
 | `0x20109004` field layout: count 17 bit [RE] vs 22 bit [Ref]; bit 17 set vs cleared; bit 18 pulse vs done flag; bits 21:20 | register dump before/after every step; compare with `adctrig` (3.4) |
-| Write-pointer width: `& 0x1ffff` (snapshot) vs `& 0x3fff` (bank ring) | poll and record on hardware |
 | Upper usable limit of group B: `0x2f07afb0` vs `0x2f07f170` | memory test against ROM use |
 | Purpose of `0x20100800` bit 2 and `0x20107c04` mask | omit each step, measure RX/TX effect |
 | Meaning of diagnostic source 22 and exchange `0x32f2`; names of `adctrig` capture points | vary values, record the bus |
@@ -1064,7 +1066,6 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | ROM/PHY prototypes; `phy_param` offsets per PHY version | disassembly per PHY version; check version at boot |
 | Unresolved PHY functions: `phy_gen_rx_gain_table`, `phy_wr_rx_gain_mem_new`, `phy_bbpll_cal`, `phy_chip_set_chan_misc_new`, `phy_set_channel_rfpll_freq_new`, `phy_set_chan_freq_sw_start` / `phy_freq_chan_en_sw` | further RE |
 | Behaviour on IDF `v6.1` instead of the pinned `master` commits | build and test both paths on `v6.1` |
-| Internal SRAM cached (cache sync on DMA hand-over) | IDF/TRM, test |
 | TX ↔ RX switching time | measure |
 | Simultaneous TX + RX | test 7 below |
 
