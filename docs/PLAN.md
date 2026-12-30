@@ -566,6 +566,9 @@ Ideas without a phase. None of them is needed for the phases above.
     filter within the time core 1 has.
   - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
   - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
+- **Automatic detection of the baud rate**, for chips on a UART. A host that dies leaves the device at the fast rate, and
+  the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. The UART of the ESP32 can measure the
+  lengths of the pulses it receives. To be shown: that this finds the rate from a `HELLO`, up to the fastest rates.
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
 - **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees core 0 as well, for computing on the
   chip beyond what core 1 can do. Costs: only 8 bits, 17 unconnected pins (a setting per board, checked at the start),
