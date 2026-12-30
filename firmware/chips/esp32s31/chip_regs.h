@@ -40,6 +40,8 @@
 #define S31_HALF_B            (S31_GROUP_B + 4u * S31_HALF)
 #define S31_PLAY_REG          0x2010900cu
 #define S31_PLAY_RUN          (1u << 31)
+#define S31_PLAY_LOOP         (1u << 19)
+#define S31_PLAY_MAX          16384u       /* words; the count is in the low bits */
 #define S31_LANES_REG         0x20109018u
 #define S31_LANES_MASK        0x00ffffffu
 #define S31_LANES_IQ          (1u << 24 | 27u << 18 | 26u << 12 | 25u << 6 | 24u)
@@ -55,6 +57,7 @@
 #define S31_TCM_CLOCK_ON      1u
 #define S31_CLOCK_REG         0x20109c04u
 #define S31_CLOCK_80M         (1u << 21)   /* the dump engine divides 80 MHz; without it 32 MHz */
+#define S31_CLOCK_KEEP        0x001fe000u  /* read as 0, but have to be 1 (§5.1) */
 #define S31_CLOCK_FORCE_REG   0x20109c08u
 #define S31_CLOCK_FORCE_DUMP  (1u << 31)
 #define S31_CLOCK_STATE_REG   0x20109c0cu
@@ -88,13 +91,31 @@
 #define S31_PLL_MORE          1u           /* needs more capacitance */
 #define S31_PLL_LESS          2u
 
-/* §6.5 analog filter, for I and Q alike [HW]: 0 = widest, 63 = narrowest */
+/* §6.5 analog filters, for I and Q alike [HW]: 0 = widest, 63 = narrowest */
 #define S31_FILTER_BLOCK      0x67u
-#define S31_FILTER_REG_I      4u
+#define S31_FILTER_RX_REG_I   4u
+#define S31_FILTER_TX_REG_I   12u
 #define S31_FILTER_MASK       63u
 #define S31_FILTER_54MHZ      0u
 #define S31_FILTER_30MHZ      16u
 #define S31_FILTER_13MHZ      60u
+
+/* §5.1 transmitter [HW] */
+#define S31_TX_STATE_REG      0x20100890u
+#define S31_TX_STATE_MASK     0xf00u
+#define S31_TX_MUTE           0x800u
+#define S31_TX_PLAY           0xe00u
+#define S31_TX_TONE_I_REG     0x2010041cu
+#define S31_TX_TONE_Q_REG     0x20100420u
+#define S31_TX_TONE           (1u << 18)
+#define S31_TX_FRONT_REG      0x201070dcu
+#define S31_TX_FRONT_RX       (1u << 16)
+#define S31_PHY_TX_DCO        168u         /* bytes into phy_param, 8 per step of the baseband gain */
+/* §5.7 correction of the mirror image [HW] */
+#define S31_TX_IQ_REG         0x20100c0cu
+#define S31_TX_IQ_MASK        0x7fffu
+#define S31_TX_IQ_ON          (1u << 13)
+#define S31_PHY_TX_IQ         208u         /* bytes into phy_param: gain, then phase */
 
 /* §6.5 gain [HW] */
 #define S31_GAIN_REG          0x2010702cu

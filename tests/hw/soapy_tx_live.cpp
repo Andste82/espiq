@@ -27,8 +27,10 @@ try {
     d->setGain(SOAPY_SDR_TX, 0, level);
     if (std::fabs(d->getGain(SOAPY_SDR_TX, 0) - level) > 0.02) return 1;
     SoapySDR::Stream *s = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CF32);
-    std::vector<std::complex<float>> block(d->getStreamMTU(s) / 7 * 7);
-    for (size_t k = 0; k < block.size(); k++) block[k] = std::polar(1.0f, static_cast<float>(2 * M_PI * (k % 7) / 7));
+    const int period = rates[0] > 2e6 ? 56 : 7;          /* near enough to the carrier for the HackRF */
+    std::vector<std::complex<float>> block(d->getStreamMTU(s) / period * period);
+    for (size_t k = 0; k < block.size(); k++)
+        block[k] = std::polar(1.0f, static_cast<float>(2 * M_PI * (k % period) / period));
     if (d->activateStream(s)) return 1;
     const auto t0 = std::chrono::steady_clock::now();
     const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
@@ -42,7 +44,7 @@ try {
         if (step == 4) d->setGain(SOAPY_SDR_TX, 0, level - 10);
         if (step == 5) { d->setGain(SOAPY_SDR_TX, 0, level); d->setSampleRate(SOAPY_SDR_TX, 0, rates[0]); }
         const double lo = hz + (step >= 1 ? 300e3 : 0) + (step >= 2 ? 20e-6 * hz : 0);
-        std::printf("%.3f %s %.0f\n", seconds(), names[step], lo + d->getSampleRate(SOAPY_SDR_TX, 0) / 7);
+        std::printf("%.3f %s %.0f\n", seconds(), names[step], lo + d->getSampleRate(SOAPY_SDR_TX, 0) / period);
         std::fflush(stdout);
         int bad = 0;
         for (const double end = seconds() + 1.8; seconds() < end && bad < 3;) {

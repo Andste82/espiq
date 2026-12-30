@@ -33,11 +33,33 @@ static const espiq_profile_t rx_profiles[] = {
 /* ci16 = raw x 32 (10-bit full scale +-512 -> +-16384); ci8 = ci16 >> 7 */
 static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
+/* ---------- TX (§5): the same rates as RX ---------- */
+
+#define TX_STREAM(id_, rate, usable) RX_STREAM(id_, rate, usable)
+#define TX_LOOP(id_, rate, usable)                                                                                     \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
+     .max_samples = 16384, .native_hz = rate}
+static const espiq_profile_t tx_profiles[] = {
+    TX_STREAM(0, 20000000, 13000000),
+    TX_STREAM(1, 16000000, 10000000),
+    TX_LOOP(2, 16000000, 10000000),
+    TX_LOOP(6, 20000000, 13000000),
+    TX_LOOP(7, 40000000, 30000000),
+    TX_LOOP(3, 80000000, 40000000),
+};
+
 static const espiq_stream_caps_t streams[] = {{
     .bands = bands, .n_bands = COUNT(bands),
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),
     /* §6.5: absolute level unknown. AGC: samples are not normalised to the gain */
     .gain = {.min_cdb = 0, .max_cdb = 7100, .step_cdb = 100, .default_cdb = 5500, .agc = true},
+    .levels = levels, .n_levels = COUNT(levels),
+}, {
+    .bands = bands, .n_bands = COUNT(bands),
+    .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
+    .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
+    /* The slots of the USB driver, without those the USB port and the loop on core 0 have in use. */
+    .tx_ring = 2883584, .tx_reserve = 131072,
     .levels = levels, .n_levels = COUNT(levels),
 }};
 

@@ -19,6 +19,14 @@ void phy_pbus_xpd_rx_on(int on);
 void phy_set_rxclk_en(int on);
 void phy_set_txclk_en(int on);
 
+/* §5.1 transmitter [HW] */
+extern uint8_t phy_param[];
+void phy_pbus_debugmode(void);
+void phy_pbus_xpd_tx_on(uint32_t pa, uint32_t bb);
+uint32_t phy_txbbgain_to_index(uint32_t bb);
+void phy_pbus_set_dco(const uint16_t *dco);
+void phy_dac_rate_set(uint32_t rate);
+
 /* §6.2 analog registers [HW] */
 uint8_t phy_i2c_readReg(uint32_t block, uint32_t host, uint32_t reg);
 void phy_i2c_writeReg(uint32_t block, uint32_t host, uint32_t reg, uint32_t value);

@@ -25,6 +25,8 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
 {
     esp_cpu_stall(!esp_cpu_get_core_id());         /* the rotation would open it again */
     reg_write(S31_DUMP_CTRL_REG, reg_read(S31_DUMP_CTRL_REG) & ~S31_DUMP_RUN);
+    reg_write(S31_PLAY_REG, 0);                    /* and nothing may go on transmitting */
+    reg_set(S31_TX_STATE_REG, S31_TX_STATE_MASK, S31_TX_MUTE);
     reg_write(S31_GATE_REG, 0);
     __real_esp_restart_noos();
 }

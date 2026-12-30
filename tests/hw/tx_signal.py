@@ -7,9 +7,9 @@ THIS TRANSMITS, at a low level (default 14 dB below the linear limit; ESP32: at 
 always stays low), for a few seconds per profile. Use a short distance or a load, and a
 frequency you may use.
 
-A tone above the carrier, at a seventh of the sample rate (loops: a 28th). Checked: its frequency and side, the leftover
-carrier, the mirror image, the images of the interpolation, an unbroken phase, the level control, and that nothing is
-left after a stop and after the host has died. Standard library only."""
+A tone above the carrier, at a seventh of the sample rate (loops and streams above 2 MSa/s: a 28th). Checked: its
+frequency and side, the leftover carrier, the mirror image, the images of the interpolation, an unbroken phase, the
+level control, and that nothing is left after a stop and after the host has died. Standard library only."""
 import argparse, array, atexit, cmath, math, os, signal, statistics, subprocess, sys, time
 
 import hwlib
@@ -21,7 +21,7 @@ PROFILES = {}            # profile: rate, format, loop; from the capabilities, s
 
 
 def receive(hz, n, rate=RATE):
-    lna, vga = (24, 30) if hz > 4e9 else (8, 14)          # the HackRF hears 5 GHz about 32 dB weaker
+    lna, vga = (24, 30) if hz > 4e9 else (8, a.vga)       # the HackRF hears 5 GHz about 32 dB weaker
     path = os.path.join(hwlib.TMP, "h.iq")
     for attempt in range(6):
         ok = False
@@ -65,14 +65,19 @@ def near(s, hz, rate, width=6):
     return best * rate / N, s[best % N]
 
 
-def period(loop):
-    return 28 if loop else 7                 # samples per period; near enough to the carrier for 8 MSa/s
+def period(wide):
+    return 28 if wide else 7                 # samples per period; near enough to the carrier for 8 MSa/s
+
+
+def is_wide(rate, loop):
+    """The HackRF needs its high rate to see the tone, and sees no images."""
+    return loop or rate > RATE
 
 
 def tone_file(rate, fmt, loop, seconds):
     """A tone with 7 or 28 samples per period: 7 divides no ring of the device, so stale samples would not fit in
     unnoticed. A loop holds 175 whole periods."""
-    n = period(loop)
+    n = period(is_wide(rate, loop))
     path = os.path.join(hwlib.TMP, "t.iq")
     full, code = (16384, "h") if fmt == "ci16" else (127, "b")
     one = [round(full * fn(math.tau * k / n)) for k in range(n) for fn in (math.cos, math.sin)]
@@ -119,9 +124,10 @@ def phase_jumps(x, f, rate, block):
 def one(args, profile):
     rate, fmt, loop = PROFILES[profile]
     lo = args.freq * 1e6
-    offset = rate / period(loop)
-    hw_rate = 8000000 if loop else RATE
-    lo_rx = lo + (600e3 if loop else -300e3)
+    wide = is_wide(rate, loop)
+    offset = rate / period(wide)
+    hw_rate = 8000000 if wide else RATE
+    lo_rx = lo + (600e3 if wide else -300e3)
     want = lo - lo_rx + offset
     path = tone_file(rate, fmt, loop, 7 if not hwlib.caps().uart else 10)
     for _ in range(3):
@@ -145,7 +151,7 @@ def one(args, profile):
     carrier = near(s, lo - lo_rx + shift, hw_rate)[1] - line
     mirror = near(s, lo - lo_rx + shift - offset, hw_rate)[1] - line
     check(carrier < -20 and mirror < -25, "%s: carrier %.1f dBc, mirror image %.1f dBc" % (name, carrier, mirror))
-    if not loop:
+    if not wide:
         images = {}
         for m in range(-8, 9):
             f = m * rate + offset
@@ -153,7 +159,7 @@ def one(args, profile):
                 images[m] = near(s, lo - lo_rx + shift + f, hw_rate)[1] - line
         worst = max(images, key=images.get)
         check(images[worst] < -30, "%s: strongest image %.1f dBc, %+d times the rate" % (name, images[worst], worst))
-    if loop:                                          # at high rates the HackRF itself loses samples now and then
+    if wide:                                          # at high rates the HackRF itself loses samples now and then
         near_tone = lo + f_top - (lo - lo_rx) - 300e3
         x, _ = receive(near_tone, 4 * N)
         phase_rate, f_phase = RATE, 300e3
@@ -201,6 +207,7 @@ ap = argparse.ArgumentParser()
 hwlib.options(ap)
 ap.add_argument("--freq", type=float, default=2440)
 ap.add_argument("--level", type=float)
+ap.add_argument("--vga", type=int, default=14, help="receive gain of the HackRF; more for a weak transmitter")
 ap.add_argument("--format", help="default: ci16 if the profile has it")
 ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()

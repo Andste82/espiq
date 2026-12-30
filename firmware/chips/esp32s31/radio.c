@@ -93,9 +93,14 @@ espiq_err_t s31_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actua
 
 /* ---------- filter and gain (§6.5) ---------- */
 
-void s31_filter(uint32_t code)
+void s31_filter_for(uint32_t native_hz)
 {
-    for (uint32_t k = 0; k < 2; k++) analog_set(S31_FILTER_BLOCK, S31_FILTER_REG_I + k, S31_FILTER_MASK, code);
+    const uint32_t code = native_hz == 80000000u ? S31_FILTER_54MHZ : native_hz == 40000000u ? S31_FILTER_30MHZ
+                                                                                            : S31_FILTER_13MHZ;
+    for (uint32_t k = 0; k < 2; k++) {
+        analog_set(S31_FILTER_BLOCK, S31_FILTER_RX_REG_I + k, S31_FILTER_MASK, code);
+        analog_set(S31_FILTER_BLOCK, S31_FILTER_TX_REG_I + k, S31_FILTER_MASK, code);
+    }
 }
 
 /* Gain index, reported as relative cdB = index x 100. By register: during a stream no function of the ROM is safe
