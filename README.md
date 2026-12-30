@@ -43,13 +43,13 @@ open.
 
 **1. Firmware.** Download the file for your chip from the [releases](https://github.com/Andste82/espiq/releases) and
 write it to the board. It replaces everything on the board. The port is often `/dev/ttyACM0` for the ESP32-C5 and
-the ESP32-C6, and `/dev/ttyUSB0` for the ESP32. For the ESP32-C6 there is no file yet:
-[build it yourself](#building-the-firmware).
+the ESP32-C6, and `/dev/ttyUSB0` for the ESP32.
 
 ```sh
 pip install esptool
-esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 espiq-0.1.0-esp32c5.bin
-esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.1.0-esp32.bin
+esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 espiq-0.2.0-esp32c5.bin
+esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.2.0-esp32c6.bin
+esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.2.0-esp32.bin
 ```
 
 **2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, and `libsoapysdr-dev` if you want the
@@ -88,7 +88,7 @@ ESPPORT=/dev/ttyACM0 cmake --build --preset esp32c5 --target flash
 
 ## Status
 
-Early, but working. Receive and transmit are tested on real hardware on all bands of these chips, against a HackRF.
+Early, but working. Receive and transmit are tested on real hardware against a HackRF, so transmission up to 6 GHz only.
 Levels are relative, not calibrated in dBm.
 
 ## Before you transmit
