@@ -963,6 +963,7 @@ The pairs lie in `phy_param`: at 164 for 2.4 GHz, from 194 on for 5240, 5320, 55
 |---|---|---|
 | 2447 MHz, amplitude 75 | −31 dBc | −50…−52 dBc |
 | 5240 MHz, amplitude 75 | −36 dBc | −55…−56 dBc |
+| 5320, 5560, 5640, 5755, 5835, 5885 MHz, amplitude 73 | −35…−36 dBc | −46…−58 dBc |
 | 2447 MHz, amplitude 5 | −31 dBc | −31 dBc: the correction rounds to whole DAC steps |
 
 All [HW]. The table of purity above and those of 10.6 and 10.9 are without it.

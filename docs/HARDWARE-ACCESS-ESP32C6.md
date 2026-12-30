@@ -294,8 +294,9 @@ times the frequency. Use it below 2200 MHz. Change only this bit, switch it off 
 largest calibrated index; it must be below 80. [Ref]
 
 - **The front-end calls of 2.4 step 4 cancel a forced gain.** Set the gain after them, also after every retune. [HW]
-- 0.9 dB per step from index 53 to 79, and about the same from 40 to 52. **Between 52 and 53 the level jumps**: by 8 to
-  9 dB at 2300 and 2500 MHz, by 3 dB at 2700 MHz, so no fixed table corrects it. Below 40 the source was too weak. [HW]
+- 0.9 dB per step from index 53 to 79, and about the same from 40 to 52. **Between 52 and 53 the level jumps**, by
+  −6 dB at 1850 MHz, 0 at 2050 to 2150 and +6 to +9 at 2250 to 2500 MHz. Two measurements at the same frequency differed
+  by up to 5 dB, so no table corrects it. Below 40 the source was too weak. [HW]
 - Without a forced gain the AGC uses 78 to 79. [HW]
 - The DC offset grows with the gain: 35 at index 60, 96 at 70, 244 at 79 (full scale 512). So 79 leaves only half of
   the range. It is steady within 0.1 s after a change of the gain. [HW]
@@ -530,10 +531,19 @@ values. After every channel setup, in `0x600a0450`: [HW]
 | 13 | 1 = correction on | [RE] |
 | 14 | 0; with 1 the two values have no effect | [HW] |
 
-- Amplitude 75, 2447 MHz: −48 to −56 dBc. [HW] The error itself hardly changes from 2300 to 2480 MHz; at 2000 and
+- 2447 MHz [HW]:
+
+| Amplitude | 73 | 18 | 12 | 7 | 3 |
+|---|---|---|---|---|---|
+| Image, without the correction | −26 dBc | −26 | −26 | −26 | −25 |
+| Image, with it | −48 dBc | −39 | −34 | −28 | −19 |
+| Carrier, without | −35 dBc | −24 | −18 | −15 | −7 |
+| Carrier, with | −41 dBc | −30 | −26 | −22 | −8 |
+
+- The error itself hardly changes from 2300 to 2480 MHz; at 2000 and
   2700 MHz ≈ −35 dBc is left, calculated from it.
-- **The correction rounds to whole DAC steps.** With an amplitude of 3 the image is at −19 instead of −25 dBc. [HW]
-  So it helps from an amplitude of ≈ 7 on, calculated.
+- **The correction rounds to whole DAC steps**, so the image gets worse below an amplitude of ≈ 6. Leave it on there
+  too: the carrier is the stronger line and gets weaker with it.
 
 ### 10.3 DC register `0x600a0444`
 
