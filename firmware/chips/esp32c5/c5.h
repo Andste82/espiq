@@ -11,6 +11,9 @@ espiq_err_t c5_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actua
 /* Sets the kHz offset of the LO and returns the whole MHz that belong to it; the next channel setting applies both.
  * corr_ppb: PROTOCOL.md 5.4, FREQ_CORR. */
 uint32_t c5_set_lo(uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
+/* The analog filter in its 40 MHz mode with this capacitor code (§7.2), then back. Not while the ring runs. */
+void c5_filter_wide(uint8_t code);
+void c5_filter_normal(void);
 void c5_rx_init(void);
 espiq_err_t c5_tx_init(void);
 extern const espiq_tx_engine_t c5_tx_engine;
