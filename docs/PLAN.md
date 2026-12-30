@@ -57,7 +57,8 @@ The chip documents are the specification; this table only decides the order.
 | S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
 The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board; an extra bridge on
-UART2 is an option (ESP32 §9). The C5 and C6 listen at their USB and at UART0. **There is one firmware per chip**, not
+UART2 is an option (ESP32 §9). The C5 and C6 listen at their USB and at UART0, the S31
+at both of its USB sockets. **There is one firmware per chip**, not
 one per board or bridge: rate and port are found out at run time (`PROTOCOL.md` 2.4), and the rate decides which
 profiles are offered.
 
@@ -334,9 +335,9 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
   raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
   that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6, 1 to
   20 MSa/s on the S31.
-- **UART0 is a link on every chip** (open for the S31), with the profiles of its baud rate: the same on all chips
-  (`espiq/lines.h`), on the C6 up to 5 Mbaud (C6 §9.1). `two_links.c` switches between USB and UART0 while no stream
-  runs.
+- **UART0 is a link on every chip but the S31**, with the profiles of its baud rate: the same on all chips
+  (`espiq/lines.h`), on the C6 up to 5 Mbaud (C6 §9.1). The second link of the S31 is its USB-Serial/JTAG, with the
+  profiles that link carries. `two_links.c` switches between the two links of a chip while no stream runs.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
   Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
   lower clean input rate frees CPU time for better filters (C5 §5, §7).
@@ -527,7 +528,7 @@ there until it is played; a short one would waste most of a slot and is copied i
 
 | Where | Change | Reason |
 |---|---|---|
-| `espiq_transport` | transport `usb`: only its queue (`frame_out`); the driver is `chips/esp32s31/usb_driver.c`, because it handles the cache of the chip | new link |
+| `espiq_transport` | transport `usb+usj`: only the queue (`frame_out`) and `two_links.c`; the drivers are `usb_driver.c`, which handles the cache of the chip, and `jtag_driver.c` in `chips/esp32s31` | new links |
 | `espiq_core`, `PROTOCOL.md` 3.4 | payload of `DATA` to the host as a property of the transport: 1024 bytes, on this link 16 384 | 39 000 frames per second otherwise, one USB transfer each |
 | `PROTOCOL.md` 2.1, 2.2 | USB bulk as third transport, how a host finds it | new link |
 | `libespiq` | the port behind an interface: serial as before, USB bulk through libusb; `espiq` and SoapySDR do not notice | not a serial port |

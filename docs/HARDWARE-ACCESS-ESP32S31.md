@@ -1086,6 +1086,8 @@ on. No recalibration during capture. [Ref]
 | Through usbipd-win, cancelling many requests to read during a transfer leaves the endpoint blocked (stall) | [HW] |
 | No gain from a FIFO of five packets, DMA burst length, transfers of 52 instead of 16 KiB, next transfer started in the interrupt | [HW] |
 | USB-Serial/JTAG has its own PHY and socket and keeps working next to High-Speed | [HW] |
+| USB-Serial/JTAG, PC → chip: the port takes the next packet only when the last one is read. With a check before every byte (`usb_serial_jtag_ll_read_rxfifo`) that takes 68 cycles per byte and 580 kB/s arrive; with the length from `OUT_EP1_ST` (write address − 2) 33 cycles, and 667 kB/s arrive without a loss | [HW] |
+| The IDF driver of the USB-Serial/JTAG takes its buffers from internal RAM and drops bytes when they are full. Rings in PSRAM, filled by an interrupt of one's own, hold the PC back instead | [HW] |
 | The USB event task must run at a higher priority than the Wi-Fi task, or the ring starves | [Ref] |
 | Calibration and control work (up to ~100 ms) must not run in a USB callback | [Ref] |
 | Over USB the reference concatenates packets; transfer boundaries need not match packet boundaries | [Ref] |

@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * USB and UART of one chip as one transport. USB is the link after a reset. While no stream runs, the program listens at
- * the other one too, and a valid command there makes that one the link (PROTOCOL.md 2.4).
+ * Two links of one chip as one transport. The first one is the link after a reset. While no stream runs, the program
+ * listens at the other one too, and a valid command there makes that one the link (PROTOCOL.md 2.4).
  */
-#include "esp_log.h"
 #include "espiq/frame.h"
 #include "espiq/platform.h"
 #include "links.h"
@@ -11,7 +10,7 @@
 #define LISTEN_MAX 64u        /* longest command taken there; a host begins with a short PING */
 #define TURN_MS    10u        /* how often: the FIFO of the UART holds such a command until then */
 
-static const espiq_link_t *used = &espiq_usj_link, *other = &espiq_uart_link;
+static const espiq_link_t *used, *other;
 static espiq_core_t *core;
 static ESPIQ_COLD struct {
     bool on, heard;           /* off: a stream ran, what came meanwhile is old */
@@ -62,30 +61,21 @@ static void watch_other(void)
     swap_links();
 }
 
-static espiq_err_t start(espiq_core_t *c)
+espiq_err_t espiq_two_start(espiq_core_t *c)
 {
     core = c;
-    espiq_err_t e = used->transport.start(c);
-    if (e == ESPIQ_OK) e = espiq_uart_open();
-    if (e == ESPIQ_OK) esp_log_level_set("*", ESP_LOG_NONE);      /* the console was at this UART */
-    return e;
+    used = espiq_links[0];
+    other = espiq_links[1];
+    const espiq_err_t e = used->transport.start(c);
+    return e == ESPIQ_OK ? other->open() : e;
 }
 
-static void hooks(espiq_hooks_t *h) { used->transport.hooks(h); }
+void espiq_two_hooks(espiq_hooks_t *h) { espiq_links[0]->transport.hooks(h); }      /* before the start */
 
-static void wait(uint32_t ms)
+void espiq_two_wait(uint32_t ms)
 {
     used->transport.wait(ms < TURN_MS ? ms : TURN_MS);
     watch_other();
 }
 
-static void report(char *line, size_t cap) { used->transport.report(line, cap); }
-
-const espiq_transport_t espiq_transport = {
-    .max_payload = ESPIQ_USJ_PAYLOAD,
-    .start = start,
-    .out = &espiq_usj_out,
-    .hooks = hooks,
-    .wait = wait,
-    .report = report,
-};
+void espiq_two_report(char *line, size_t cap) { used->transport.report(line, cap); }
