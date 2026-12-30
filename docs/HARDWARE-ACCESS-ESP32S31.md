@@ -329,9 +329,17 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   - Core 0 may only run code that needs no ROM data in group B. **The PHY library breaks this once per second** (timer
     of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
   - Packing a half on core 1: 8 bits 63 600 cycles, 10 bits (5 bytes for 2 samples) 42 100, of 131 000 at 20 MSa/s. [HW]
+  - **Pack 8 bits with the vector unit** (`esp.vsr.u32`, `esp.vunzip.8`, `esp.vzip.8`): 51 000 cycles per half at most,
+    straight into PSRAM, instead of 104 000 with C; same samples. **Only core 1 has the vector unit.** FreeRTOS moves a
+    task that uses it on core 0 to core 1 without a message, where it waits until the capture ends. FPU and vector unit
+    are switched on by their first instruction through an exception: use both once before masking the interrupts. [HW]
   - **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms.
     Core 1 packs straight into PSRAM (95 000 to 108 000 cycles per half with 8 bits, up to 129 000 with 10), core 0
-    copies block by block into internal SRAM for the USB DMA. With 8 MB a pause of 150 ms costs nothing. [HW]
+    copies block by block into internal SRAM for the USB DMA (10 % of core 0 at 20 MSa/s with 8 bits). With 8 MB a
+    pause of 150 ms costs nothing. [HW]
+  - **FM demodulation (method of 3.8) fits next to it**, on core 1 between two halves, 20 MSa/s to the PC at the same
+    time: vector packing 39 %, demodulation 52 % of core 1, 123 000 of 131 000 cycles in the worst half. No sample
+    lost in 0.6 s, tone with 24 to 28 dB SNR. There is no room for more at this rate. [HW]
   - **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
     from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
@@ -342,7 +350,8 @@ The receiver exposes 10-bit I and 10-bit Q on an internal diagnostic bus. The up
 back through the GPIO matrix onto 16 pins and captured by PARLIO (16 bit wide) with GDMA into RAM. Capture needs
 no CPU. Only 8 bits per component because PARLIO is 16 bits wide. [HW]
 
-**When to use it** [HW]: it frees a core. Bank rotation (3.7) keeps core 1 busy with masked interrupts at any rate.
+**When to use it** [HW]: only if the chip itself has to compute more than fits next to the bank rotation, which keeps
+core 1 busy with masked interrupts at any rate (3.7).
 
 | At 20 MSa/s | Bank rotation (3.7) | PARLIO |
 |---|---|---|
@@ -575,12 +584,23 @@ while the engine runs, the CPU refills the released group.
    at 20 MSa/s, counted from the start. CPU and engine clock do not drift apart.
 4. Half the overlap after each boundary: change the gate, refill the released group.
 
-- **Live from the PC**: core 0 receives over USB, core 1 plays and unpacks. 16 MSa/s for 1 s and 20 MSa/s for 0.4 s
-  with 8 bits, no underrun, no phase step at the changes. Unpacking a half with 64 samples of overlap takes 62 000
-  cycles, of 131 000 at 20 MSa/s.
+- **Live from the PC**: core 0 receives over USB and copies into PSRAM, core 1 unpacks from there and plays. No
+  underrun, no phase step at the changes. Cycles per half with 64 samples of overlap, worst case:
+
+  | Format | Rate | Unpacking | Time of a half | Copying on core 0 |
+  |---|---|---:|---:|---:|
+  | 10 bits (5 bytes for 2 samples, packed as in 3.7) | 16 MSa/s | 134 000 | 163 840 | 52 % |
+  | 8 bits | 16 MSa/s | 108 000 | 163 840 | 42 % |
+  | 8 bits | 20 MSa/s | 108 000 | 131 072 | 57 % |
+
+- **10 bits pay off for weak signals**: a tone 32 dB below full scale has its strongest spurious line at −43 dBc with 10
+  bits, at −25 dBc with 8.
+- A pause of the PC of 60 ms passes with 390 blocks (8 MB) filled before the start. At 16 MSa/s with 10 bits USB
+  carries only 10 % more than the stream needs, so the buffer refills slowly.
+- **End the stream with a short USB packet, and do not wait for data again before the next start.** Otherwise the
+  transfer already waiting keeps the block length of the old format and swallows the first blocks of the new one.
 - An empty buffer has to be filled with zeros, the engine never stops by itself.
-- → capability: TX profile `PF_CONTINUOUS`, 20 MSa/s with 8 bits; 16 MSa/s with 10 bits fits the USB
-  rate (section 7), not tried.
+- → capability: TX profile `PF_CONTINUOUS`, 20 MSa/s with 8 bits, 16 MSa/s with 10 bits, the same as RX.
 
 ### 5.6 Duplex
 
@@ -1052,7 +1072,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
 | TX `PF_LOOP` | RF-SRAM playback, ≤ 16 384 samples (5.3) | [HW] |
 | TX periodic bursts (not in protocol 1.0) | timer/ETM/REGDMA bursts, period ≥ duration + 25 µs | [Ref+M] |
-| TX `PF_CONTINUOUS` | gate rotation, live from the PC up to 20 MSa/s ci8 (5.5) | [HW] |
+| TX `PF_CONTINUOUS` | gate rotation, live from the PC: 20 MSa/s with 8 bits, 16 MSa/s with 10 (5.5) | [HW] |
 | TX rates | as RX (5.2) | [HW] |
 | TX format | 32-bit word, I[9:0], Q[19:10], 10-bit signed | [HW] |
 | Frequency range | RX and TX 2180–2910 MHz (6.3, 5.7) | [HW] |
