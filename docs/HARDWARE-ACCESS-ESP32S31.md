@@ -296,6 +296,11 @@ Sequence [Ref]:
 
 Measured with the write pointer; 11 to 15 act like 0. [HW]
 
+- **At 16 MSa/s the receiver does not sample evenly**: the distances are 81.25, 56.25, 56.25 and 56.25 ns, over and
+  over, the same in snapshots and in streams. Only the place in this pattern changes from start to start. A signal at
+  the offset f from the LO therefore has images at f ± 4 and f ± 8 MHz: −30 dB at 1 MHz, −24 at 2, −18 at 4, −14 at 6.
+  So nothing is filtered down from 16 MSa/s; 20 MSa/s is even, and so is transmitting at 16 MSa/s. [HW]
+
 - The ring parameter may be larger than 16 384: 20 000, 26 624 and 31 000 words are written to the end. The capacity is
   set by the usable size of group B (section 2.2). [HW]
 - → capability: RX `PF_SNAPSHOT`, rates 80/40/20/10/8/4 MSa/s, up to ~27 628 samples.
@@ -356,7 +361,7 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   `0x2f07ffbc` in group B. Use the registers: `CACHE_SYNC_MAP_REG` = 16, `CACHE_SYNC_ADDR_REG`, `CACHE_SYNC_SIZE_REG`,
   then `CACHE_SYNC_CTRL_REG` = 1 (invalidate) or 4 (write back, twice: erratum), and wait for `CACHE_SYNC_DONE`. [HW]
 - **Filtering on core 1**: core 0 unpacks to 16 bits in internal RAM, the odd and the even samples apart, 57 700 cycles
-  per half. Core 1 decimates with halfbands (section 7.1): from 20 MSa/s to 10, 5 and 2.5, from 16 to 1. Two halves in
+  per half. Core 1 decimates with halfbands (section 7.1): from 20 MSa/s to 10, 5, 2.5 and 1.25. Two halves in
   internal RAM are enough, if core 1 never does anything else for more than about 0.2 ms at a time. [HW]
 - With the CIC and halfbands of the C5 (C5 §8) core 0 filters alone, 83 500 cycles per half at 20 MSa/s: enough for
   decimation by 60 and more. [HW]
