@@ -98,13 +98,14 @@ void s31_filter(uint32_t code)
     for (uint32_t k = 0; k < 2; k++) analog_set(S31_FILTER_BLOCK, S31_FILTER_REG_I + k, S31_FILTER_MASK, code);
 }
 
-/* gain index, reported as relative cdB = index x 100 */
+/* Gain index, reported as relative cdB = index x 100. By register: during a stream no function of the ROM is safe
+ * (§3.7). */
 espiq_err_t s31_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb)
 {
     (void)sid;
     const int index = (cdb + 50) / 100;
     if (index < 0 || index > S31_GAIN_INDEX_MAX) return ESPIQ_ERR_RANGE;
-    phy_force_rx_gain(!automatic, index);
+    reg_set(S31_GAIN_REG, S31_GAIN_MASK, (uint32_t)index << S31_GAIN_INDEX_S | (automatic ? 0 : S31_GAIN_FORCE));
     *actual_cdb = index * 100;
     return ESPIQ_OK;
 }

@@ -20,26 +20,32 @@ static int failures;
 static SoapySDR::Device *dev;
 static SoapySDR::Stream *stream;
 static double rate;
+static size_t mean_of = 1;                   /* a fast profile: so many samples become one, rate is the one behind it */
 
 struct Line { double hz, db; };              /* the strongest one, against the LO */
 
 static Line measure()
 {
     static const size_t N = 2048;
-    std::vector<std::complex<float>> x(N), junk(4096);
+    std::vector<std::complex<float>> x(N), raw(N * mean_of), junk(4096);
     int flags;
     long long t;
     void *p[] = {junk.data()};
     /* what was still on its way, 0.7 s; then N samples in a row */
-    for (double left = 0.7 * rate; left > 0;) {
+    for (double left = 0.7 * rate * double(mean_of); left > 0;) {
         const int n = dev->readStream(stream, p, junk.size(), flags, t, 1000000);
         if (n < 0 && n != SOAPY_SDR_OVERFLOW) { std::printf("FAIL  no samples: %d\n", n); std::exit(1); }
         left -= n > 0 ? n : 0;
     }
-    for (size_t have = 0; have < N;) {
-        p[0] = x.data() + have;
-        const int n = dev->readStream(stream, p, N - have, flags, t, 1000000);
+    for (size_t have = 0; have < raw.size();) {
+        p[0] = raw.data() + have;
+        const int n = dev->readStream(stream, p, raw.size() - have, flags, t, 1000000);
         have = n > 0 ? have + static_cast<size_t>(n) : 0;
+    }
+    for (size_t i = 0; i < N; i++) {
+        std::complex<double> sum = 0;
+        for (size_t k = 0; k < mean_of; k++) sum += std::complex<double>(raw[i * mean_of + k]);
+        x[i] = std::complex<float>(sum / double(mean_of));
     }
     std::complex<double> mean = 0;
     for (const auto &v : x) mean += std::complex<double>(v) / double(N);
@@ -71,8 +77,11 @@ int main(int argc, char **argv)
     dev = SoapySDR::Device::make(SoapySDR::Kwargs{{"driver", "espiq"}, {"port", argv[1]}});
     for (const double r : dev->listSampleRates(SOAPY_SDR_RX, 0))
         if (r < 160e3 && r > rate) rate = r;
+    if (rate == 0) rate = dev->listSampleRates(SOAPY_SDR_RX, 0).front();
     dev->setSampleRate(SOAPY_SDR_RX, 0, rate);
     rate = dev->getSampleRate(SOAPY_SDR_RX, 0);
+    if (rate > 160e3) mean_of = static_cast<size_t>(std::ceil(rate / 160e3));
+    rate /= double(mean_of);
     const double gain = argc > 3 ? std::atof(argv[3]) : 50;
     dev->setGain(SOAPY_SDR_RX, 0, gain);
     if (!dev->hasFrequencyCorrection(SOAPY_SDR_RX, 0)) { std::printf("FAIL  no correction\n"); return 1; }

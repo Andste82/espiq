@@ -12,12 +12,15 @@
 #define S31_RF_SRAM_START     0x2f040000
 #define S31_RF_SRAM_END       0x2f07f170   /* data of the ROM from here on; never write */
 
+#define S31_GROUP_A           0x2f040000u
 #define S31_GROUP_B           0x2f060000u
 #define S31_GROUP_B_WORDS     27628u       /* up to what the ROM may use */
 
 /* §2.3 owner of the RF-SRAM [HW]; 0 = the CPU */
 #define S31_GATE_REG          0x20586114u
-#define S31_GATE_B            0xff000000u  /* the radio writes group B */
+#define S31_GATE_A            0x00ff0000u  /* the radio writes group A */
+#define S31_GATE_B            0xff000000u
+#define S31_GATE_BOTH         0xffff0000u
 
 /* §3.3, §3.6 dump engine [HW] */
 #define S31_DUMP_CTRL_REG     0x20109004u
@@ -31,6 +34,10 @@
 #define S31_DUMP_SOURCE_IQ    (3u << 17)
 #define S31_DUMP_DIVIDER_S    21
 #define S31_DUMP_POINTER      0x1ffffu     /* read: words written */
+/* §3.7 bank rotation [HW]: the ring has two halves, the first one in group A, the second one in group B */
+#define S31_HALF              8192u
+#define S31_HALF_A            S31_GROUP_A
+#define S31_HALF_B            (S31_GROUP_B + 4u * S31_HALF)
 #define S31_PLAY_REG          0x2010900cu
 #define S31_PLAY_RUN          (1u << 31)
 #define S31_LANES_REG         0x20109018u
@@ -89,7 +96,12 @@
 #define S31_FILTER_30MHZ      16u
 #define S31_FILTER_13MHZ      60u
 
-#define S31_GAIN_INDEX_MAX    71           /* §6.5 */
+/* §6.5 gain [HW] */
+#define S31_GAIN_REG          0x2010702cu
+#define S31_GAIN_MASK         0xff800000u
+#define S31_GAIN_INDEX_S      24
+#define S31_GAIN_FORCE        (1u << 23)
+#define S31_GAIN_INDEX_MAX    71
 
 /* §3.7, §7 cache of the PSRAM: IDF names, soc/cache_reg.h. Lines of 64 bytes [HW] */
 #define S31_CACHE_LINE        64u

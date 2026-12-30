@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+ *
+ * The receiver's loop on core 0: gap-free capture by exchanging the two groups of the RF-SRAM
+ * (docs/HARDWARE-ACCESS-ESP32S31.md §3.7). It packs every half of the ring straight into a block of the transport.
+ *
+ * A half lasts 131 072 cycles at 20 MSa/s, packing it 95 000 to 108 000. Interrupts are masked, apart from a moment
+ * behind each half: FreeRTOS counts its time on this core.
+ */
+#include "chip_regs.h"
+#include "espiq/platform.h"
+#include "rx.h"
+
+#define OVERLAP       128u     /* words before the end of a half from which on the engine writes both groups */
+#define SAFETY        32u      /* words: a half has to be packed so long before the overlap */
+#define WINDOW_CYCLES 8000u    /* interrupts only if so much time is left: they take up to 2000 */
+#define GATE_CYCLES   64u      /* until the CPU can read a group it got back */
+
+static inline __attribute__((always_inline)) void set_gate(uint32_t owner)
+{
+    __asm__ volatile("fence rw,rw" ::: "memory");
+    reg_write(S31_GATE_REG, owner);
+    __asm__ volatile("fence rw,rw" ::: "memory");
+}
+
+static inline __attribute__((always_inline)) uint32_t position(void)
+{
+    return reg_read(S31_DUMP_MODE_REG) & (2u * S31_HALF - 1u);
+}
+
+/* Raw words, I in bits 19:10 and Q in 9:0, to ci8: the upper eight bits of each. Rounding would need a saturation, and
+ * there is no time for it; the difference is a DC offset of 0.4 steps. */
+static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci8(uint32_t *restrict to, const uint32_t *restrict from)
+{
+    for (uint32_t k = 0; k < S31_HALF; k += 4, from += 4, to += 2) {
+        const uint32_t a = from[0], b = from[1], c = from[2], d = from[3];
+        to[0] = (a >> 12 & 0xffu) | (a << 6 & 0xff00u) | (b << 4 & 0xff0000u) | b << 22 >> 24 << 24;
+        to[1] = (c >> 12 & 0xffu) | (c << 6 & 0xff00u) | (d << 4 & 0xff0000u) | d << 22 >> 24 << 24;
+    }
+}
+
+/* One capture: *index is that of its first sample, *at the time of it; both move on with every half. Ends when the
+ * control task wants something, or if a half was not packed in time. Interrupts masked, the gate closed at the end. */
+static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, bool first)
+{
+    const s31_rx_cfg_t cfg = s31_rx_cfg;
+    const uint32_t half_cycles = S31_HALF * cfg.cycles;
+    const uint32_t in_time = half_cycles - (OVERLAP + SAFETY) * cfg.cycles;
+    uint32_t state = espiq_irq_mask();
+    reg_write(S31_DUMP_MODE_REG, cfg.mode);
+    reg_write(S31_DUMP_CTRL_REG, cfg.ctrl | S31_DUMP_RESET);
+    reg_write(S31_DUMP_CTRL_REG, cfg.ctrl);
+    set_gate(S31_GATE_A);
+    reg_write(S31_DUMP_CTRL_REG, cfg.ctrl | S31_DUMP_RUN);
+    const uint32_t begin = espiq_cycles();
+    if (!first) *index += (begin - *at) / cfg.cycles;      /* the index is time */
+    *at = begin;
+    for (bool second = false;; second = !second) {
+        const uint32_t near = (second ? 2u : 1u) * S31_HALF - OVERLAP;
+        uint32_t p;
+        while (p = position(), p < near && (p >= S31_HALF) == second) {
+            if (s31_rx_end || s31_rx_holds != number) goto out;
+            if (espiq_cycles() - *at > 2u * half_cycles) { s31_rx_failed = true; goto out; }
+        }
+        set_gate(S31_GATE_BOTH);
+        while ((position() >= S31_HALF) == second)
+            if (espiq_cycles() - *at > 2u * half_cycles) { s31_rx_failed = true; goto out; }
+        set_gate(second ? S31_GATE_A : S31_GATE_B);
+        *at += half_cycles;
+        for (const uint32_t t = espiq_cycles(); espiq_cycles() - t < GATE_CYCLES;) { }
+
+        espiq_block_t *b = espiq_spsc_take(&s31_rx_empty);
+        if (b) pack_ci8((uint32_t *)(void *)(b + 1), (const uint32_t *)(second ? S31_HALF_B : S31_HALF_A));
+        const uint32_t busy = espiq_cycles() - *at;
+        const bool late = busy > in_time;
+        if (b) {
+            b->index = *index;
+            b->first = (uint16_t)number;
+            b->n = late ? 0 : S31_HALF;
+            espiq_spsc_put(&s31_rx_full, b);
+        }
+        *index += S31_HALF;
+        s31_rx_stats.harvests++;
+        s31_rx_stats.cycles_busy += busy;
+        s31_rx_stats.cycles_total += half_cycles;
+        if (busy > s31_rx_stats.cycles_max) s31_rx_stats.cycles_max = busy;
+        if (late) {
+            s31_rx_stats.overruns = ++s31_rx_overruns;
+            break;
+        }
+        if (busy + WINDOW_CYCLES < in_time) {
+            espiq_irq_restore(state);
+            __asm__ volatile("nop\nnop\nnop\nnop\nnop\nnop\nnop\nnop");
+            state = espiq_irq_mask();
+        }
+    }
+out:
+    reg_write(S31_DUMP_CTRL_REG, cfg.ctrl);
+    set_gate(0);
+    espiq_irq_restore(state);
+}
+
+void ESPIQ_HOT s31_rx_loop(void)
+{
+    uint32_t index = 0, at = 0;
+    bool first = true;
+    while (!s31_rx_end && !s31_rx_failed) {
+        const uint32_t number = s31_rx_holds;
+        if (number & 1u) {
+            s31_rx_paused = number;
+            continue;
+        }
+        if (number != 0 && number == s31_rx_paused + 1u) {             /* just tuned */
+            const uint32_t t = espiq_cycles();
+            while (espiq_cycles() - t < S31_SETTLE_US * (ESPIQ_CYCLES_PER_MS / 1000u) && !s31_rx_end) { }
+            s31_rx_paused = number;
+        }
+        rotate(number, &index, &at, first);
+        first = false;
+    }
+}

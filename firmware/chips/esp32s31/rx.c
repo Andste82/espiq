@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * ESP32-S31 receive engine: snapshots with the dump engine into group B of the RF-SRAM
- * (docs/HARDWARE-ACCESS-ESP32S31.md §3.6).
+ * ESP32-S31 receive engine, the side of the control task on core 1 (docs/HARDWARE-ACCESS-ESP32S31.md §3). Snapshots:
+ * the dump engine writes into group B of the RF-SRAM. Continuous streams: the loop in rx_loop.c owns core 0; here it is
+ * started, stopped and supplied with blocks.
  */
 #include "s31.h"
 #include "chip_regs.h"
+#include "rx.h"
 #include "esp_rom_sys.h"
 #include "espiq/platform.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
-#define SETTLE_US     1000u     /* after a change of the filter, the gain or the frequency */
 #define SKIP          256u      /* words until the engine has settled (§3.6) */
 #define LIMIT_CYCLES  (10u * ESPIQ_CYCLES_PER_MS)      /* 27 300 words at 16 MSa/s take 1.7 ms */
 #define WATCHDOG_MS   1000u
@@ -79,7 +82,7 @@ static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint
     if (n < 1 || n > p->max_samples || !set_rate(p->native_hz)) return ESPIQ_ERR_ARG;
     s31_filter(p->native_hz == 80000000u ? S31_FILTER_54MHZ : p->native_hz == 40000000u ? S31_FILTER_30MHZ
                                                                                        : S31_FILTER_13MHZ);
-    esp_rom_delay_us(SETTLE_US);
+    esp_rom_delay_us(S31_SETTLE_US);
     /* A chip that hangs with an open gate cannot even start again, except after this reset (§2.3). */
     espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_RTC);
     const bool done = capture(n + SKIP);
@@ -88,7 +91,108 @@ static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint
     return done ? ESPIQ_OK : ESPIQ_ERR_HW;
 }
 
+/* ---------- continuous streams (§3.7) ---------- */
+
+#define LOOP_LIMIT_CYCLES (3u * ESPIQ_CYCLES_PER_MS)       /* the loop reacts within one half, 0.5 ms, plus settling */
+
+s31_rx_cfg_t s31_rx_cfg;
+espiq_spsc_t s31_rx_empty, s31_rx_full;
+volatile bool s31_rx_running, s31_rx_end, s31_rx_failed;
+volatile uint32_t s31_rx_holds, s31_rx_paused, s31_rx_overruns;
+espiq_rx_stats_t s31_rx_stats;
+static void *empty_slots[S31_RX_EMPTY], *full_slots[S31_RX_FULL];
+static TaskHandle_t loop_task;
+
+static void loop_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        s31_rx_loop();
+        s31_rx_running = false;
+    }
+}
+
+static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_t *cfg)
+{
+    /* The highest priority: otherwise the tick gives the core to another task (§3.7). */
+    if (!loop_task && xTaskCreatePinnedToCore(loop_main, "rotation", 3072, NULL, configMAX_PRIORITIES - 1, &loop_task,
+                                              0) != pdPASS)
+        return ESPIQ_ERR_NO_RESOURCE;
+    if (s31_rx_running) return ESPIQ_ERR_STATE;
+    if (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF || !set_rate(p->native_hz))
+        return ESPIQ_ERR_NOT_SUPPORTED;
+    s31_filter(S31_FILTER_13MHZ);
+    esp_rom_delay_us(S31_SETTLE_US);
+    s31_rx_cfg = (s31_rx_cfg_t){.ctrl = reset_ctrl | S31_DUMP_RING | 2u * S31_HALF, .mode = reg_read(S31_DUMP_MODE_REG),
+                                .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz};
+    espiq_spsc_init(&s31_rx_empty, empty_slots, S31_RX_EMPTY);
+    espiq_spsc_init(&s31_rx_full, full_slots, S31_RX_FULL);
+    s31_rx_holds = s31_rx_paused = s31_rx_overruns = 0;
+    s31_rx_failed = s31_rx_end = false;
+    s31_rx_stats = (espiq_rx_stats_t){0};
+    s31_rx_running = true;
+    espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_RTC);
+    xTaskNotifyGive(loop_task);
+    return ESPIQ_OK;
+}
+
+static bool rx_give(espiq_block_t *b) { return espiq_spsc_put(&s31_rx_empty, b); }
+static espiq_block_t *rx_take(void) { return espiq_spsc_take(&s31_rx_full); }
+
+static bool wait_loop(uint32_t number)
+{
+    const uint32_t t0 = espiq_cycles();
+    while (s31_rx_running && s31_rx_paused != number)
+        if (espiq_cycles() - t0 > LOOP_LIMIT_CYCLES) return false;
+    return true;
+}
+
+/* The PHY library uses data of the ROM in group B: it may only run while the loop has closed the gate. */
+static uint16_t rx_hold(bool on)
+{
+    const uint32_t number = s31_rx_holds + 1u;
+    atomic_thread_fence(memory_order_seq_cst);     /* off: after the last access to the radio */
+    s31_rx_holds = number;
+    if (on && !wait_loop(number)) s31_rx_failed = true;
+    atomic_thread_fence(memory_order_seq_cst);
+    return (uint16_t)number;
+}
+
+static espiq_err_t rx_status(uint32_t *overruns)
+{
+    *overruns = s31_rx_overruns;
+    espiq_watchdog_feed();
+    return s31_rx_failed ? ESPIQ_ERR_HW : ESPIQ_OK;
+}
+
+/* If the loop does not end, the gate may be open: then only the watchdog helps (§2.3). */
+static void rx_stop(void)
+{
+    s31_rx_end = true;
+    while (s31_rx_running) { }
+    espiq_watchdog_stop();
+}
+
+static espiq_block_t *rx_reclaim(void)
+{
+    espiq_block_t *b = espiq_spsc_take(&s31_rx_full);
+    return b ? b : espiq_spsc_take(&s31_rx_empty);
+}
+
+static const espiq_rx_frames_t frames = {
+    .start = rx_start,
+    .give = rx_give,
+    .take = rx_take,
+    .hold = rx_hold,
+    .status = rx_status,
+    .stop = rx_stop,
+    .reclaim = rx_reclaim,
+};
+
 const espiq_rx_engine_t s31_rx_engine = {
-    .mirrored = true,          /* Q lies in bits 9:0 (§4) */
+    .mirrored = true,          /* Q lies in bits 9:0 (§4); for snapshots */
     .snapshot = s31_snapshot,
+    .stats = &s31_rx_stats,
+    .frames = &frames,
 };

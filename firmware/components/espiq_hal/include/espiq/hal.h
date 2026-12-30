@@ -129,7 +129,7 @@ typedef struct {
 
 /* A receiver that filters by itself, on another core: it writes finished samples straight into the payload of blocks,
  * and only pointers to blocks pass between the cores. All functions are called from the control task and never wait,
- * apart from stop().
+ * apart from stop() and, on a chip that needs it, hold(true).
  *
  * The engine sets in every block: index = low 32 bits of the first sample's index since start(), n = samples (0 is
  * allowed, frame_samples at most), first = the number of hold() that was valid for all of them. It leaves next and
