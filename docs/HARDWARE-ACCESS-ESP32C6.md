@@ -438,11 +438,12 @@ and any output period is possible. One or two halfbands follow.
 |---|---|---|---|---|
 | 78.125 kSa/s | 62.5 kHz | ci16, ci8 | 512 | 60 % |
 | 156.25 kSa/s | 93.75 kHz | ci16, ci8 | 512 | 55 % |
-| 312.5 kSa/s | 187.5 kHz | ci8 | 256 | 72 % |
+| 208.333 kSa/s | 125 kHz | ci16, ci8 | 384 | 62 % |
+| 312.5 kSa/s | 187.5 kHz | ci8 | 256 | 71 % |
 | 400 kSa/s | 240 kHz | ci8 | 200 | 84 % |
 
 - No sample is missing: 400 kSa/s checked over one minute, the others over 5 s. [HW]
-- Droop at the band edge at most 1 dB up to 156.25 kSa/s, 2 dB above. Rejection of folding signals 27 dB or better;
+- Droop at the band edge at most 1 dB up to 208.333 kSa/s, 2 dB above. Rejection of folding signals 27 dB or better;
   the noise hid more. [HW]
 - **USB decides the highest rate, not the filter.** The FIFO holds one packet, so the next one can only be written when
   the CPU looks after the host has fetched the last. Looking costs ≈ 90 cycles, because it reads a register. The
@@ -498,9 +499,8 @@ when the FIFO is read until the status bit says it is empty. [HW]
 | `[27:20]` | repeat count on the C5; no effect on the length of a single pass here, keep 0 | [HW] |
 | 14, 16, 17 | no effect on the rate, nor have the dividers of 3.1: nothing is slower than 40 MSa/s | [HW] |
 
-- Word: I `[9:0]`, Q `[19:10]`. A tone comes out on the expected side. Its image is 26 dB down, the carrier 36 dB for
-  amplitude 100. [HW] `zsdr` reports 37 to 40 dB for the image: another chip. Whether it can be corrected in the samples
-  is [Open].
+- Word: I `[9:0]`, Q `[19:10]`. A tone comes out on the expected side. The carrier is 36 dB down for
+  amplitude 100. [HW]
 - Needed: clocks as in 3.2 step 1, block 2 given to the engine (owner `[11:8]` = 4), chain on (10.1). Without the clocks
   "done" comes on time, but nothing is radiated. [Ref+M]
 - No Espressif code uses this register. [RE]
@@ -518,8 +518,22 @@ when the FIFO is read until the status bit says it is empty. [HW]
 | Third order, two tones | −49 dBc | −48 dBc | −48 dBc | −44 dBc | −37 dBc | −32 dBc | −24 dBc |
 | Carrier | −25 dBc | −37 dBc | −43 dBc | −46 dBc | −49 dBc | −53 dBc | −59 dBc |
 
-The image stays at −25 to −27 dBc at every amplitude. ESPIQ uses 150 for full scale: the filter of 10.4 can overshoot
-to 306, which is then still clean and needs no limiter.
+ESPIQ uses 150 for full scale: the filters of 10.4 can overshoot to 306, which is then still clean.
+
+**Mirror image: −26 dBc, ≈ −48 dBc with the PHY's own correction**, which its calibration leaves switched to other
+values. After every channel setup, in `0x600a0450`: [HW]
+
+| Bits | Content | Tag |
+|---|---|---|
+| `[5:0]` | amplitude, bits `[12:7]` of the 16-bit word at `phy_param + 0xd0` | [RE] |
+| `[12:6]` | phase, bits `[6:0]` of the same word | [RE] |
+| 13 | 1 = correction on | [RE] |
+| 14 | 0; with 1 the two values have no effect | [HW] |
+
+- Amplitude 75, 2447 MHz: −48 to −56 dBc. [HW] The error itself hardly changes from 2300 to 2480 MHz; at 2000 and
+  2700 MHz ≈ −35 dBc is left, calculated from it.
+- **The correction rounds to whole DAC steps.** With an amplitude of 3 the image is at −19 instead of −25 dBc. [HW]
+  So it helps from an amplitude of ≈ 7 on, calculated.
 
 ### 10.3 DC register `0x600a0444`
 
@@ -542,8 +556,9 @@ only 4 CPU cycles. All values [HW].
 
 | Rate | Formats | Words per sample | Interpolation | Load of the interrupt |
 |---|---|---|---|---|
-| 78.125 kSa/s | ci16, ci8 | 512 | two halfbands, ramps of 4 steps | 61 % (ci16) |
-| 156.25 kSa/s | ci16, ci8 | 256 | the same | 85 % (ci16) |
+| 78.125 kSa/s | ci16, ci8 | 512 | two halfbands, ramps of 4 steps | 54 % (ci16) |
+| 156.25 kSa/s | ci16, ci8 | 256 | the same | 73 % (ci16) |
+| 208.333 kSa/s | ci16, ci8 | 192 | the same | 85 % (ci16) |
 | 312.5 kSa/s | ci8 | 128 | one halfband, ramps of 4 steps | 70 % |
 | 400 kSa/s | ci8 | 100 | the same, steps of 12 and 13 words | 83 % |
 | 416.7 kSa/s | ci8 | 96 | the same | 85 % |
@@ -551,6 +566,9 @@ only 4 CPU cycles. All values [HW].
 - **The filter of the C5 is too slow here**: 341 cycles per sample at 96 words, of 384. One halfband with ramps between
   its outputs takes 240, with both rails in one word. Calculated at full scale: nothing above −66 dB in the band;
   images −38 dB for a tone at 0.1 of the rate, −28 dB at 0.3, −23 dB at 0.4.
+- **16 bits do not fit into a word with both rails**, so the first halfband takes them one by one. Its output, limited
+  to an amplitude of 200, does fit, and the second one with 4 coefficients (19 and −3 of 32) serves both at once.
+  Calculated at full scale: nothing above −69 dB in the band; images −44 dB at 0.1 of the rate, −32 dB at 0.4.
 - **Overlap at least 768 words.** The interrupt can be 500 words late, because the control task masks interrupts while
   it reads a packet. ESPIQ uses 896.
 - **USB**: 16.6 cycles per byte with the packet's length from its register, 28 when asking before every byte. The port
@@ -558,7 +576,7 @@ only 4 CPU cycles. All values [HW].
 - **The interrupt has to take every packet**, also the end and the head of a frame, and leave those to the task in a
   small queue. Waiting for the task instead costs 0.1 ms per frame, 5 % at 400 kSa/s. Shorter interrupts do not cure
   that and cost 5 % CPU.
-- Weak spot: a stream of nothing but −1 runs at 400, not at 416.7 kSa/s.
+- Weak spot: a stream of nothing but −1 runs at 800 kB/s, not at 833 (416.7 kSa/s in ci8, 208.3 in ci16).
 - 98 KB of buffers hold 58 ms at 400 kSa/s.
 - Works from 1845 to 2875 MHz, below 2210 MHz with the 5/6 divider (6.3).
 
@@ -598,12 +616,12 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | Retune time | 0.26 ms for a small step; 3 ms to settle after a full setup | §6.2 [HW] |
 | Raw sample format | 10-bit signed I/Q, spectrum not mirrored | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/26.67/16 MSa/s | §3.2, §5 [HW] |
-| RX stream | 78.125 and 156.25 kSa/s in ci16 and ci8, 312.5 and 400 kSa/s in ci8 | §8.3 [HW] |
+| RX stream | 78.125, 156.25 and 208.333 kSa/s in ci16 and ci8, 312.5 and 400 kSa/s in ci8 | §8.3 [HW] |
 | RX gain | 0.9 dB per step from index 53 to 79, manual or AGC | §7.1 [HW] |
 | RX analog bandwidth | 12 to 54 MHz | §7.2 [Ref+M] |
 | TX loop | ≤ 16 383 samples at 80 or 40 MSa/s | §10.2 [HW] |
-| TX stream | 78.125 and 156.25 kSa/s in ci16 and ci8, 312.5, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
-| TX purity | carrier −36 dBc, image −26 dBc | §10.2 [HW] |
+| TX stream | 78.125, 156.25 and 208.333 kSa/s in ci16 and ci8, 312.5, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
+| TX purity | carrier −36 dBc, image ≈ −48 dBc | §10.2 [HW] |
 | Duplex | half duplex; both at once not tested | [Open] |
 | Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip | §9 [HW] |
 
@@ -624,11 +642,10 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 1. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
 2. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
 3. Rotation of the ring as on the C5: is every sample there? (3.3)
-4. Image of the transmitter: can it be corrected in the samples? (10.2)
-5. Absolute level of the transmitter. (10.2)
-6. Gain steps below index 40; how often a forced gain gets lost. (7.1)
-7. Which watchdog reset stops the transmitter. (2.5)
-8. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
-9. Who sets `phy_param[423]`, the unit of the offset. (6.2)
-10. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
-11. Full duplex. (12)
+4. Absolute level of the transmitter. (10.2)
+5. Gain steps below index 40; how often a forced gain gets lost. (7.1)
+6. Which watchdog reset stops the transmitter. (2.5)
+7. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
+8. Who sets `phy_param[423]`, the unit of the offset. (6.2)
+9. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
+10. Full duplex. (12)

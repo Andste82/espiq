@@ -48,6 +48,9 @@
 #define C6_TX_TONE_I_REG      0x600a0420
 #define C6_TX_TONE_Q_REG      0x600a0424
 #define C6_TX_TONE            0x00040000
+#define C6_TX_IQ_REG          0x600a0450
+#define C6_TX_IQ_MASK         0x00007fff
+#define C6_TX_IQ_ON           0x00002000   /* values [5:0] and [12:6]; bit 14 would switch to others */
 #define C6_TX_BACKOFF         84           /* of the vendor's tone while the chain goes on, quarter dB */
 #define C6_SETUP_CHANNEL_MHZ  2412         /* §6.2: any Wi-Fi channel; the PLL is moved afterwards */
 

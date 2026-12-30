@@ -32,8 +32,7 @@
 #define OVERLAP_WORDS  896u          /* at least; 22 us */
 #define OVERLAP_MOST   1024u
 #define EARLY_WORDS    64u           /* the hand-off is due this far into the overlap: it only ever comes later */
-#define PULL_SAMPLES   8u            /* per piece on the slow way */
-#define FAST_WORDS     128u          /* per sample: up to here c6_tx_fast() */
+#define FAST_WORDS     128u          /* per sample: up to here c6_tx_fast(), ci8 only */
 
 static gptimer_handle_t timer;
 static bool timer_on, chain_on, loop_playing;
@@ -51,7 +50,7 @@ static struct {
     int64_t lead;                    /* cycles until the engine reaches the end of what is written */
     bool stream;
     c6_tx_filter_t filter;
-    int32_t point;                   /* the last one, on the slow way */
+    c6_tx_wide_t wide;
     uint32_t shared[OVERLAP_MOST];   /* the end of the last segment, for the other block */
 } st;
 
@@ -100,6 +99,8 @@ static espiq_err_t c6_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_
     reg_set(C6_TX_TONE_I_REG, C6_TX_TONE, 0);
     reg_set(C6_TX_TONE_Q_REG, C6_TX_TONE, 0);
     c6_set_pll(&lo);
+    const uint32_t iq = (uint32_t)phy_param[C6_PHY_TX_IQ + 1u] << 8 | phy_param[C6_PHY_TX_IQ];
+    reg_set(C6_TX_IQ_REG, C6_TX_IQ_MASK, C6_TX_IQ_ON | (iq & 0x7fu) << 6 | (iq >> 7 & 0x3fu));
     return ESPIQ_OK;
 }
 
@@ -170,25 +171,13 @@ static bool c6_loop_done(void) { return loop_over; }
 static void ESPIQ_HOT make(uint32_t n, uint32_t *words)
 {
     const espiq_tx_source_t *s = &st.source;
-    if (st.sample_words <= FAST_WORDS) {
-        while (n) {
-            uint32_t k;
-            const void *in = s->span(s->ctx, n, &k);
-            c6_tx_fast(&st.filter, in, k, *s->gain, st.sample_words / 4u, s->relay, words);
-            words += k * st.sample_words;
-            n -= k;
-        }
-        return;
-    }
     while (n) {
-        int32_t points[1 + PULL_SAMPLES * ESPIQ_TX_UP];
-        const uint32_t k = n < PULL_SAMPLES ? n : PULL_SAMPLES;
-        points[0] = st.point;
-        s->pull(s->ctx, k, points + 1);
-        st.point = points[k * ESPIQ_TX_UP];
-        if (s->relay) s->relay();
-        c6_tx_ramps(points, k * ESPIQ_TX_UP, st.sample_words / (4u * ESPIQ_TX_UP), words);
-        if (s->relay) s->relay();
+        uint32_t k;
+        const void *in = s->span(s->ctx, n, &k);
+        if (st.sample_words <= FAST_WORDS)
+            c6_tx_fast(&st.filter, in, k, *s->gain, st.sample_words / 4u, s->relay, words);
+        else
+            c6_tx_wide(&st.wide, in, s->format, k, *s->gain, RAW_LIMIT, st.sample_words / 16u, s->relay, words);
         words += k * st.sample_words;
         n -= k;
     }

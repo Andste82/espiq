@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md) */
 #include "tx_filter.h"
 
+#include <string.h>
+
 #include "espiq/platform.h"
+#include "espiq/proto.h"
 
 /* One word holds both rails, I + Q * 2^16, so one operation serves both. The halfband is that of espiq_tx_interp8():
  * the sample in the middle has 114, and the sum of all products stays below 2^15. */
@@ -75,8 +78,73 @@ void ESPIQ_HOT c6_tx_fast(c6_tx_filter_t *f, const int8_t *in, uint32_t n, int32
     }
 }
 
-void ESPIQ_HOT c6_tx_ramps(const int32_t *points, uint32_t n, uint32_t hold, uint32_t *words)
+/* ---------- 16 bits: more than a packed product can hold, so the first halfband takes one rail at a time ---------- */
+
+enum { HISTORY = 2 * C6_TX_SIDE - 1 };
+
+
+static const int16_t hb_sharp[C6_TX_SIDE] = {5161, -1580, 796, -431, 223, -118};    /* Q13, that of espiq_tx_interp() */
+
+static inline __attribute__((always_inline)) int32_t rail(int32_t v, int32_t gain, int32_t limit)
 {
-    if (hold == 16) for (; n; n--, points++) words = ramp(points[0], points[1], 16, 16, words);
-    else for (; n; n--, points++) words = ramp(points[0], points[1], 32, 32, words);
+    v = (v * gain + (1 << 18)) >> 19;
+    return __builtin_expect((uint32_t)(v + limit) > 2u * (uint32_t)limit, 0) ? (v < 0 ? -limit : limit) : v;
+}
+
+static inline __attribute__((always_inline)) void wide(c6_tx_wide_t *f, const int16_t *x, uint32_t n, int32_t gain,
+                                                       int32_t limit, uint32_t hold, void (*relay)(void),
+                                                       uint32_t *w)
+{
+    int32_t y0 = f->y[0], y1 = f->y[1], y2 = f->y[2], last = f->last;
+    limit *= 2;                                                    /* y is raw x 2 */
+    for (const int16_t *c = x + 2 * (C6_TX_SIDE - 1), *const end = c + 2 * n; c < end; c += 2) {
+        int32_t i = 4096, q = 4096;
+#pragma GCC unroll 8
+        for (int k = 0; k < (int)C6_TX_SIDE; k++) {
+            i += hb_sharp[k] * (c[-2 * k] + c[2 + 2 * k]);
+            q += hb_sharp[k] * (c[1 - 2 * k] + c[3 + 2 * k]);
+        }
+        const int32_t fresh[2] = {rail(c[0], gain, limit) + rail(c[1], gain, limit) * 65536,
+                                  rail(i >> 13, gain, limit) + rail(q >> 13, gain, limit) * 65536};
+        /* The second halfband, 19 and -3 of 32, serves both rails at once: |sum| <= 44 * 2 * limit < 2^15. */
+        for (uint32_t k = 0; k < 2; k++) {
+            const int32_t y3 = fresh[k], a = 32 * y1, b = 19 * (y1 + y2) - 3 * (y0 + y3);
+            w = ramp(last, a, hold, hold, w);
+            w = ramp(a, b, hold, hold, w);
+            last = b;
+            y0 = y1;
+            y1 = y2;
+            y2 = y3;
+        }
+        if (relay) relay();
+    }
+    f->y[0] = y0;
+    f->y[1] = y1;
+    f->y[2] = y2;
+    f->last = last;
+}
+
+void ESPIQ_HOT c6_tx_wide(c6_tx_wide_t *f, const void *in, uint8_t format, uint32_t n, int32_t gain, int32_t limit,
+                          uint32_t hold, void (*relay)(void), uint32_t *words)
+{
+    const uint8_t *from = in;
+    while (n) {
+        const uint32_t k = n < C6_TX_BLOCK ? n : C6_TX_BLOCK;
+        int16_t x[2 * (HISTORY + C6_TX_BLOCK)], *const fresh = x + 2 * HISTORY;
+        memcpy(x, f->x, sizeof f->x);
+        if (!in) {
+            memset(fresh, 0, 4u * k);
+        } else if (format == ESPIQ_FMT_CI8) {
+            for (uint32_t v = 0; v < 2 * k; v++) fresh[v] = (int16_t)((int8_t)*from++ * 256);
+        } else {
+            memcpy(fresh, from, 4u * k);
+            from += 4u * k;
+        }
+        if (hold == 12) wide(f, x, k, gain, limit, 12, relay, words);
+        else if (hold == 16) wide(f, x, k, gain, limit, 16, relay, words);
+        else wide(f, x, k, gain, limit, 32, relay, words);
+        memcpy(f->x, x + 2 * k, sizeof f->x);
+        words += 16u * hold * k;
+        n -= k;
+    }
 }
