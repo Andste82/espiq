@@ -986,19 +986,22 @@ on. No recalibration during capture. [Ref]
 
 | Fact | Tag |
 |---|---|
-| USB-OTG High-Speed, 480 Mbit/s; vendor class possible | [Ref] |
+| USB-OTG High-Speed, 480 Mbit/s, vendor class, own socket | [HW] |
 | Theoretical bulk throughput: 13 packets × 512 B per microframe ≈ 53 MB/s | [Hyp] (USB 2.0 arithmetic) |
-| Measured by the reference (RX direction): 40 MB/s | [Ref+M] |
-| Stream RX takes over the USB PHY; the USB-Serial/JTAG port disappears | [Ref] |
+| Measured chip → PC, bulk IN, no error in the data: 44.8 MB/s (behind a hub, through usbip) | [HW] |
+| PC → chip | [Open] |
+| **The IN endpoint needs a FIFO of at least two packets**: with one packet 36.9 MB/s. TinyUSB: `tud_configure()`, `bm_double_buffered` | [HW] |
+| No gain from a FIFO of five packets, DMA burst length, transfers of 52 instead of 16 KiB, next transfer started in the interrupt | [HW] |
+| USB-Serial/JTAG has its own PHY and socket and keeps working next to High-Speed | [HW] |
 | The USB event task must run at a higher priority than the Wi-Fi task, or the ring starves | [Ref] |
 | Calibration and control work (up to ~100 ms) must not run in a USB callback | [Ref] |
 | Over USB the reference concatenates packets; transfer boundaries need not match packet boundaries | [Ref] |
-| Controller type (DWC2) and its DMA mode on the S31 | [Hyp], check against the IDF |
+| Controller DWC2 at `0x20300000`, FIFO 1024 words, buffer DMA works from internal SRAM | [HW] |
 
-Budget consequences: 40 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
-4-byte words (64 MB/s) do not fit. [Hyp]
+Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
+4-byte words (64 MB/s) and 20 MSa/s 10-bit packed (50 MB/s) do not fit.
 
-→ capability: transport USB HS bulk (vendor class), ~40 MB/s.
+→ capability: transport USB HS bulk (vendor class), ~44 MB/s to the PC.
 
 ---
 
@@ -1045,7 +1048,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | TX power | vendor backoff in 0.25 dB steps, not calibrated in dBm | [Ref] |
 | Spectral orientation | RX snapshot known (section 4); RX stream and TX unknown | [HW]; [Open] |
 | Duplex | half; switching time unknown; full duplex unlikely | [Hyp] |
-| Transport | USB HS bulk, ~40 MB/s measured | [Ref+M] |
+| Transport | USB HS bulk, ~44 MB/s to the PC | [HW] |
 
 ---
 
