@@ -433,18 +433,25 @@ SRAM and can copy registers to memory at any time. [IDF], [HW]
 
 The readings are 48 inputs apart, with 104 across the time stamp, and the running sum is taken as linear in between. A
 second-order CIC on it is the second difference of its integral, so it needs an interpolation only at its own outputs
-and any output period is possible. One or two halfbands follow.
+and any output period is possible. One to four halfbands follow.
 
-| Rate | Usable | Formats | Period of the CIC | CPU load [HW] |
-|---|---|---|---|---|
-| 78.125 kSa/s | 62.5 kHz | ci16, ci8 | 512 | 60 % |
-| 156.25 kSa/s | 93.75 kHz | ci16, ci8 | 512 | 55 % |
-| 208.333 kSa/s | 125 kHz | ci16, ci8 | 384 | 62 % |
-| 312.5 kSa/s | 187.5 kHz | ci8 | 256 | 71 % |
-| 400 kSa/s | 240 kHz | ci8 | 200 | 84 % |
+| Rate, kSa/s | Usable | Formats | Period of the CIC, cycles | Halfbands | Worst fold, calculated | CPU load [HW] |
+|---|---|---|---|---|---|---|
+| 20.833 | 16.7 kHz | ci16, ci8 | 480 | 4 | −44 dB | 62 % |
+| 41.667 | 33.3 kHz | ci16, ci8 | 480 | 3 | −46 dB | 62 % |
+| 62.5 | 50 kHz | ci16, ci8 | 640 | 2 | −38 dB | 55 % |
+| 83.333 | 66.7 kHz | ci16, ci8 | 480 | 2 | −38 dB | 62 % |
+| 125 | 100 kHz | ci16, ci8 | 320 | 2 | −38 dB | 73 % |
+| 166.667 | 100 kHz | ci16, ci8 | 480 | 1 | −31 dB | 56 % |
+| 208.333 | 125 kHz | ci16, ci8 | 384 | 1 | −31 dB | 62 % |
+| 250 | 150 kHz | ci8 | 320 | 1 | −31 dB | 64 % |
+| 333.333 | 200 kHz | ci8 | 240 | 1 | −31 dB | 74 % |
+| 400 | 240 kHz | ci8 | 200 | 1 | −31 dB | 84 % |
 
-- No sample is missing: 400 kSa/s checked over one minute, the others over 5 s. [HW]
-- Droop at the band edge at most 1 dB up to 208.333 kSa/s, 2 dB above. Rejection of folding signals 27 dB or better;
+- **166.667 kSa/s with two halfbands is too slow in ci16.** The load is 81 % in ci8; in ci16 USB needs the rest, the
+  filter falls behind and the ring overruns every 1 to 2 s. Test a rate for several seconds. [HW]
+- No sample is missing: 400 kSa/s checked over one minute, the others over 4 s. [HW]
+- Droop at the band edge at most 0.8 dB (calculated). Rejection of folding signals 27 dB or better;
   the noise hid more. [HW]
 - **USB decides the highest rate, not the filter.** The FIFO holds one packet, so the next one can only be written when
   the CPU looks after the host has fetched the last. Looking costs ≈ 90 cycles, because it reads a register. The
@@ -576,15 +583,22 @@ The hold leaves images at multiples of the write rate. Tone at 50 kHz [HW]:
 Playback at 40 MSa/s with a ring in blocks 1 and 2, handed over in an overlap as on the C5 (C5 §10.9). One word lasts
 only 4 CPU cycles. All values [HW].
 
-| Rate | Formats | Words per sample | Interpolation | Load of the interrupt |
+| Rate, kSa/s | Formats | Words per sample | Interpolation | Load of the interrupt |
 |---|---|---|---|---|
-| 78.125 kSa/s | ci16, ci8 | 512 | two halfbands, ramps of 4 steps | 54 % (ci16) |
-| 156.25 kSa/s | ci16, ci8 | 256 | the same | 73 % (ci16) |
-| 208.333 kSa/s | ci16, ci8 | 192 | the same | 85 % (ci16) |
-| 312.5 kSa/s | ci8 | 128 | one halfband, ramps of 4 steps | 70 % |
-| 400 kSa/s | ci8 | 100 | the same, steps of 12 and 13 words | 83 % |
-| 416.7 kSa/s | ci8 | 96 | the same | 85 % |
+| 20.833 | ci16, ci8 | 1920 | two halfbands, ramps of 4 steps | 58 % (ci16) |
+| 41.667 | ci16, ci8 | 960 | the same | 53 % (ci16) |
+| 62.5 | ci16, ci8 | 640 | the same | 62 % (ci16) |
+| 83.333 | ci16, ci8 | 480 | the same | 65 % (ci16) |
+| 125 | ci16, ci8 | 320 | the same | 64 % (ci16) |
+| 166.667 | ci16, ci8 | 240 | the same | 74 % (ci16) |
+| 208.333 | ci16, ci8 | 192 | the same | 85 % (ci16) |
+| 250 | ci8 | 160 | one halfband, ramps of 4 steps | 64 % |
+| 333.333 | ci8 | 120 | the same | 74 % |
+| 400 | ci8 | 100 | the same, steps of 12 and 13 words | 83 % |
+| 416.667 | ci8 | 96 | the same | 85 % |
 
+- **Unroll the loops that repeat a word.** A plain loop needs more than the 4 cycles of a word: the interrupt then never
+  ends, and USB dies with it.
 - **The filter of the C5 is too slow here**: 341 cycles per sample at 96 words, of 384. One halfband with ramps between
   its outputs takes 240, with both rails in one word. Calculated at full scale: nothing above −66 dB in the band;
   images −38 dB for a tone at 0.1 of the rate, −28 dB at 0.3, −23 dB at 0.4.
@@ -592,7 +606,7 @@ only 4 CPU cycles. All values [HW].
   to an amplitude of 200, does fit, and the second one with 4 coefficients (19 and −3 of 32) serves both at once.
   Calculated at full scale: nothing above −69 dB in the band; images −44 dB at 0.1 of the rate, −32 dB at 0.4.
 - **Overlap at least 768 words.** The interrupt can be 500 words late, because the control task masks interrupts while
-  it reads a packet. ESPIQ uses 896.
+  it reads a packet. ESPIQ uses 896, rounded up to whole samples.
 - **USB**: 16.6 cycles per byte with the packet's length from its register, 28 when asking before every byte. The port
   then takes 917 kB/s, 852 with nothing but `FF` (8.3); looking only every 1600 cycles costs 7 %.
 - **The interrupt has to take every packet**, also the end and the head of a frame, and leave those to the task in a
@@ -638,11 +652,11 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | Retune time | 0.26 ms for a small step; 3 ms to settle after a full setup | §6.2 [HW] |
 | Raw sample format | 10-bit signed I/Q, spectrum not mirrored | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/26.67/16 MSa/s | §3.2, §5 [HW] |
-| RX stream | 78.125, 156.25 and 208.333 kSa/s in ci16 and ci8, 312.5 and 400 kSa/s in ci8 | §8.3 [HW] |
+| RX stream | 20.8 to 208.3 kSa/s in ci16 and ci8, 250, 333.3 and 400 kSa/s in ci8 | §8.3 [HW] |
 | RX gain | 0.9 dB per step from index 53 to 79, manual or AGC | §7.1 [HW] |
 | RX analog bandwidth | 12 to 54 MHz | §7.2 [Ref+M] |
 | TX loop | ≤ 16 383 samples at 80 or 40 MSa/s | §10.2 [HW] |
-| TX stream | 78.125, 156.25 and 208.333 kSa/s in ci16 and ci8, 312.5, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
+| TX stream | 20.8 to 208.3 kSa/s in ci16 and ci8, 250, 333.3, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
 | TX purity | carrier −36 dBc, image ≈ −48 dBc | §10.2 [HW] |
 | Duplex | half duplex; both at once not tested | [Open] |
 | Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip | §9 [HW] |

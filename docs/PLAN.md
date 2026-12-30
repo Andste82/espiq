@@ -328,8 +328,8 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
 - **One raster of stream rates for all chips:** 1 MSa/s divided by 48, 24, 16, 12, 8, 6, 4 and 3. The id of a profile
   is its rate: kSa/s of a stream, MSa/s of a snapshot or loop, the same on every chip. The link decides how far up the
   raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
-  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6. State: ESP32 done; the S31
-  gets it with 10.1 step 6, the C5 and C6 after that.
+  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6. The S31 gets
+  the raster with 10.1 step 6.
 - **UART0 as second link of every chip** (open for C5, C6 and S31): the profiles of its baud rate, as on the ESP32. Each
   chip needs its own `uart_driver.c`; the highest baud rate has to be measured.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.

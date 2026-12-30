@@ -2,7 +2,7 @@
  *
  * espiq_dsp: filters and format conversion (PLAN.md 6.4, 6.5). Host-buildable, no heap, no globals. Receive chain:
  *
- *   raw words -> pairs added -> CIC2 R = 12 or 16 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2)
+ *   raw words -> pairs added -> CIC2 R = 12, 15 or 20 -> CIC2 R = 1..8 -> 0..2 halfbands (each decimates by 2)
  *   -> ci16 / ci8
  *
  * Raw word: I in bits 9..0, Q in bits 19..10, both 10-bit two's complement; the bits above are ignored. Where a chip
@@ -28,13 +28,13 @@ extern "C" {
 typedef struct {
     uint32_t i0, i1, q0, q1;       /* integrators */
     uint32_t ci0, ci1, cq0, cq1;   /* combs */
-    uint32_t r;                    /* pairs per output: 12 or 16 */
+    uint32_t r;                    /* pairs per output: 12, 15 or 20 */
     uint32_t phase;                /* pairs since the last output */
     uint32_t first;                /* raw word waiting for the second of its pair, if half */
     bool half;
 } espiq_cic2_t;
 
-/* State as after an endless input of zero samples. r: 12 or 16. */
+/* State as after an endless input of zero samples. r: 12, 15 or 20. */
 void espiq_cic2_init(espiq_cic2_t *s, uint32_t r);
 
 /* Adds the words in pairs and filters the sums with a second-order CIC, R = r. Any n; state carries over. Writes
@@ -57,12 +57,12 @@ uint32_t espiq_cic2_run_pairs(espiq_cic2_t *s, const uint32_t *pairs, uint32_t n
 #define ESPIQ_HB_SHARP_TAPS 23u    /* last halfband: sets the output pass band, 45 dB stop band */
 
 typedef struct {
-    uint8_t r1;            /* first decimator: 16 or 12 pairs, i.e. 32 or 24 raw words */
-    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3; 0 or 1 with r1 = 12 */
+    uint8_t r1;            /* first decimator: 12, 15 or 20 pairs, i.e. 24, 30 or 40 raw words */
+    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3 */
     uint8_t halfbands;     /* 0 none, 1 sharp, 2 wide then sharp */
     bool mirrored;         /* the hardware delivers RF above the LO at negative frequency: negate Q */
     uint8_t format;        /* enum espiq_format */
-    void (*idle)(void);    /* called about every 384 raw words and between the stages, may be NULL: a transport whose
+    void (*idle)(void);    /* called about every 360 raw words and between the stages, may be NULL: a transport whose
                               FIFO is small has to be served more often than once per block */
 } espiq_rx_chain_cfg_t;
 
@@ -130,10 +130,10 @@ void espiq_tx_interp(espiq_tx_interp_t *c, const int16_t *in, uint32_t n, int32_
 /* The same for 8-bit samples (full scale 128) at half the cost; images 3 dB higher. One state must not see both. */
 void espiq_tx_interp8(espiq_tx_interp_t *c, const int8_t *in, uint32_t n, int32_t *points);
 
-/* Draws n ramps of 1 << steps_log2 steps, each held for hold words. Ramp k goes from s[k] to s[k + 1], so s holds n + 1
- * points. The held steps leave images around multiples of the step rate, at 1 / (step rate / signal frequency) of the
- * signal. */
-void espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold, uint32_t *words);
+/* Draws n ramps of 1 << steps_log2 steps; two steps in a row last for hold2 words: 12, 15, 20, 24 or a multiple of
+ * 10. Ramp k goes from s[k] to s[k + 1], so s holds n + 1 points. The held steps leave images around multiples of the
+ * step rate, at 1 / (step rate / signal frequency) of the signal. */
+void espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold2, uint32_t *words);
 
 /* Converts n samples in the wire format directly to raw words (buffers that are played in a loop). */
 void espiq_tx_raw(const void *src, uint8_t format, uint32_t n, int32_t gain, int32_t limit, uint32_t *words);

@@ -16,7 +16,8 @@
 #define H5 (-2)
 #define MIDDLE 114
 
-/* 4 steps from a to b, raw x 64, stored h0 and h1 times in turn. The offsets keep the rails positive while they are
+/* 4 steps from a to b, raw x 64, stored h0 and h1 times in turn; if the compiler does not know the numbers, they are
+ * multiples of 10, because there are only 4 cycles per word. The offsets keep the rails positive while they are
  * shifted. */
 static inline __attribute__((always_inline)) uint32_t *ramp(int32_t a, int32_t b, uint32_t h0, uint32_t h1,
                                                             uint32_t *w)
@@ -28,9 +29,14 @@ static inline __attribute__((always_inline)) uint32_t *ramp(int32_t a, int32_t b
         const uint32_t word = ((v >> 6) & 0x3ffu) | ((v >> 12) & 0xffc00u);
         const uint32_t hold = s & 1u ? h1 : h0;
         v += d;
+        if (__builtin_constant_p(hold)) {
 #pragma GCC unroll 32
-        for (uint32_t k = 0; k < hold; k++) w[k] = word;
-        w += hold;
+            for (uint32_t k = 0; k < hold; k++) w[k] = word;
+            w += hold;
+        } else {
+            for (uint32_t *const end = w + hold; w < end; w += 10)
+                w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = w[6] = w[7] = w[8] = w[9] = word;
+        }
     }
     return w;
 }
@@ -71,7 +77,8 @@ void ESPIQ_HOT c6_tx_fast(c6_tx_filter_t *f, const int8_t *in, uint32_t n, int32
         const uint32_t k = n < C6_TX_BLOCK ? n : C6_TX_BLOCK;
         if (hold2 == 24) fast(f, in, k, gain, 12, 12, relay, words);
         else if (hold2 == 25) fast(f, in, k, gain, 12, 13, relay, words);
-        else fast(f, in, k, gain, 16, 16, relay, words);
+        else if (hold2 == 30) fast(f, in, k, gain, 15, 15, relay, words);
+        else fast(f, in, k, gain, 20, 20, relay, words);
         if (in) in += 2 * k;
         words += 4u * hold2 * k;
         n -= k;
@@ -141,8 +148,9 @@ void ESPIQ_HOT c6_tx_wide(c6_tx_wide_t *f, const void *in, uint8_t format, uint3
             from += 4u * k;
         }
         if (hold == 12) wide(f, x, k, gain, limit, 12, relay, words);
-        else if (hold == 16) wide(f, x, k, gain, limit, 16, relay, words);
-        else wide(f, x, k, gain, limit, 32, relay, words);
+        else if (hold == 15) wide(f, x, k, gain, limit, 15, relay, words);
+        else if (hold == 20) wide(f, x, k, gain, limit, 20, relay, words);
+        else wide(f, x, k, gain, limit, hold, relay, words);
         memcpy(f->x, x + 2 * k, sizeof f->x);
         words += 16u * hold * k;
         n -= k;

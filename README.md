@@ -21,12 +21,12 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Bands** | 2.4 GHz (2.12–2.68 GHz), 5 GHz (4.76–6.28 GHz) | 2.4 GHz (1.84–2.88 GHz) | 2.4 GHz |
 | **Receive** | stream, snapshot | stream, snapshot | stream, snapshot |
 | **Transmit** | stream, loop | stream, loop | stream, loop |
-| **Stream rate** | 78 / 156 / 208 / 312 / 417 kSa/s | RX 78 / 156 / 208 / 312 / 400 kSa/s; TX also 417 kSa/s | 21 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ 125 kSa/s, at 4 Mbaud¹ 167 kSa/s, at 6 Mbaud¹ 250 kSa/s, at 8 Mbaud¹ 333 kSa/s |
-| **Stream bandwidth** | RX 62–250 kHz, TX 62–333 kHz | RX 62–240 kHz, TX 62–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ 116 and 119 kHz, at 8 Mbaud¹ 293 and 307 kHz |
+| **Stream rate** | 21 / 42 / 63 / 83 / 125 / 167 / 208 / 250 / 333 / 417 kSa/s | 21 / 42 / 63 / 83 / 125 / 167 / 208 / 250 / 333 / 400 kSa/s; TX also 417 kSa/s | 21 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ 125 kSa/s, at 4 Mbaud¹ 167 kSa/s, at 6 Mbaud¹ 250 kSa/s, at 8 Mbaud¹ 333 kSa/s |
+| **Stream bandwidth** | RX 17–250 kHz, TX 17–333 kHz | RX 17–240 kHz, TX 17–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ 116 and 119 kHz, at 8 Mbaud¹ 293 and 307 kHz |
 | **Snapshot, loop** | 20 / 40 / 80 MSa/s, snapshot 16–40 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 8–40 MHz bandwidth; loop 40 / 80 MSa/s | snapshot 16 / 40 / 80 MSa/s, 10–32 MHz bandwidth; loop 1 / 4 MSa/s |
 | **Snapshot length** | 16,380 samples | 16,380 samples | 16,380 samples |
 | **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 40 and 80 MSa/s | 16,383 samples | 8,192 samples |
-| **Format** | 8 or 16 bit IQ (10 bit ADC) | 8 or 16 bit IQ (10 bit ADC), from 312 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
+| **Format** | 8 or 16 bit IQ (10 bit ADC), from 250 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), from 250 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
 | **Tuning step** | 1 kHz | 1 kHz | 1 kHz |
 | **Duplex** | half | half | half |
 | **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 4 MB flash |
@@ -64,7 +64,7 @@ ninja -C build/hostside
 
 # one second at 2440 MHz
 build/hostside/espiq info
-build/hostside/espiq rx -f 2440e6 -n 78125 -o capture.iq
+build/hostside/espiq rx -f 2440e6 -n 83333 -o capture.iq
 
 # spectrum of 2400 to 2483.5 MHz, one line per sweep in the format of hackrf_sweep
 build/hostside/espiq sweep -f 2400:2483.5 -N 100 -o sweep.csv

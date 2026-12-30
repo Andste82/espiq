@@ -23,16 +23,21 @@ static const espiq_band_t bands[] = {
 #define RX_SNAPSHOT(id_, rate, usable)                                                                                 \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
      .max_samples = 16380, .native_hz = rate}
+/* The first one is the default. 417 and 208 are close to what USB carries. */
 static const espiq_profile_t rx_profiles[] = {
-    RX_STREAM(0, 78125, 1, CI16 | CI8, 62500, 16, 1, 2),
-    RX_STREAM(1, 156250, 1, CI8, 96000, 16, 1, 1),
-    RX_STREAM(4, 156250, 1, CI16, 96000, 16, 1, 1),
-    RX_STREAM(5, 312500, 1, CI8, 187500, 16, 0, 1),
-    RX_STREAM(6, 1250000, 3, CI8, 250000, 12, 0, 1),      /* close to what USB carries */
-    RX_STREAM(7, 625000, 3, CI16, 128000, 12, 1, 1),
-    RX_SNAPSHOT(2, 20000000, 16000000),
-    RX_SNAPSHOT(8, 40000000, 24000000),
-    RX_SNAPSHOT(3, 80000000, 40000000),
+    RX_STREAM(83, 250000, 3, CI16 | CI8, 66700, 15, 1, 2),
+    RX_STREAM(21, 62500, 3, CI16 | CI8, 16700, 15, 3, 2),
+    RX_STREAM(42, 125000, 3, CI16 | CI8, 33300, 15, 2, 2),
+    RX_STREAM(63, 62500, 1, CI16 | CI8, 50000, 20, 1, 2),
+    RX_STREAM(125, 125000, 1, CI16 | CI8, 100000, 20, 0, 2),
+    RX_STREAM(167, 500000, 3, CI16 | CI8, 133300, 15, 0, 2),
+    RX_STREAM(208, 625000, 3, CI16, 128000, 12, 1, 1),
+    RX_STREAM(250, 250000, 1, CI8, 150000, 20, 0, 1),
+    RX_STREAM(333, 1000000, 3, CI8, 200000, 15, 0, 1),
+    RX_STREAM(417, 1250000, 3, CI8, 250000, 12, 0, 1),
+    RX_SNAPSHOT(20, 20000000, 16000000),
+    RX_SNAPSHOT(40, 40000000, 24000000),
+    RX_SNAPSHOT(80, 80000000, 40000000),
 };
 
 /* §7.4: ci16 = raw × 32 (10-bit full scale ±512 -> ±16384); ci8 = ci16 >> 7 */
@@ -48,15 +53,19 @@ static const espiq_level_cap_t rx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = 16000000, .formats = CI16 | CI8,                      \
      .max_samples = most, .native_hz = native}
 static const espiq_profile_t tx_profiles[] = {
-    TX_STREAM(0, 78125, 1, CI16 | CI8, 62500),
-    TX_STREAM(1, 156250, 1, CI8, 125000),
-    TX_STREAM(4, 156250, 1, CI16, 125000),
-    TX_STREAM(5, 312500, 1, CI8, 250000),
-    TX_STREAM(6, 1250000, 3, CI8, 333333),
-    TX_STREAM(7, 625000, 3, CI16, 166667),
-    TX_LOOP(2, 20000000, 40000000, 7680),
-    TX_LOOP(8, 40000000, 40000000, 15360),
-    TX_LOOP(3, 80000000, 80000000, 15360),
+    TX_STREAM(83, 250000, 3, CI16 | CI8, 66700),
+    TX_STREAM(21, 62500, 3, CI16 | CI8, 16700),
+    TX_STREAM(42, 125000, 3, CI16 | CI8, 33300),
+    TX_STREAM(63, 62500, 1, CI16 | CI8, 50000),
+    TX_STREAM(125, 125000, 1, CI16 | CI8, 100000),
+    TX_STREAM(167, 500000, 3, CI16 | CI8, 133300),
+    TX_STREAM(208, 625000, 3, CI16, 166700),
+    TX_STREAM(250, 250000, 1, CI8, 200000),
+    TX_STREAM(333, 1000000, 3, CI8, 266700),
+    TX_STREAM(417, 1250000, 3, CI8, 333300),
+    TX_LOOP(20, 20000000, 40000000, 7680),
+    TX_LOOP(40, 40000000, 40000000, 15360),
+    TX_LOOP(80, 80000000, 80000000, 15360),
 };
 
 /* §10.5: ESPIQ_TX_FULL_SCALE becomes the amplitude 150 of 511, the end of the linear range */

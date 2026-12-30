@@ -8,9 +8,8 @@ is noise and only an upper limit (marked <=). Other marks:
   own        the receiver shows this line also with the carrier 3.3 MHz away, deep in the stop band: not a fold
   spur       it is still there at the same LO when the source is off (looked at in the end): not a fold either
   direct     an 80 MSa/s snapshot, which cannot fold there, shows it too: a spur of the source, not a fold
-  by filter  a line above the limit at the native rate, where the source's own spurs disturb: the value is the
-             attenuation of the analog filter instead, measured without folding at 80 MSa/s. Only for the ESP32-C5:
-             other chips take snapshots with another filter setting than streams
+  hidden     a line above the limit at the native rate: the HackRF has lines of its own at 20 to 26 MHz beside its
+             carrier. Not judged; the analog filter decides there, and the chip's document has its attenuation
 
 usage: stream_quality.py [-p PORT] [--mhz 2440] [--profile N] [--format ci16] [--amp 20] [--gain DB]
 """
@@ -170,12 +169,9 @@ def main():
             elif abs(fold) > 6e3 and not follows(lo, fold, l):
                 why = " LO spur"
             elif abs(off) > 15e6 and hwlib.caps().chip == "ESP32-C5":
-                # Spurs of the source near the LO hide the fold. The analog filter decides here, and an 80 MSa/s
-                # snapshot shows its attenuation of the carrier directly, at the carrier's own frequency.
-                l = level(capture(HIGH, lo, 16380, a.gain), 80e6, off) - ref80
-                why = " by filter"
+                why = " hidden"
         text.append("%+.0f>%+.1f %s%.1f%s" % (off / 1e3, fold / 1e3, "<=" if l < floor else "", l, why))
-        if why in (" own", " direct", " LO spur"):
+        if why in (" own", " direct", " LO spur", " hidden"):
             continue
         if l < floor:
             noise = max(noise, l)

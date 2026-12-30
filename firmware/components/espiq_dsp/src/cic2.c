@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * First decimator: adds the 10-bit I/Q words in pairs, then a second-order CIC with R = 12 or 16 pairs.
+ * First decimator: adds the 10-bit I/Q words in pairs, then a second-order CIC with R = 12, 15 or 20 pairs.
  *
  * Budget: 12 cycles per raw word at 20 MSa/s and 240 MHz. Raw words take 7.6 on the ESP32-C5, words added in pairs by
  * the hardware 3.7 (HARDWARE-ACCESS-ESP32C5.md 8.3).
@@ -12,7 +12,7 @@
  * sums stay below 2^16 (28 * 2046), so I does not run into Q. After each group both go to integrators of their own.
  *
  * All integrators wrap, which the combs cancel. Q is known modulo 2^22 only, because it comes from P; an output is at
- * most 2046 * 16^2 < 2^19. The offset of 1024 per pair leaves as 1024 * R^2.
+ * most 2046 * 20^2 < 2^20. The offset of 1024 per pair leaves as 1024 * R^2.
  */
 #include <string.h>
 
@@ -61,7 +61,7 @@ INLINE const uint32_t *raw_blocks(espiq_cic2_t *state, uint32_t r, const uint32_
     espiq_cic2_t s = *state;       /* a local copy the compiler keeps in registers */
     uint32_t p0 = s.i0 + (s.q0 << 10), p1 = s.i1 + (s.q1 << 10);
     for (; n >= 2 * r; n -= 2 * r, w += 2 * r, o += 2) {
-#pragma GCC unroll 16
+#pragma GCC unroll 20
         for (uint32_t k = 0; k < r; k++) {
             const uint32_t u = (w[2 * k] & FIELDS) ^ TO_OFFSET, v = (w[2 * k + 1] & FIELDS) ^ TO_OFFSET;
             s.i0 += (u & 0x3ffu) + (v & 0x3ffu);
@@ -87,7 +87,8 @@ uint32_t ESPIQ_HOT espiq_cic2_run(espiq_cic2_t *s, const uint32_t *words, uint32
     }
     for (; n >= 2 && s->phase; n -= 2, words += 2) o += 2 * step_raw(s, words[0], words[1], o);
     if (n >= 2 * s->r) {
-        const uint32_t *end = s->r == 16 ? raw_blocks(s, 16, words, n, o) : raw_blocks(s, 12, words, n, o);
+        const uint32_t *end = s->r == 20 ? raw_blocks(s, 20, words, n, o)
+                              : s->r == 15 ? raw_blocks(s, 15, words, n, o) : raw_blocks(s, 12, words, n, o);
         o += (uint32_t)(end - words) / s->r;
         n -= (uint32_t)(end - words);
         words = end;
@@ -118,10 +119,14 @@ INLINE const uint32_t *pair_blocks(espiq_cic2_t *state, uint32_t r, const uint32
 {
     espiq_cic2_t s = *state;
     for (; n >= r; n -= r, w += r, o += 2) {
-        if (r == 16) {
+        if (r == 20) {
+            group(&s, w, 7);
+            group(&s, w + 7, 7);
+            group(&s, w + 14, 6);
+        } else if (r == 15) {
             group(&s, w, 5);
             group(&s, w + 5, 5);
-            group(&s, w + 10, 6);
+            group(&s, w + 10, 5);
         } else {
             group(&s, w, 6);
             group(&s, w + 6, 6);
@@ -143,7 +148,8 @@ uint32_t ESPIQ_HOT espiq_cic2_run_pairs(espiq_cic2_t *s, const uint32_t *pairs, 
     int32_t *o = out;
     for (; n && s->phase; n--) o += 2 * step_pair(s, *pairs++, o);
     if (n >= s->r) {
-        const uint32_t *end = s->r == 16 ? pair_blocks(s, 16, pairs, n, o) : pair_blocks(s, 12, pairs, n, o);
+        const uint32_t *end = s->r == 20 ? pair_blocks(s, 20, pairs, n, o)
+                              : s->r == 15 ? pair_blocks(s, 15, pairs, n, o) : pair_blocks(s, 12, pairs, n, o);
         o += (uint32_t)(end - pairs) / s->r * 2;
         n -= (uint32_t)(end - pairs);
         pairs = end;
@@ -156,7 +162,7 @@ void espiq_cic2_init(espiq_cic2_t *s, uint32_t r)
 {
     /* The impulse response is 2 r - 1 pairs long, so two blocks of zero samples bring the offset into the combs.
      * Without them the first two outputs would carry a start transient. */
-    static const uint32_t zeros[64];
+    static const uint32_t zeros[80];
     int32_t discard[4];
     memset(s, 0, sizeof *s);
     s->r = r;

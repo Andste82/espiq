@@ -21,6 +21,8 @@ PROFILES = {}            # profile: rate, format, loop; from the capabilities, s
 
 def receive(hz, n, rate=RATE):
     lna, vga = (24, 30) if hz > 4e9 else (8, a.vga)       # the HackRF hears 5 GHz about 32 dB weaker
+    if a.lna is not None:
+        lna, vga = a.lna, a.vga
     path = os.path.join(hwlib.TMP, "h.iq")
     for attempt in range(6):
         ok = False
@@ -164,7 +166,7 @@ def one(args, profile):
         phase_rate, f_phase = RATE, 300e3
     else:
         phase_rate, f_phase = hw_rate, f_top
-    rms, most = phase_jumps(x, f_phase, phase_rate, 128)
+    rms, most = phase_jumps(x, f_phase, phase_rate, a.block)
     check(most < 0.5, "%s: phase unbroken for %.0f ms, rms %.3f rad, largest step %.3f rad"
           % (name, len(x) / phase_rate * 1e3, rms, most))
     if loop:
@@ -207,6 +209,8 @@ hwlib.options(ap)
 ap.add_argument("--freq", type=float, default=2440)
 ap.add_argument("--level", type=float, default=0)
 ap.add_argument("--vga", type=int, default=14, help="receive gain of the HackRF; more for a weak transmitter")
+ap.add_argument("--lna", type=int, help="first receive gain of the HackRF: 0 to 40 in steps of 8")
+ap.add_argument("--block", type=int, default=128, help="samples per phase value; more for a weak signal")
 ap.add_argument("--format", help="default: ci16 if the profile has it")
 ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()

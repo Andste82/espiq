@@ -31,15 +31,17 @@
 #define TIMER_HZ       40000000u
 
 #define RING_WORDS     15360u        /* a multiple of every ramp length; fits below the ROM's area in bank 2 */
-#define OVERLAP_WORDS  768u          /* 19 us at 40 MSa/s */
+/* Overlap and segment are multiples of every ramp length; the shorter overlap, 19 us, for those that divide it. */
+#define OVERLAP_SHORT  768u
+#define OVERLAP_LONG   960u
+#define SEGMENT(over)  (RING_WORDS / 2u - (over) / 2u)
 #define EARLY_WORDS    96u           /* the hand-off is due this far into the overlap: it only ever comes later */
-#define SEGMENT_WORDS  7296u         /* also multiples of every ramp length */
 /* USB-Serial/JTAG holds one packet. As long as it waits there, the host cannot send the next one, so the interrupt
  * looks every 4 us: 833 kB/s leave 8 us per packet. */
 #define RELAY_WORDS    384u
 #define RELAY_SAMPLES  8u
 #define MIN_RAMP       24u           /* words per filtered sample at the highest rate */
-#define MAX_KEPT       (OVERLAP_WORDS / MIN_RAMP + 1u + ESPIQ_TX_UP)
+#define MAX_KEPT       (OVERLAP_LONG / MIN_RAMP + 1u + ESPIQ_TX_UP)
 
 static gptimer_handle_t timer;
 static bool timer_on;
@@ -54,7 +56,8 @@ static struct {
     void (*pull)(void *ctx, uint32_t n, int32_t *out);     /* of espiq_tx_source_t */
     void (*relay)(void);
     void *ctx;
-    uint32_t ramp, hold, steps_log2; /* words per filtered sample = hold << steps_log2 */
+    uint32_t ramp, hold2, steps_log2;        /* words per filtered sample = hold2 << steps_log2 >> 1 */
+    uint32_t overlap, segment;       /* words */
     uint32_t cycles_per_word;
     uint32_t next;                   /* ring position behind the words written so far */
     uint32_t kept_n;
@@ -230,7 +233,7 @@ static bool c5_loop_done(void) { return loop_over; }
  * holds the filtered samples meanwhile. */
 static void ESPIQ_HOT write_segment(uint32_t b, uint32_t overlap)
 {
-    const uint32_t ramps = (overlap + SEGMENT_WORDS) / st.ramp, need = ramps + 1;
+    const uint32_t ramps = (overlap + st.segment) / st.ramp, need = ramps + 1;
     uint32_t *ring = bank_words(b), have = st.kept_n;
     int32_t *points = (int32_t *)((b ? C5_BANK2_UPPER : C5_BANK1_UPPER) - C5_BANK_LOWER_HALF);
     for (uint32_t k = 0; k < have; k++) points[k] = st.kept[k];
@@ -245,15 +248,15 @@ static void ESPIQ_HOT write_segment(uint32_t b, uint32_t overlap)
     for (uint32_t done = 0, at = from, n; done < ramps; done += n) {
         n = (RING_WORDS - at) / st.ramp;
         if (n > ramps - done) n = ramps - done;
-        if (n > RELAY_WORDS / st.ramp) n = RELAY_WORDS / st.ramp;
-        espiq_tx_ramps(points + done, n, st.steps_log2, st.hold, ring + at);
+        if (n * st.ramp > RELAY_WORDS) n = st.ramp < RELAY_WORDS ? RELAY_WORDS / st.ramp : 1u;
+        espiq_tx_ramps(points + done, n, st.steps_log2, st.hold2, ring + at);
         at += n * st.ramp;
         if (at == RING_WORDS) at = 0;
         if (st.relay) st.relay();
     }
     st.next = (from + ramps * st.ramp) % RING_WORDS;
 
-    const uint32_t gone = ramps - OVERLAP_WORDS / st.ramp;
+    const uint32_t gone = ramps - st.overlap / st.ramp;
     st.kept_n = have - gone;
     for (uint32_t k = 0; k < st.kept_n; k++) st.kept[k] = points[k + gone];
 }
@@ -277,8 +280,8 @@ static bool ESPIQ_HOT timer_event(gptimer_handle_t t, const gptimer_alarm_event_
     const int32_t margin = (int32_t)(st.lead / (int32_t)st.cycles_per_word);
     if (margin < tx_stats.margin_min) tx_stats.margin_min = margin;
     if (margin < 0) tx_stats.late++;
-    st.lead += (int64_t)SEGMENT_WORDS * st.cycles_per_word;
-    write_segment(bank ^ 1u, OVERLAP_WORDS);
+    st.lead += (int64_t)st.segment * st.cycles_per_word;
+    write_segment(bank ^ 1u, st.overlap);
     tx_stats.segments++;
     tx_stats.cycles_busy += espiq_cycles() - now;
     tx_stats.cycles_total += passed;
@@ -294,11 +297,13 @@ static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     /* words per point */
     st.ramp = (uint32_t)((uint64_t)native * p->rate_den / p->rate_num / ESPIQ_TX_UP);
     if (st.ramp < MIN_RAMP || (uint64_t)st.ramp * p->rate_num * ESPIQ_TX_UP != (uint64_t)native * p->rate_den ||
-        RING_WORDS % st.ramp || OVERLAP_WORDS % st.ramp)
+        RING_WORDS % st.ramp || (OVERLAP_SHORT % st.ramp && OVERLAP_LONG % st.ramp))
         return ESPIQ_ERR_ARG;
     st.steps_log2 = 2;
-    while (st.ramp >> st.steps_log2 > 12) st.steps_log2++;
-    st.hold = st.ramp >> st.steps_log2;
+    st.overlap = OVERLAP_SHORT % st.ramp ? OVERLAP_LONG : OVERLAP_SHORT;
+    st.segment = SEGMENT(st.overlap);
+    while (st.ramp >> st.steps_log2 > 12 && st.steps_log2 < 4) st.steps_log2++;
+    st.hold2 = st.ramp * 2u >> st.steps_log2;
     st.pull = source->pull;
     st.relay = source->relay;
     st.ctx = source->ctx;
@@ -308,13 +313,13 @@ static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     tx_stats = (espiq_tx_stats_t){.margin_min = INT32_MAX};
     set_owner(0);
     write_segment(0, 0);
-    write_segment(1, OVERLAP_WORDS);
+    write_segment(1, st.overlap);
 
     /* The first hand-off early in the first overlap, then one per segment. All clocks come from one PLL. The
      * counter runs on: the automatic reload loses 2.4 ticks each time, and the hand-off would drift out of the overlap.
      * */
-    st.ticks = SEGMENT_WORDS * (TIMER_HZ / 1000000u) / (native / 1000000u);
-    st.alarm = st.ticks - (OVERLAP_WORDS - EARLY_WORDS) * (TIMER_HZ / 1000000u) / (native / 1000000u);
+    st.ticks = st.segment * (TIMER_HZ / 1000000u) / (native / 1000000u);
+    st.alarm = st.ticks - (st.overlap - EARLY_WORDS) * (TIMER_HZ / 1000000u) / (native / 1000000u);
     const espiq_err_t et = timer_at(st.alarm);
     if (et != ESPIQ_OK) return et;
     set_owner(owner_of(0));
@@ -323,7 +328,7 @@ static espiq_err_t c5_stream_start(const espiq_profile_t *p, const espiq_tx_sour
     reg_write(C5_PLAY_REG, play | RING_WORDS);
     gptimer_start(timer);
     st.t_last = espiq_cycles();
-    st.lead = (int64_t)SEGMENT_WORDS * st.cycles_per_word;
+    st.lead = (int64_t)st.segment * st.cycles_per_word;
     espiq_irq_restore(state);
     *latency = (2 * RING_WORDS) / (st.ramp * ESPIQ_TX_UP) + 1;
     return ESPIQ_OK;
