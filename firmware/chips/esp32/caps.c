@@ -96,7 +96,7 @@ static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 /* ---------- the records ---------- */
 
 /* RX gain, §7.1: about 0.9 dB per step of the index; the absolute level is unknown. No AGC: the chip's jumps on a steady
- * signal. */
+ * signal. TX gain, §10.4: 0 is the lowest setting of the output stage. */
 #define STREAMS(rx_profiles, tx_profiles) {{                                                                           \
     .bands = rx_bands, .n_bands = COUNT(rx_bands),                                                                     \
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),                                                         \
@@ -105,7 +105,7 @@ static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 }, {                                                                                                                   \
     .bands = tx_bands, .n_bands = COUNT(tx_bands),                                                                     \
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),                                                         \
-    .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},                                         \
+    .gain = {.min_cdb = -4000, .max_cdb = E32_TX_MOST_CDB, .step_cdb = 1, .default_cdb = 0},                           \
     .tx_ring = 16384, .tx_reserve = 1024,                                                                              \
     .levels = tx_levels, .n_levels = COUNT(tx_levels),                                                                 \
 }}

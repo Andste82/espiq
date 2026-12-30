@@ -94,6 +94,20 @@ static espiq_err_t tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb
     return ESPIQ_OK;
 }
 
+/* §10.4: the settings of the output stage that are of use, and their level over 0 dB. */
+static const struct { uint8_t setting; uint16_t cdb; } stages[] = {
+    {1, 0}, {2, 300}, {3, 480}, {5, 680}, {7, 1080}, {11, 1500}, {15, 1640}, {31, 2220}, {47, 2640}, {63, 2850},
+    {95, 3230}, {111, 3330}, {127, E32_TX_MOST_CDB}};
+
+/* The lowest stage that reaches the level: it distorts least. The samples follow when the ring has played. */
+static int32_t tx_power(int32_t cdb)
+{
+    uint32_t k = 0;
+    while (k < sizeof stages / sizeof stages[0] - 1u && stages[k].cdb < cdb) k++;
+    ram_pbus_force_test(E32_PBUS_PA, 1, stages[k].setting);
+    return cdb - stages[k].cdb;
+}
+
 /* While core 1 plays, the watchdog lives on its beat: if either core hangs, the transmitter goes off. Not in every
  * call: the watchdog is behind the slow clock's bus, where a write holds up those of core 1 for a few points. */
 static void tx_feed(void)
@@ -159,6 +173,7 @@ const espiq_tx_engine_t e32_tx_engine = {
     .raw_full = RAW_FULL,
     .raw_limit = RAW_LIMIT,
     .prebuf_min = PREBUF_MIN,
+    .power = tx_power,
     .on = tx_on,
     .off = tx_off,
     .feed = tx_feed,

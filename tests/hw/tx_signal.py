@@ -212,7 +212,7 @@ ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()
 hwlib.use(a)
 TX = hwlib.caps().tx
-limit = min(4, TX.gain[1])                                  # a receiver close by takes no more
+limit = min(35 if hwlib.caps().chip == "ESP32" else 4, TX.gain[1])     # a receiver close by takes no more
 for i, q in sorted(TX.profiles.items(), key=lambda kv: (kv[1].kind == "loop", kv[0])):
     if not a.format or a.format in q.formats:
         PROFILES[i] = (q.rate, a.format or q.formats[0], q.kind == "loop")

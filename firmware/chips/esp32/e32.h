@@ -50,6 +50,7 @@ extern volatile void *e32_line;
 void e32_reset(void) __attribute__((noreturn));
 
 extern const espiq_rx_engine_t e32_rx_engine;
+#define E32_TX_MOST_CDB 3490           /* the highest setting of the output stage over the lowest one (§10.4) */
 extern const espiq_tx_engine_t e32_tx_engine;
 
 /* tx.c: the RTC watchdog. guard: runs from now on; alive: the control loop feeds it, except while transmitting. */
