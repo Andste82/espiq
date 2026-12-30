@@ -19,7 +19,11 @@ void phy_pbus_xpd_rx_on(int on);
 void phy_set_rxclk_en(int on);
 void phy_set_txclk_en(int on);
 
+/* §6.5 gain [HW] */
+void phy_force_rx_gain(int force, int index);
+
 /* §6.2 analog registers [HW] */
 uint8_t phy_i2c_readReg(uint32_t block, uint32_t host, uint32_t reg);
+void phy_i2c_writeReg(uint32_t block, uint32_t host, uint32_t reg, uint32_t value);
 
 #endif

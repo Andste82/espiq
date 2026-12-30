@@ -112,7 +112,7 @@ def main():
         l = quiet_level(LOW, lo, f) - ref[LOW]
         direct = quiet_level(HIGH, lo, f) - ref[HIGH]
         text.append("%+d MHz %.1f%s" % (off, l, " direct" if direct > l - 3 else ""))
-        if direct <= l - 3 and abs(f) < RX.profiles[LOW].usable / 2:
+        if direct <= l - 3 and 50e3 < abs(f) < RX.profiles[LOW].usable / 2:       # at 0 Hz is the slow noise of the DC
             folds.append(l)
     print("      folded at %g MSa/s: " % (RATE[LOW] / 1e6) + ", ".join(text) + " dB")
     if folds:

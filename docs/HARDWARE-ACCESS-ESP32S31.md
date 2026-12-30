@@ -908,6 +908,20 @@ selects automatically from the rate (min. 13 MHz). Approximate reference values,
 
 Measured with noise, −3 dB: code 28 ≈ 23 MHz, 40 ≈ 18 MHz, 60 ≈ 13 MHz. The PHY leaves 31. [HW]
 
+Attenuation at a distance from the LO, measured with a carrier at 2700 MHz, alike on both sides [HW]:
+
+| Code | Flat within 1 dB | Attenuation in dB at MHz |
+|---|---|---|
+| 60 | ±6 MHz | 7: 4, 8: 13, 9: 21, 10: 27, 12: 37, 14: 44, 16: 50, 20 and more: 60 |
+| 16 | ±4 MHz | 10: 1.2, 14: 1.8, 16: 3, 18: 7, 21: 16, 24: 23, 28: 32 |
+| 0 | ±8 MHz | 20: 2.3, 32: 3, 36: 4, 42: 6, 50: 14, 55: 19, 60: 25 |
+
+- The rate has no influence on it. So what folds into the band is: at 16 MSa/s −32 dB into ±5 MHz, at 20 MSa/s −42 dB
+  into ±6.5 MHz, at 40 MSa/s −25 dB into ±15 MHz, at 80 MSa/s −25 dB into ±20 MHz.
+- Mirror image −41 to −46 dBc, spurious line of the LO at 20 MHz −45 dBc.
+- **No settling to wait for**: 1 ms after a change of frequency, gain or filter the samples are steady. The DC offset
+  always wanders slowly by a few LSB, more with a high gain.
+
 ### 6.6 DC calibration
 
 **The DC offset grows with the gain**, at 2700 MHz (I/Q in LSB): −8/−1 at index 0, −15/+39 at 60, −70/+62 at 65,
