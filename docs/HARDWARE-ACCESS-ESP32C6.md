@@ -24,12 +24,12 @@ limits and measured performance. It does not cover the host protocol (`PROTOCOL.
 | Area | State |
 |---|---|
 | RX snapshot, all four rates | verified [HW] |
-| RX through the IQ estimator at 1.25 MSa/s | verified for 13 ms at a time, without filters and USB beside it [HW] |
+| RX streams through the IQ estimator, up to 400 kSa/s | verified without a gap at the host [HW] |
 | RX ring over two banks | switching in time verified [HW]; gap-free at sample level only per reference [Ref+M] |
 | Tuning, 1 kHz steps, RX | verified [HW] |
 | TX: looped playback, 80 and 40 MSa/s | verified on air [HW] |
 | TX: change of the bank during playback, writes to the DC register | verified for 2 s with samples from memory [HW] |
-| RX and TX streams with the host | not built yet; sections 8.2 and 10.4 are estimates [Hyp] |
+| TX stream with the host | not built yet; section 10.4 is an estimate [Hyp] |
 | Transmitter off when the host falls silent | verified [HW] |
 | Simultaneous RX and TX, absolute power | not tested [Open] |
 
@@ -386,31 +386,68 @@ Measured at 1.25 MSa/s with a tone that folds to 91.6 kHz, in brackets the calcu
 MHz, −24.0 (−29.1) dB from 2.59 MHz, −38.9 (−32.5) dB from 3.84 MHz. [HW] The reason for the difference at 2.59 MHz is
 [Open].
 
-### 8.2 Stream to the host
+### 8.2 Reading the sums without the CPU: REGDMA
 
-This section is [Hyp]: worked out from the measurements above and the costs on the C5, which has the same kind of core.
+REGDMA (PAU, base `0x60093000`) is the unit that saves registers before a deep sleep. It works through a linked list in
+SRAM and can copy registers to memory at any time. [IDF], [HW]
 
-| Way | Available | Needed | Verdict |
-|---|---|---|---|
-| Ring at 40 MSa/s, filter on the CPU | 4 cycles per sample | 7.6 for the first stage alone (C5 §8.3) | no |
-| Ring at 16 MSa/s, filter on the CPU | 10 | ≈ 11: 7.6 for the first stage, 3.4 for the rest | not with the filters of the C5 |
-| **Estimator, then filters on the CPU** | 128 at 1.25 MSa/s | ≈ 80 for reading in plain C, the rest for the stages behind it and USB | **first choice** |
+| Word of a node | Content |
+|---|---|
+| 0 | `[9:0]` number of words, `[19:16]` mode: 0 copy, 2 write, 3 wait; bit 31: last node |
+| 1 | address of the next node |
+| 2 | register |
+| 3 | write, wait: value |
+| 4 | copy: address in memory; write, wait: mask |
 
-**First profile: sums at 1.25 MSa/s, then ÷ 16 to 78.125 kSa/s with 62.5 kHz usable.** That is the rate of profile 0 on
-the C5, and the boxcar keeps the 30 dB of `PLAN.md` 1 (section 8.1). Second: sums at 2.5 MSa/s ÷ 16 = 156.25 kSa/s with
-up to 125 kHz; it needs one read each, a fractional delay for Q, and a faster loop.
+- Start: reset and clock in PCR `0x600960f4`, 1 to `+0x04`, address of the list to `+0x0c`, then to `+0x00` first bit 4
+  (register to memory), then bits 4 and 3 (start). [HW]
+- **A list whose last node points to the first one, without bit 31, runs forever.** Only the reset ends it. [HW]
+- The source of a copy and the target of a write have to be registers. [HW]
 
-- The reading must be on time, so interrupts are masked and the USB FIFO is served in small portions between two
-  readings: 78.125 kSa/s in ci16 are 4 bytes per 16 readings.
-- The droop of the boxcar at the band edge is below 0.02 dB and needs no correction.
+| Node | CPU cycles, undisturbed [HW] |
+|---|---|
+| copy 1 / 2 / 4 / 8 words from `0x600a0488` | 92 / 96 / 124 / 173 |
+| copy 1 word from the MCPWM | 108 |
+| write to the estimator | 104 |
+
+- **The CPU's own register accesses slow the list down**, up to 115 cycles for a copy of 2 words, so its pace is not
+  constant. Memory accesses of the CPU do not, and the list does not slow the CPU down. [HW]
+- So every group of 7 readings begins with a copy of the time: timer 0 of the MCPWM, 16 bits at 160 MHz. A group takes
+  784 cycles, about 807 with USB beside it. [HW]
+- Two write nodes restart the estimator (8.1) every 64 groups. Between the last reading before and the start 115.5
+  inputs are lost. [HW]
+
+### 8.3 Streams to the host
+
+The readings are 48 inputs apart, with 104 across the time stamp, and the running sum is taken as linear in between. A
+second-order CIC on it is the second difference of its integral, so it needs an interpolation only at its own outputs
+and any output period is possible. One or two halfbands follow.
+
+| Rate | Usable | Formats | Period of the CIC | CPU load [HW] |
+|---|---|---|---|---|
+| 78.125 kSa/s | 62.5 kHz | ci16, ci8 | 512 | 60 % |
+| 156.25 kSa/s | 93.75 kHz | ci16, ci8 | 512 | 55 % |
+| 312.5 kSa/s | 187.5 kHz | ci8 | 256 | 72 % |
+| 400 kSa/s | 240 kHz | ci8 | 200 | 84 % |
+
+- No sample is missing: 400 kSa/s checked over one minute, the others over 5 s. [HW]
+- Droop at the band edge at most 1 dB up to 156.25 kSa/s, 2 dB above. Rejection of folding signals 27 dB or better;
+  the noise hid more. [HW]
+- **USB decides the highest rate, not the filter.** The FIFO holds one packet, so the next one can only be written when
+  the CPU looks after the host has fetched the last. Looking costs ≈ 90 cycles, because it reads a register. The
+  filter works on 6 groups at a time and looks after every second one: fewer groups cost more CPU, more let USB wait;
+  looking after every group overloads the CPU. [HW]
+- **The throughput depends on the data**: bit stuffing makes small negative values the slowest. With a look after 3
+  groups and constant bytes: 989 kB/s for `00`, 911 for `FF FD`, 871 for `FF`. Test a rate with a weak signal: at
+  416.7 kSa/s it loses up to 3 % while a strong one passes. [HW]
 
 ---
 
 ## 9. USB-Serial/JTAG
 
 The block is the same as on the C5, so the polled access and its rules apply (C5 §9.3). Polled with interrupts masked:
-1.08 MB/s to the host, 0.8 MB/s to the chip. Receiving costs 28 cycles per byte when the FIFO is read until the status
-bit says it is empty. [HW] For 78.125 kSa/s in ci16 0.31 MB/s are enough.
+1.08 MB/s to the host if the CPU does nothing else (8.3), 0.8 MB/s to the chip. Receiving costs 28 cycles per byte
+when the FIFO is read until the status bit says it is empty. [HW]
 
 ---
 
@@ -496,10 +533,14 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 
 | Approach | Why not | Tag |
 |---|---|---|
-| Ring as continuous input for filters on the CPU | too many samples per second for one core at 160 MHz (8.2) | [Hyp] |
+| Ring as continuous input for filters on the CPU | at 16 MSa/s 10 cycles per sample, ≈ 11 needed with the filters of the C5 | [Hyp] |
 | Rate field of the C5 in `DUMP_MODE`, rate argument of `adctrig` | neither exists on the C6 (3.1, 5) | [RE], [Ref+M] |
 | Restarting the estimator with a single write | all later sums are 0 (8.1) | [HW] |
 | Q, I, Q reads at 2.5 MSa/s | 80 cycles needed, 64 there (8.1) | [HW] |
+| Reading the sums in a timer interrupt at 1.25 MSa/s | 88 of 128 cycles gone; 78.125 kSa/s in ci16 is the limit, noise 3 dB higher than with 8.2 | [HW] |
+| Wait nodes as the clock of REGDMA | they look only every 32 to 40 cycles; the jitter gives lines at −42 dB, −30 dB with USB beside it | [HW] |
+| Endless run of the estimator | no count and no control bit gives one | [HW] |
+| Finer correction of the slower groups in the filter | does not lower the lines 50 dB below the DC offset | [HW] |
 | Forcing the gain before the front-end calls | they cancel it (7.1) | [HW] |
 | Setting the TX level with the backoff | no effect on the samples (10.1) | [HW] |
 | Wi-Fi driver beside a ring over two banks | its image needs one of them (2.1) | [Ref+M] |
@@ -516,7 +557,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | Retune time | 0.26 ms for a small step; 3 ms to settle after a full setup | §6.2 [HW] |
 | Raw sample format | 10-bit signed I/Q, spectrum not mirrored | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/26.67/16 MSa/s | §3.2, §5 [HW] |
-| RX stream | goal: 78.125 kSa/s, ci16 and ci8, 62.5 kHz usable | §8.2 [Hyp] |
+| RX stream | 78.125 and 156.25 kSa/s in ci16 and ci8, 312.5 and 400 kSa/s in ci8 | §8.3 [HW] |
 | RX gain | 0.9 dB per step from index 53 to 79, manual or AGC | §7.1 [HW] |
 | RX analog bandwidth | 12 to 54 MHz | §7.2 [Ref+M] |
 | TX loop | ≤ 16 383 samples at 80 or 40 MSa/s | §10.2 [HW] |
@@ -539,18 +580,17 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 
 ## 14. Open questions
 
-1. Cost of the whole RX chain with filters and USB beside the readings of the estimator. (8.2)
-2. Cost of the interpolation and USB beside the writes to the DC register, and beside playback with rotation. (10.4)
-3. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
-4. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
-5. Rotation of the ring as on the C5: is every sample there? (3.3)
-6. Image of the transmitter: can it be corrected in the samples? (10.2)
-7. Linear range of the transmitter over the amplitude; absolute level. (10.2)
-8. Transmission outside 2400–2483.5 MHz. (10.1)
-9. Gain steps below index 53; how often a forced gain gets lost. (7.1)
-10. Which watchdog reset stops the transmitter. (2.5)
-11. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
-12. Who sets `phy_param[423]`, the unit of the offset. (6.2)
-13. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
-14. Repeat count of the playback. (10.2)
-15. Full duplex. (12)
+1. Cost of the interpolation and USB beside the writes to the DC register, and beside playback with rotation. (10.4)
+2. Estimator: skew between I and Q; rejection of the fold at 2.59 MHz. (8.1)
+3. Noise near the LO: does a DC calibration or another PHY setting lower it? (8.1)
+4. Rotation of the ring as on the C5: is every sample there? (3.3)
+5. Image of the transmitter: can it be corrected in the samples? (10.2)
+6. Linear range of the transmitter over the amplitude; absolute level. (10.2)
+7. Transmission outside 2400–2483.5 MHz. (10.1)
+8. Gain steps below index 53; how often a forced gain gets lost. (7.1)
+9. Which watchdog reset stops the transmitter. (2.5)
+10. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
+11. Who sets `phy_param[423]`, the unit of the offset. (6.2)
+12. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
+13. Repeat count of the playback. (10.2)
+14. Full duplex. (12)

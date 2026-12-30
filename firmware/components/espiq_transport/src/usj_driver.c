@@ -10,6 +10,7 @@
 #include "bloc/bloc.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "espiq/platform.h"
 #include "espiq/transport.h"
 #include "frame_in.h"
@@ -58,9 +59,12 @@ static uint32_t last_rx_cycles;
 static uint8_t fast_mem[FAST_BYTES] __attribute__((aligned(8)));
 #if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 static EXT_RAM_BSS_ATTR uint8_t spill_mem[SPILL_BYTES] __attribute__((aligned(8)));
-#define SPILL spill_mem, sizeof spill_mem
+static uint8_t *spill(void) { return spill_mem; }
 #else
-#define SPILL NULL, 0
+/* Internal RAM the static data cannot reach on every chip; the heap can. Taken once at the start. */
+#undef SPILL_BYTES
+#define SPILL_BYTES    65536u
+static uint8_t *spill(void) { return heap_caps_malloc(SPILL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
 #endif
 static bloc_handle_t sending;         /* the frame that is partly sent */
 static const uint8_t *send_pos;
@@ -287,12 +291,9 @@ static uint8_t *out_begin(void *ctx, uint8_t kind, size_t *cap)
     return bloc_data(*b);     /* the payload is written into the tailroom, then claimed */
 }
 
-static bool out_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
+/* Completes and sends the frame around a payload of len bytes. Takes the buffer. */
+static bool send(bloc_handle_t b, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
 {
-    (void)ctx;
-    bloc_handle_t b = pending[kind == ESPIQ_KIND_DATA];
-    pending[kind == ESPIQ_KIND_DATA] = NULL;
-    if (!b) return false;
     if (!espiq_fo_complete(b, kind, sid, aux, len, pcrc)) {
         bloc_release(b);
         return false;
@@ -314,6 +315,20 @@ static bool out_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint1
     stats.frames_out++;
     stats.bytes_out += (uint32_t)n;
     return true;
+}
+
+static bool out_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_t len, bool pcrc)
+{
+    (void)ctx;
+    bloc_handle_t b = pending[kind == ESPIQ_KIND_DATA];
+    pending[kind == ESPIQ_KIND_DATA] = NULL;
+    return b && send(b, kind, sid, aux, len, pcrc);
+}
+
+/* The header overwrites the block's head. */
+static bool block_send(espiq_block_t *b, uint8_t sid, uint32_t aux, uint16_t bytes, bool pcrc)
+{
+    return send(b->owner, ESPIQ_KIND_DATA, sid, aux, bytes, pcrc);
 }
 
 static const espiq_out_t usj_out = {out_begin, out_commit, NULL};
@@ -351,7 +366,7 @@ static void receive(void)
 
 static espiq_err_t usj_start(espiq_core_t *core)
 {
-    if (!espiq_fo_init(fast_mem, sizeof fast_mem, SPILL, MAX_PAYLOAD)) return ESPIQ_ERR_ARG;
+    if (!espiq_fo_init(fast_mem, sizeof fast_mem, spill(), SPILL_BYTES, MAX_PAYLOAD)) return ESPIQ_ERR_ARG;
     espiq_rx_init(&rx, rx_buf, sizeof rx_buf, MAX_PAYLOAD);
     rx.len_check = espiq_core_len_check;
     rx.len_ctx = core;
@@ -375,6 +390,7 @@ static void usj_hooks(espiq_hooks_t *h)
     h->tx_relay = tx_relay;
     h->block_alloc = espiq_fi_alloc;
     h->block_release = espiq_fi_release;
+    h->block_send = block_send;
 }
 
 static void usj_wait(uint32_t ms)

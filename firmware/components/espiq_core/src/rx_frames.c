@@ -62,7 +62,8 @@ espiq_err_t espiq_rx_frames_run(espiq_core_t *c)
     espiq_run_t *r = &c->run;
     const espiq_stream_settings_t *t = &c->set[ESPIQ_SID_RX];
     const espiq_profile_t *p = espiq_find_profile(&c->caps->streams[ESPIQ_SID_RX], t->profile);
-    const espiq_rx_frames_cfg_t cfg = {.format = t->format, .frame_samples = (uint16_t)espiq_rx_samples(c)};
+    const espiq_rx_frames_cfg_t cfg = {.format = t->format, .frame_samples = (uint16_t)espiq_rx_samples(c),
+                                       .idle = c->hooks.service};
     espiq_block_t *spare = NULL;            /* an empty block the engine did not want yet */
     memset(&r->frames, 0, sizeof r->frames);
     /* A command between the start and here may have tuned: no block will tell, all samples have these settings. */

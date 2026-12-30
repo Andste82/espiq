@@ -123,6 +123,7 @@ typedef struct {
 typedef struct {
     uint8_t format;            /* enum espiq_format */
     uint16_t frame_samples;    /* per block */
+    void (*idle)(void);      /* to be called often during long computations; may be NULL */
 } espiq_rx_frames_cfg_t;
 
 /* A receiver that filters by itself, on another core: it writes finished samples straight into the payload of blocks,
