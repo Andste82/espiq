@@ -96,6 +96,13 @@ static const int16_t last_71429[68] = {
     3266, -4205, -5937, 9823, 29597,
 };
 
+/* 250.000 kSa/s: usable 220.0 kHz, ripple 0.041 dB, folding -36 dB */
+static const int16_t last_250000[48] = {
+    15, -97, -60, -26, 30, 82, 92, 43, -50, -132, -147, -67, 76, 202, 222, 100, -112, -295, -322, -145, 160, 420, 458,
+    206, -225, -590, -642, -290, 313, 826, 903, 412, -440, -1176, -1300, -603, 643, 1760, 1994, 962, -1029, -2986,
+    -3618, -1946, 2147, 7712, 13026, 16262,
+};
+
 static const e32_rx_filter_t filters[] = {
     {.rate_num = 125000, .rate_den = 3, .first = {first_41667, 80, 12}, .last = {last_41667, 76, 2}, .dc_log2 = 10},
     {.rate_num = 250000, .rate_den = 7, .first = {first_35714, 96, 14}, .last = {last_35714, 64, 2}, .dc_log2 = 10},
@@ -105,4 +112,5 @@ static const e32_rx_filter_t filters[] = {
     {.rate_num = 250000, .rate_den = 3, .first = {first_83333, 40, 6}, .last = {last_83333, 116, 2}, .dc_log2 = 11},
     {.rate_num = 1000000, .rate_den = 7, .last = {last_142857, 208, 7}, .dc_log2 = 11},
     {.rate_num = 500000, .rate_den = 7, .first = {first_71429, 48, 7}, .last = {last_71429, 136, 2}, .dc_log2 = 11},
+    {.rate_num = 250000, .rate_den = 1, .last = {last_250000, 96, 4}, .dc_log2 = 11},
 };

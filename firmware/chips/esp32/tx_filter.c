@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * The transmitter's filters, in the control task on core 0: samples straight from the blocks of the transport, 8 or 16
+ * The transmitter's filters, in the control task on core 0: samples straight from the blocks of the transport, 4 to 16
  * points per sample into the ring of core 1.
  *
  * Two filters instead of one: the steep one runs at twice the input rate only, and the one that computes every point

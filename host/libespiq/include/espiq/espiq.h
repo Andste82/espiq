@@ -46,7 +46,7 @@ int espiq_open(espiq_dev_t **dev, const char *port);
 void espiq_close(espiq_dev_t *dev);
 
 /* Ports that may have an ESPIQ device, without opening them: USB bulk, then Espressif's own serial port (303a),
- * then the bridges CP210x (10c4:ea60), WCH (1a86) and FT232R (0403:6001). Returns the number written to paths. */
+ * then the bridges CP210x (10c4:ea60), WCH (1a86) and FTDI (0403:6001, 6014). Returns the number written to paths. */
 #define ESPIQ_PORT_LEN 64
 int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max);
 /* The open port, as espiq_open() takes it: with the baud rate if it is a UART. */

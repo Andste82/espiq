@@ -242,7 +242,7 @@ static void test_tones(void)
                 line(skip, n, (f + m) / up, &other);
                 if (other > most) most = other;
             }
-            CHECK(most < level - 47.5);
+            CHECK(most < level - (tx_filters[r].up == 4 ? 34.5 : 47.5));
         }
 }
 

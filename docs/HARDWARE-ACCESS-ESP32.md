@@ -308,14 +308,14 @@ One turn of 8064 words lasts 120 960 cycles. Behind the CIC the rate is 1 MSa/s.
 | 83.333 kSa/s | 40, 6 | 116, 2 | 77.5 kHz | ≥ 50 dB | 73.0 % |
 | 125 kSa/s | 28, 4 | 116, 2 | 116.2 kHz | 47 dB | 81.2 % |
 | 142.857 kSa/s | | 208, 7 | 127.1 kHz | 45 dB | 83.0 % |
+| 250 kSa/s | | 96, 4 | 220 kHz | ≥ 30 dB, 36 dB computed | 81.9 % |
 
-- The usable band is flat within 0.04 dB. The longest turn takes 85.5 % of its time, at 142.857 kSa/s.
+- The usable band is flat within 0.05 dB. The longest turn takes 85.5 % of its time, at 142.857 kSa/s.
 - At 125 and 142.857 kSa/s the weakest spot is a signal at 1 MHz ± the edge of the usable band, beside the double zero
   of the CIC; "≥ 50" is the limit of the measurement.
 - **Around 8 MHz only the pairs suppress**, by 40 dB at the band edge of 125 kSa/s. The analog filter at code 127 has to
   add the rest; both together give at least 53 dB.
-- More than that: 250 kSa/s was computed gap-free without a UART (CIC2 with R = 8, one FIR of 64 taps, load 94 %), 500
-  kSa/s missed turns (103 %). script: `dry.py`. Alias rejection and transport at 250 kSa/s are [Open].
+- 500 kSa/s missed turns with one FIR of 64 taps (103 %). script: `dry.py` [HW]
 
 → capability: usable bandwidth of every RX profile.
 
@@ -328,8 +328,10 @@ The fastest rates that a line carries, without a gap in the chip [HW]:
 | **921 600 baud** | 41.667 kSa/s | 20.833 kSa/s |
 | 2 Mbaud | 83.333 kSa/s | 41.667 kSa/s |
 | 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
+| 6 Mbaud | 250 kSa/s | 142.857 kSa/s |
 
-142.857 and 71.429 kSa/s use 97 % of the line, so a clock difference of 2 % between bridge and chip is not covered.
+142.857 and 71.429 kSa/s at 3 Mbaud, and 142.857 kSa/s in ci16 at 6 Mbaud, use 97 % of the line, so a clock difference
+of 2 % between bridge and chip is not covered.
 
 **Every frame needs a sequence number and a CRC-32.** The line to the host has no flow control for received streams and
 damages or loses single frames: up to 0.02 %, on UART0 as well as on UART2. script: `ten.py` [HW] The bytes are lost in
@@ -370,6 +372,7 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 | UART0 through the CP2102, vendor request | 1.5 Mbaud, 150 kB/s in either direction | [HW] |
 | UART0 through a CH340C | 2 Mbaud. To the host 168 kB/s without loss; **to the chip at most 153 kB/s**, 84 kB/s at 921 600 baud: the bridge leaves gaps between the bytes | [HW] |
 | UART2 through an FT232R, ordinary driver | 3 Mbaud, 300 kB/s in both directions at once; the FT232R has no higher rate | [HW] |
+| **UART2 through an FT232H**, ordinary driver | **6 Mbaud**, 511 kB/s of samples in either direction; streams also ran at 8 and 12 Mbaud. The bridge divides 12 Mbaud by 1, 1.5, 2 and more in steps of 1/8: it has no 10 Mbaud | [HW] |
 | UART of the ESP32, internal loopback, polled | 10 Mbaud, 1000 kB/s. probe: `ULOOP` | [HW] |
 
 - **UART0 at 921 600 baud is the default link.** It needs nothing but the USB cable. A second bridge on UART2 is an
@@ -384,7 +387,8 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
   samples: the bridge has packets of 32 bytes and little memory, and the driver keeps too few reads open for the delay
   of the tunnel. With 256 open reads nothing is lost at 2 Mbaud. [HW]
 - **One interrupt of level 3 on core 0 moves all bytes**, without DMA. It takes 0.5 to 0.6 % of the core at 921 600 baud
-  and 0.7 to 2.4 % at 3 Mbaud, and the FIFO never overflows, also with a full line and a tune every 15 ms. [HW]
+  and 0.7 to 2.4 % at 3 Mbaud, 4 % to the host and 16 % to the chip at 6 Mbaud, and the FIFO never overflows, also with
+  a full line and a tune every 15 ms. [HW]
 - Take the fill level from `uart_ll_get_rxfifo_len()`: the count register is not reliable [RE]. Never use
   `uart_ll_txfifo_rst()`: UART1 and UART2 share it.
 - Keep 8 bytes of the 128-byte transmit FIFO free. Filling it completely loses two bytes. [HW]
@@ -395,7 +399,8 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
   with PSRAM (WROVER) these pins are taken. [HW] **In packages with flash or PSRAM inside** (D2WD, U4WDH, PICO, D0WDR2)
   they belong to that memory: leave them alone unless the package code in eFuse is 0 or 1. [Ref] GPIO17 becomes an
   output only after a valid command at GPIO16, so nothing is driven against another circuit on these pins.
-- 250 kSa/s in ci8 are 500 kB/s and need 5 Mbaud or more, so a high-speed bridge such as the FT232H. [Open]
+- **An FT232H behind a USB tunnel (usbip, WSL) loses single frames of received streams** at 6 Mbaud with the Linux
+  driver, up to 0.6 %. With 256 open reads 21 MB came without a loss. The chip loses nothing, up to 12 Mbaud. [HW]
 
 ---
 
@@ -454,7 +459,7 @@ every atomic access) waits for the end. So at most one barrier per point, one st
 ### 10.3 Stream from the host
 
 Core 0 filters in two steps: a FIR of 64 taps to twice the rate, which takes out the droop, and a short one (8 taps) to
-8 or 16 points per sample. They go into a ring of 4096 points in the lower bank. Core 1 draws straight lines between the
+4 to 16 points per sample. They go into a ring of 4096 points in the lower bank. Core 1 draws straight lines between the
 points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW]
 
 | Input | Points per sample | Steps per point | Strongest image | Load of core 0 |
@@ -467,6 +472,7 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 | 83.333 kSa/s | 8 | 12 | ≤ −50 dB | 29 % |
 | 125 kSa/s | 8 | 8 | −45 dB, at 8 MHz | 45 % |
 | 142.857 kSa/s | 8 | 7 | −44 dB, at 8 MHz | 53 % |
+| 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 79 % |
 
 - Images are those of a tone at 0.47 of the rate, the worst case; "≤ −50" is the limit of the measurement. The band is
   flat within 0.12 dB over 0.95 of the rate.
@@ -482,6 +488,7 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 - The host may pause for 350 ms at 41.667 kSa/s, for 110 ms at 125 kSa/s and 90 ms at 142.857 kSa/s, with 15 360 samples
   of credit. [HW]
 - At 142.857 kSa/s a stream can lose samples. Cause [Open].
+- **250 kSa/s only in ci8:** in ci16 at 12 Mbaud core 0 is busy for 89 %, and 8 % of the points come late. [HW]
 
 → capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band.
 
@@ -593,12 +600,12 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 | Tuning step | ≈ 977 Hz | §6 [HW] |
 | Frequency accuracy | ≈ 20 ppm against the HackRF: needs calibration | §6 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3, §7.2 [HW] |
-| RX and TX streams | 20.8 to 142.9 kSa/s; which of them fit depends on the line | §8.2, §8.3, §10.3 [HW] |
+| RX and TX streams | 20.8 to 250 kSa/s; which of them fit depends on the line | §8.2, §8.3, §10.3 [HW] |
 | Duplex | half duplex: core 1 serves either RX or TX | §2.3 |
 | RX gain | ≈ 0.9 dB per step, manual only | §7.1 [HW] |
 | Signal quality, QPSK at ≈ 25 kBd | RX 2.8 % EVM, TX 2.7 % EVM | §8.5, §10.4 [HW] |
 | TX loop | ≤ 8192 samples at 1 or 4 MSa/s, written by core 1 | §10.3 [HW] |
-| Host link | 92 kB/s (UART0), 300 kB/s (FT232R on UART2) | §9 [HW] |
+| Host link | 92 kB/s (UART0), 300 kB/s (FT232R on UART2), 600 kB/s (FT232H) | §9 [HW] |
 
 ---
 
@@ -618,9 +625,8 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 1. How the playback engine is connected to the DAC. (10.5)
 2. Why `periph_module_enable()`, `esp_restart()` and the exception handler hang after the PHY test init. (2.2)
 3. The LO offset of other boards and at other temperatures; an IQ correction for RX. (8.5, 10.4)
-4. RX at 250 kSa/s with the filters of 8.2, and with both cores in the filter chain for more. (8.2)
-5. UART above 3 Mbaud on real pins, with a high-speed bridge. (9)
-6. Limits of the PLL. (6)
-7. The baseband diagnostic bus `BB_DIAG` through the GPIO matrix into I2S-DMA, a way around the banks.
-8. Ethernet (RMII) as host link on boards that have it.
-9. Why a TX stream at 142.857 kSa/s can lose samples. (10.3)
+4. RX faster than 250 kSa/s, with both cores in the filter chain. (8.2)
+5. Limits of the PLL. (6)
+6. The baseband diagnostic bus `BB_DIAG` through the GPIO matrix into I2S-DMA, a way around the banks.
+7. Ethernet (RMII) as host link on boards that have it.
+8. Why a TX stream at 142.857 kSa/s can lose samples. (10.3)
