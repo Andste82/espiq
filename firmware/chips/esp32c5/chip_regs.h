@@ -53,6 +53,9 @@
 #define C5_DUMP_MODE_SOURCE_MASK 0x01fe0000u
 #define C5_DUMP_SOURCE_PLAY      (3u << 17)
 #define C5_TX_SCALE_REG          0x600a0c04u
+#define C5_TX_IQ_REG             0x600a0c0cu
+#define C5_TX_IQ_MASK            0x00007fffu
+#define C5_TX_IQ_ON              0x00002000u    /* values [5:0] and [12:6]; with bit 14 they have no effect */
 #define C5_TX_SCALE_MASK         0x00ffff00u
 #define C5_TX_SCALE              0x000f0f00u
 #define C5_TX_BACKOFF            200          /* 0.25 dB; only for the moment of the test tone (§10.2) */

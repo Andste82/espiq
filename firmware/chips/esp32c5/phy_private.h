@@ -30,4 +30,9 @@ void adctrig(uint32_t n, uint32_t mode, uint32_t b, uint32_t rate, uint32_t a4, 
 /* §6.2 PHY private state; int16 at +30 = RF PLL offset in kHz [RE] */
 extern uint8_t phy_param[];
 
+/* §10.5 calibration results of the transmitter in phy_param, two int8_t each: amplitude and phase [HW] */
+#define C5_PHY_TX_IQ_2G 164u
+#define C5_PHY_TX_IQ_5G 194u
+#define C5_PHY_TX_IQ_CHANNELS 7u
+
 #endif

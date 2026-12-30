@@ -100,6 +100,21 @@ static void c5_tx_off(void)
     espiq_watchdog_stop();
 }
 
+/* §10.5: the correction of the mirror image, measured by the PHY at its start: one for 2.4 GHz, one for each of 7
+ * channels at 5 GHz. */
+static void correct_image(uint32_t mhz)
+{
+    static const uint16_t channels[C5_PHY_TX_IQ_CHANNELS] = {5240, 5320, 5560, 5640, 5755, 5835, 5885};
+    const uint8_t *cal = phy_param + C5_PHY_TX_IQ_2G;
+    if (mhz > 4000u) {
+        uint32_t k = 0;
+        while (k < C5_PHY_TX_IQ_CHANNELS - 1u && 2u * mhz > (uint32_t)channels[k] + channels[k + 1u]) k++;
+        cal = phy_param + C5_PHY_TX_IQ_5G + 2u * k;
+    }
+    reg_write(C5_TX_IQ_REG, (reg_read(C5_TX_IQ_REG) & ~C5_TX_IQ_MASK) | C5_TX_IQ_ON | (cal[1] & 0x7fu) << 6 |
+                            (cal[0] & 0x3fu));
+}
+
 /* §10.2: the vendor's test tone switches the chain on; stopping the tone hands the DAC to the data path. */
 static espiq_err_t c5_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
@@ -115,6 +130,7 @@ static espiq_err_t c5_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_
     esp_phy_wifi_tx_tone(1, chain_mhz, C5_TX_BACKOFF);
     phy_stop_tx_tone(1);
     reg_write(C5_TX_SCALE_REG, (scale_before & ~C5_TX_SCALE_MASK) | C5_TX_SCALE);
+    correct_image(chain_mhz);
     return ESPIQ_OK;
 }
 
