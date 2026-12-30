@@ -20,7 +20,7 @@ static inline bool espiq_data_crc(const espiq_core_t *c) { return c->info.baud !
 /* Samples per RX DATA frame */
 static inline uint32_t espiq_rx_samples(const espiq_core_t *c)
 {
-    return ESPIQ_RX_BYTES / espiq_format_bytes(c->set[ESPIQ_SID_RX].format);
+    return c->info.rx_payload / espiq_format_bytes(c->set[ESPIQ_SID_RX].format);
 }
 
 /* stream.c. start and stop only set c->announce; the dispatcher calls espiq_stream_announce() after the RSP. */

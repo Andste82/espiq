@@ -52,8 +52,8 @@ esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.2.0-esp32c6.bin
 esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.2.0-esp32.bin
 ```
 
-**2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, and `libsoapysdr-dev` if you want the
-SoapySDR driver.
+**2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, `libsoapysdr-dev` if you want the
+SoapySDR driver, and `libusb-1.0-0-dev` for devices on USB High-Speed (ESP32-S31).
 
 ```sh
 git clone https://github.com/Andste82/espiq.git

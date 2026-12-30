@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
 # ESP32-S31 options; reasons in docs/HARDWARE-ACCESS-ESP32S31.md §8.
 CONFIG_IDF_TARGET="esp32s31"
-# logs on UART0; the USB ports carry only protocol frames (PROTOCOL.md 2.1)
+# logs on UART0; the High-Speed port carries the protocol, the other one is for flashing
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -12,6 +12,9 @@ CONFIG_ESP_PHY_ENABLE_CERT_TEST=y
 CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y
 # the lock of the ROM heap lies in the RF-SRAM (§2.2)
 CONFIG_HEAP_TLSF_USE_ROM_IMPL=n
+
+CONFIG_TINYUSB_MODE_DMA=y
+CONFIG_TINYUSB_VENDOR_COUNT=1
 
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y

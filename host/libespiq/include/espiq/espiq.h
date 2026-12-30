@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * libespiq: host access to ESPIQ devices (PLAN.md 8). Serial transports (USB CDC, UART), discovery,
+ * libespiq: host access to ESPIQ devices (PLAN.md 8). Transports (USB bulk, USB CDC, UART), discovery,
  * commands with retries (PROTOCOL.md 4.2), device information, capabilities, settings, RX and TX streams.
  * Uses the firmware's espiq_proto unchanged. One espiq_dev_t per device, used from one thread.
  */
@@ -32,12 +32,12 @@ enum {
     ESPIQ_E_BAUD = -8,      /* the named baud rate is impossible: the port, the line or the device cannot do it */
 };
 
-/* Opens a serial port and identifies an ESPIQ device on it with PING (PROTOCOL.md 2.3). A
+/* Opens a port and identifies an ESPIQ device on it with PING (PROTOCOL.md 2.3). A
  * stream that an earlier program left running is stopped.
- * port: path or path:baud. A UART device is expected at 921600 baud. Then both ends change to the highest rate the
- * bridge and the line can do, or to the named one (PROTOCOL.md 2.4; it resets the settings of the device). On the
- * chip's own USB (VID 303a) the rate has no meaning. Opening a UART port can reset the board; its boot is waited for
- * (2.5 s).
+ * port: usb:<serial> of a device on USB bulk, or path or path:baud of a serial port. A UART device is expected at
+ * 921600 baud. Then both ends change to the highest rate the bridge and the line can do, or to the named one
+ * (PROTOCOL.md 2.4; it resets the settings of the device). On the chip's own USB (VID 303a) the rate has no meaning.
+ * Opening a UART port can reset the board; its boot is waited for (2.5 s).
  * port NULL: search the ports of espiq_list_ports() in order; one that stays silent costs less than a second. */
 int espiq_open(espiq_dev_t **dev, const char *port);
 /* Calls no function of the program any more. Also stops the stream and takes a UART back to 921600 baud, where the
@@ -45,8 +45,8 @@ int espiq_open(espiq_dev_t **dev, const char *port);
  * reset. */
 void espiq_close(espiq_dev_t *dev);
 
-/* Ports that may have an ESPIQ device, without opening them: Espressif's own USB (303a) first, then the bridges CP210x
- * (10c4:ea60), WCH (1a86) and FT232R (0403:6001). Returns the number written to paths. */
+/* Ports that may have an ESPIQ device, without opening them: USB bulk, then Espressif's own serial port (303a),
+ * then the bridges CP210x (10c4:ea60), WCH (1a86) and FT232R (0403:6001). Returns the number written to paths. */
 #define ESPIQ_PORT_LEN 64
 int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max);
 /* The open port, as espiq_open() takes it: with the baud rate if it is a UART. */

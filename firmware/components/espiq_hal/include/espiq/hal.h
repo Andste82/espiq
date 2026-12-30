@@ -79,6 +79,7 @@ typedef struct {
     uint16_t chip_id, chip_rev;
     const char *fw_version, *serial;
     uint16_t max_payload;
+    uint16_t rx_payload;        /* of an RX DATA frame (3.4); 0: ESPIQ_RX_BYTES */
     uint32_t baud;              /* 0: USB */
 } espiq_device_info_t;
 

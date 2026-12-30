@@ -2,7 +2,6 @@
 #define _DEFAULT_SOURCE
 #include "espiq/espiq.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +12,7 @@
 
 #include "espiq/frame.h"
 #include "espiq/items.h"
+#include "link.h"
 #include "serial.h"
 
 #define CMD_TIMEOUT_MS   500     /* PROTOCOL.md 4.2 */
@@ -21,6 +21,7 @@
 #define WRITE_TIMEOUT_MS 1000    /* without the device taking a single byte */
 #define CMD_TRIES        4
 #define TX_FRAME_BYTES 2048u     /* at most; the device handles whole frames fastest: few headers */
+#define TX_FRAME_MAX   16376u    /* the same over USB bulk: one transfer with its header (usb.c) */
 /* Frames per write. Every write ends with a USB packet that is not full; with one frame each that costs enough to let
  * the fastest profile run dry (C5 §10.9). */
 #define TX_BATCH         8
@@ -34,11 +35,14 @@
 #define UART_SWITCH_MS   30      /* until the device has changed its rate */
 #define UART_BACK_MS     700     /* until a device that hears nothing at a new rate is back at the old one */
 #define UART_CHECKS      24      /* PINGs of 1 KB without a fault that make a new rate good: 0.2 s to 0.3 s */
+#define REQUESTS_MAX     128     /* more than the link ever has open */
 #define CUT_MS           100     /* a pause inside a frame: its rest was lost (3.3) */
 #define TX_PING_MS       150     /* the device gives up after 500 ms of silence (7.4) */
 
 struct espiq_dev {
-    int fd;
+    link_t link;
+    bool bulk;                   /* USB bulk: long frames, one per write */
+    bool receiving;              /* the link knows that an RX stream runs */
     char port[272];
     uint32_t baud;               /* 0: USB */
     uint8_t info[ESPIQ_MIN_PAYLOAD];     /* the answer to GET_INFO */
@@ -48,7 +52,7 @@ struct espiq_dev {
     long long heard_ms;          /* when the last one did */
     uint16_t seq;
     espiq_rx_t rx;
-    uint8_t rxbuf[ESPIQ_HDR_LEN + ESPIQ_MIN_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+    uint8_t rxbuf[ESPIQ_HDR_LEN + ESPIQ_BULK_BYTES + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
     /* the reply being waited for */
     uint16_t want_seq;
     bool got;
@@ -71,7 +75,7 @@ struct espiq_dev {
     bool tx_late;                /* jump before the next sample */
     uint64_t tx_resume;          /* first index sent after the last jump */
     long long tx_spoke;          /* time of the last frame to the device */
-    uint8_t tx_last[ESPIQ_HDR_LEN + TX_FRAME_BYTES + ESPIQ_PCRC_LEN];    /* the last frame of samples */
+    uint8_t tx_last[ESPIQ_HDR_LEN + TX_FRAME_MAX + ESPIQ_PCRC_LEN];    /* the last frame of samples */
     size_t tx_last_len;
     espiq_tx_status_t tx_st;
 };
@@ -163,29 +167,22 @@ static bool tx_reported(const espiq_dev_t *d) { return !d->tx_armed; }
 static bool tx_room(const espiq_dev_t *d);
 static bool rx_ended(const espiq_dev_t *d) { return !espiq_rx_active(d); }
 
-/* Writes a whole frame. A device that hangs takes nothing any more: then this ends with an error instead of waiting for
+/* Writes whole frames. A device that hangs takes nothing any more: then this ends with an error instead of waiting for
  * ever, and the rest is thrown away, because closing the port would wait for it. */
 static int send_all(espiq_dev_t *d, const uint8_t *p, size_t n)
 {
     long long end = now_ms() + WRITE_TIMEOUT_MS;
     while (n) {
-        const ssize_t w = write(d->fd, p, n);
-        if (w > 0) {
+        const long w = d->link.ops->write(&d->link, p, n, 10);
+        if (w < 0) return (int)w;
+        if (w) {
             p += w;
             n -= (size_t)w;
             end = now_ms() + WRITE_TIMEOUT_MS;
-            continue;
-        }
-        if (w < 0 && errno != EINTR && errno != EAGAIN) return ESPIQ_E_IO;
-        if (now_ms() >= end) {
-            tcflush(d->fd, TCOFLUSH);
+        } else if (now_ms() >= end) {
+            d->link.ops->drop_output(&d->link);
             return ESPIQ_E_IO;
         }
-        fd_set ws;
-        FD_ZERO(&ws);
-        FD_SET(d->fd, &ws);
-        struct timeval tv = {.tv_sec = 0, .tv_usec = 10000};
-        if (select(d->fd + 1, NULL, &ws, NULL, &tv) < 0 && errno != EINTR) return ESPIQ_E_IO;
     }
     return ESPIQ_E_OK;
 }
@@ -194,8 +191,9 @@ static int send_all(espiq_dev_t *d, const uint8_t *p, size_t n)
 static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_t *))
 {
     long long end = now_ms() + timeout_ms;
-    uint8_t chunk[4096];
     bool once = false;           /* look at least once, even without time to wait */
+    if (d->link.ops->receiving && d->receiving != espiq_rx_active(d))
+        d->link.ops->receiving(&d->link, d->receiving = espiq_rx_active(d));
     while (!done(d)) {
         long long left = end - now_ms();
         if (left <= 0) {
@@ -203,24 +201,17 @@ static int receive(espiq_dev_t *d, int timeout_ms, bool (*done)(const espiq_dev_
             left = 0;
         }
         once = true;
-        fd_set rs;
-        FD_ZERO(&rs);
-        FD_SET(d->fd, &rs);
-        struct timeval tv = {.tv_sec = 0, .tv_usec = (left > 10 ? 10 : left) * 1000};
-        int r = select(d->fd + 1, &rs, NULL, NULL, &tv);
-        if (r < 0 && errno != EINTR) return ESPIQ_E_IO;
-        if (r <= 0) {
+        const uint8_t *data;
+        const long n = d->link.ops->read(&d->link, &data, left > 10 ? 10 : (int)left);
+        if (n < 0) return (int)n;
+        if (!n) {
             if (d->rx.used && now_ms() - d->heard_ms >= CUT_MS) espiq_rx_cut(&d->rx, on_frame, d);
             else if (left) espiq_rx_idle(&d->rx, on_frame, d);
             continue;
         }
-        ssize_t n = read(d->fd, chunk, sizeof chunk);
-        if (!n) return ESPIQ_E_IO;               /* readable and yet nothing there: the port is gone */
-        if (n < 0 && errno != EAGAIN && errno != EINTR) return ESPIQ_E_IO;
-        if (n < 0) continue;
         d->heard = true;
         d->heard_ms = now_ms();
-        espiq_rx_feed(&d->rx, chunk, (size_t)n, on_frame, d);
+        espiq_rx_feed(&d->rx, data, (size_t)n, on_frame, d);
     }
     return ESPIQ_E_OK;
 }
@@ -317,11 +308,11 @@ static bool line_is_good(espiq_dev_t *d)
 
 static int change_port_rate(espiq_dev_t *d, uint32_t rate)
 {
-    const int r = serial_set_rate(d->fd, rate);
+    const int r = serial_set_rate(d->link.fd, rate);
     if (r) return r;
     d->baud = rate;
     pause_ms(UART_SWITCH_MS);
-    tcflush(d->fd, TCIFLUSH);
+    tcflush(d->link.fd, TCIFLUSH);
     espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
     return ESPIQ_E_OK;
 }
@@ -339,8 +330,8 @@ static int raise_rate(espiq_dev_t *d, const serial_port_t *p)
     for (int i = 0; i < p->nwanted; i++) {
         const uint32_t to = p->wanted[i];
         if (to == d->baud) return ESPIQ_E_OK;
-        const int can = serial_set_rate(d->fd, to);          /* asks the bridge; nothing is on the line */
-        int r = serial_set_rate(d->fd, d->baud);
+        const int can = serial_set_rate(d->link.fd, to);          /* asks the bridge; nothing is on the line */
+        int r = serial_set_rate(d->link.fd, d->baud);
         if (r) return r;
         if (can == ESPIQ_E_BAUD) continue;
         uint16_t st = 0;
@@ -363,13 +354,37 @@ static int raise_rate(espiq_dev_t *d, const serial_port_t *p)
     return p->fixed ? ESPIQ_E_BAUD : ESPIQ_E_OK;
 }
 
+static void close_link(espiq_dev_t *d)
+{
+    if (d->link.ops) d->link.ops->close(&d->link);
+    d->link.ops = NULL;
+}
+
+static int try_usb(espiq_dev_t *d, const char *name)
+{
+    int r = usb_link_open(&d->link, name);
+    if (r) return r;
+    d->bulk = true;
+    d->baud = 0;
+    espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_BULK_BYTES);
+    uint16_t st;
+    r = identify(d);
+    if (!r) r = espiq_stop(d, &st);
+    if (r) { close_link(d); return r; }
+    snprintf(d->port, sizeof d->port, "%s", name);
+    return ESPIQ_E_OK;
+}
+
 static int try_port(espiq_dev_t *d, const char *name, bool search)
 {
+    if (!strncmp(name, USB_PORT_PREFIX, strlen(USB_PORT_PREFIX))) return try_usb(d, name);
     serial_port_t p;
     int r = serial_describe(&p, name);
     if (r) return r;
-    d->fd = serial_open(&p);
-    if (d->fd < 0) return d->fd;
+    const int fd = serial_open(&p);
+    if (fd < 0) return fd;
+    serial_link(&d->link, fd);
+    d->bulk = false;
     d->baud = p.usb ? 0 : SERIAL_START_RATE;
     d->heard = false;
     espiq_rx_init(&d->rx, d->rxbuf, sizeof d->rxbuf, ESPIQ_MIN_PAYLOAD);
@@ -377,12 +392,12 @@ static int try_port(espiq_dev_t *d, const char *name, bool search)
     uint16_t st;
     if (!r) r = espiq_stop(d, &st);            /* whatever an earlier program left running (2.3) */
     if (!r && !p.usb) {
-        serial_low_latency(&p, d->fd);
+        serial_low_latency(&p, fd);
         r = raise_rate(d, &p);
     }
     if (r) {
-        serial_give_back(&p, d->fd);
-        d->fd = -1;
+        serial_give_back(&p, fd);
+        d->link.ops = NULL;
         return r;
     }
     if (p.usb) snprintf(d->port, sizeof d->port, "%s", p.path);
@@ -390,11 +405,16 @@ static int try_port(espiq_dev_t *d, const char *name, bool search)
     return ESPIQ_E_OK;
 }
 
+int espiq_list_ports(char (*paths)[ESPIQ_PORT_LEN], int max)
+{
+    const int n = usb_list(paths, max);
+    return n + serial_list(paths + n, max - n);
+}
+
 int espiq_open(espiq_dev_t **out, const char *port)
 {
     espiq_dev_t *d = calloc(1, sizeof *d);
     if (!d) return ESPIQ_E_IO;
-    d->fd = -1;
     srand((unsigned)(now_ms() ^ getpid()));
     d->seq = (uint16_t)rand();
     d->tag = (uint32_t)rand();
@@ -425,10 +445,10 @@ void espiq_close(espiq_dev_t *d)
     /* The next program looks for the device at this rate (PROTOCOL.md 2.4). */
     const bool raised = d->baud && d->baud != SERIAL_START_RATE;
     if (raised || espiq_rx_active(d) || espiq_tx_active(d)) {
-        if (espiq_stop(d, &st)) tcflush(d->fd, TCOFLUSH);     /* close() would wait for the rest */
+        if (espiq_stop(d, &st)) d->link.ops->drop_output(&d->link);     /* close() would wait for the rest */
         else if (raised) link_baud(d, SERIAL_START_RATE, &st);
     }
-    if (d->fd >= 0) close(d->fd);
+    close_link(d);
     free(d);
 }
 
@@ -571,6 +591,11 @@ int espiq_tx_start(espiq_dev_t *d, const espiq_tx_start_t *start, uint16_t *stat
     memset(&d->tx_st, 0, sizeof d->tx_st);
     int r = read_mode(d, ESPIQ_SID_TX, &d->tx_st.format, &num, &den);
     if (r) return r;
+    /* An RX stream has left many: every answer uses one up. */
+    const link_ops_t *link = d->link.ops;
+    for (int i = 0; i < REQUESTS_MAX && !r && link->open_requests && link->open_requests(&d->link) > 1; i++)
+        r = espiq_command(d, ESPIQ_OP_PING, NULL, 0, NULL, 0, NULL, status);
+    if (r) return r;
     d->tx_fill = start->fill;
     d->tx_ahead = d->tx_resume = 0;
     d->tx_late = false;
@@ -625,12 +650,14 @@ static void tx_catch_up(espiq_dev_t *d)
 /* Payload bytes of a TX frame, and frames per write. */
 static uint32_t tx_frame_bytes(const espiq_dev_t *d)
 {
-    return d->max_payload < ESPIQ_MIN_PAYLOAD ? ESPIQ_MIN_PAYLOAD
-         : d->max_payload < TX_FRAME_BYTES ? d->max_payload / 512u * 512u : TX_FRAME_BYTES;
+    if (d->max_payload < ESPIQ_MIN_PAYLOAD) return ESPIQ_MIN_PAYLOAD;
+    if (d->bulk) return d->max_payload < TX_FRAME_MAX ? d->max_payload / 4u * 4u : TX_FRAME_MAX;
+    return d->max_payload < TX_FRAME_BYTES ? d->max_payload / 512u * 512u : TX_FRAME_BYTES;
 }
 
 static int tx_batch(const espiq_dev_t *d)
 {
+    if (d->bulk) return 1;
     if (!d->baud) return TX_BATCH;
     const uint32_t n = d->baud / 10u * UART_BATCH_MS / 1000u / (ESPIQ_HDR_LEN + tx_frame_bytes(d) + ESPIQ_PCRC_LEN);
     return n < 1 ? 1 : n > TX_BATCH ? TX_BATCH : (int)n;
@@ -650,6 +677,7 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
         if (!d->tx_open) break;
         if (d->tx_late) { tx_catch_up(d); continue; }
         uint8_t fr[TX_BATCH * (ESPIQ_HDR_LEN + TX_FRAME_BYTES + ESPIQ_PCRC_LEN)];
+        _Static_assert(sizeof fr >= sizeof d->tx_last, "one frame over USB bulk");
         size_t m = 0, last = 0;
         for (int i = 0; i < batch && done < n && tx_free(d); i++) {
             uint32_t k = frame / bytes;

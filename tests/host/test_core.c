@@ -23,6 +23,7 @@ static uint8_t *o_begin(void *ctx, uint8_t kind, size_t *cap)
     *cap = ESPIQ_MIN_PAYLOAD;
     return obufs[kind == ESPIQ_KIND_DATA] + ESPIQ_HDR_LEN;
 }
+static espiq_core_t core;
 /* What a host sees of a continuous stream, checked frame by frame. */
 static struct {
     bool on;
@@ -40,7 +41,7 @@ static void track_frame(uint8_t kind, uint32_t aux, uint16_t len, const uint8_t 
         track.gaps += d;
         track.next += d + len / track.bytes;
         track.received += len / track.bytes;
-        track.short_frames += len != ESPIQ_RX_BYTES;
+        track.short_frames += len != core.info.rx_payload;
         /* the filtered constant: I = 100 * 32, Q = +7 * 32 after the orientation fix */
         if (track.bytes == 4 && track.received > 256 && !track.gaps)
             track.bad += abs((int16_t)espiq_get_u16(p) - 3200) > 40 || abs((int16_t)espiq_get_u16(p + 2) - 224) > 5;
@@ -74,7 +75,6 @@ static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_
 /* Frame k counted from the newest (0). */
 static const out_t *recent(int k) { return &log_[(n_out - 1 - k) % 16]; }
 
-static espiq_core_t core;
 static int reboots;
 static void hook_reboot(void) { CHECK_EQ(loop.depth, 0); reboots++; }
 
@@ -89,11 +89,11 @@ static void h_receive(void)
     loop.calls++;
 }
 
-static void setup(void)
+static void setup_link(uint16_t rx_payload)
 {
     memset(&fake_calls, 0, sizeof fake_calls);
     espiq_device_info_t info = {.chip_id = 23, .chip_rev = 100, .fw_version = "0.0.1",
-                                .serial = "00:11", .max_payload = 4096};
+                                .serial = "00:11", .max_payload = 4096, .rx_payload = rx_payload};
     espiq_out_t out = {o_begin, o_commit, NULL};
     const espiq_hooks_t hooks = {
         .reboot = hook_reboot, .stream_enter = h_enter, .stream_leave = h_leave, .stream_interrupts = h_interrupts,
@@ -104,6 +104,8 @@ static void setup(void)
     n_out = 0;
     refuse_data = data_refused = 0;
 }
+
+static void setup(void) { setup_link(0); }
 
 /* Sends a CMD through a real receiver, as the transport does. Returns the RSP status. */
 static uint8_t rxbuf[8 + 4096 + 12];
@@ -466,6 +468,11 @@ static void test_continuous_count(void)
     CHECK_EQ(track.received, 256); CHECK_EQ(track.short_frames, 0);
     setup(); begin_stream(1); espiq_core_poll(&core, 0);
     CHECK_EQ(track.received, 1); CHECK_EQ(track.state, ESPIQ_STATE_ENDED);
+    /* a link with frames of another length */
+    setup_link(512); begin_stream(1000); espiq_core_poll(&core, 0);
+    CHECK_EQ(loop.payload, 512);
+    CHECK_EQ(track.received, 1000); CHECK_EQ(track.gaps, 0); CHECK_EQ(track.bad, 0);
+    CHECK_EQ(track.short_frames, 1);           /* 7 * 128 + 104 */
 }
 
 static void live_script(int k)

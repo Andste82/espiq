@@ -20,8 +20,11 @@
 #define ESPIQ_SYNC        0xA5u
 #define ESPIQ_HDR_LEN     8u
 #define ESPIQ_PCRC_LEN    4u
-#define ESPIQ_MIN_PAYLOAD 1024u   /* every side accepts this; only DATA to the device may be longer */
+#define ESPIQ_MIN_PAYLOAD 1024u   /* every side accepts this; only DATA may be longer (3.4) */
 #define ESPIQ_RX_BYTES    1024u   /* 6.2: payload of an RX DATA frame */
+#define ESPIQ_BULK_BYTES  16384u  /* the same over USB bulk */
+#define ESPIQ_USB_SUBCLASS 0x45u  /* 2.2: of the vendor-specific interface */
+#define ESPIQ_USB_PROTOCOL 0x01u
 
 /* 3.2 kinds */
 enum espiq_kind {

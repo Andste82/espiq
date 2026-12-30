@@ -50,6 +50,7 @@ espiq_err_t espiq_core_init(espiq_core_t *c, const espiq_chip_t *chip, const esp
     memset(c, 0, sizeof *c);
     c->chip = chip;
     c->info = *info;
+    if (!c->info.rx_payload) c->info.rx_payload = ESPIQ_RX_BYTES;
     c->out = *out;
     if (hooks) c->hooks = *hooks;
     return espiq_core_link(c, info->baud);

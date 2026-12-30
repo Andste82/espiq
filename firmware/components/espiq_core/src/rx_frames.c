@@ -80,7 +80,7 @@ espiq_err_t espiq_rx_frames_run(espiq_core_t *c)
             idle = false;
         }
         for (uint32_t cap = 0;;) {
-            if (!spare && (spare = c->hooks.block_alloc(&cap)) && cap < ESPIQ_RX_BYTES) e = ESPIQ_ERR_NO_RESOURCE;
+            if (!spare && (spare = c->hooks.block_alloc(&cap)) && cap < c->info.rx_payload) e = ESPIQ_ERR_NO_RESOURCE;
             if (!spare || e != ESPIQ_OK || !engine->give(spare)) break;
             spare = NULL;
         }

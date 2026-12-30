@@ -26,14 +26,19 @@ Chip facts are in `HARDWARE-ACCESS-<CHIP>.md`, the structure of firmware and hos
 |---|---|
 | USB serial port of the chip (USB-Serial/JTAG) | the baud rate has no effect |
 | UART, usually behind a USB bridge | 8N1, no flow control, 921 600 baud after a reset |
+| USB bulk: vendor-specific interface with one endpoint per direction | High-Speed |
 
-Both carry the same frames (3) as a stream of bytes; the borders of USB packets mean nothing. Other bytes, for example
+All carry the same frames (3) as a stream of bytes; the borders of USB packets mean nothing. One exception: over USB
+bulk the host sends every frame as one transfer. The transfer ends with a packet that is not full, if need be with
+one byte 0 behind the frame, unless the frame has the full length of `INFO_MAX_PAYLOAD` (5.2). Other bytes, for example
 the output of the boot ROM, are skipped (3.3).
 
 ### 2.2 Finding a device
 
 A host tries the serial ports the user names, or those with the USB ids of Espressif and of the usual bridges. Only the
 right answer to a `PING` shows that an ESPIQ device is there. At a UART the host sends it at 921 600 baud.
+
+Over USB bulk the interface has class `0xFF`, subclass `0x45` and protocol `0x01`. Product ids can change.
 
 ### 2.3 Connecting
 
@@ -111,7 +116,8 @@ A damaged command gets no answer, damaged samples are a gap.
 
 ### 3.4 Size
 
-Payloads have up to 1024 bytes. Only `DATA` to the device may be longer, up to `INFO_MAX_PAYLOAD` (5.2).
+Payloads have up to 1024 bytes. Only `DATA` may be longer: to the device up to `INFO_MAX_PAYLOAD` (5.2), to the host
+over USB bulk up to 16 384.
 
 ### 3.5 Order
 
@@ -273,7 +279,7 @@ A report with 0, 3, 4 or 5 is the last one of its stream. The host ignores repor
 
 ### 6.2 Received samples
 
-- `DATA` has 1024 bytes. The last frame before the end or before a gap can be shorter.
+- `DATA` has 1024 bytes, over USB bulk 16 384. The last frame before the end or before a gap can be shorter.
 - `aux` has only 24 bits of the index. The full index is the one with these low bits that is nearest to the expected
   one, the end of the frame before.
 - `DATA` before the first report with the own `tag` belongs to an earlier stream.
@@ -332,8 +338,8 @@ offset size field
 `TXSTAT` comes at the start, when the output begins, at the end, and in between so often that the host can use the
 credit: eight times while all buffered samples go out, but every 2 ms to 100 ms.
 
-The payload of a frame should be a multiple of 512 bytes: others fill the memory of the device before the credit is used
-up, and samples get lost.
+The payload of a frame should be a multiple of 512 bytes, over USB bulk `INFO_MAX_PAYLOAD`: others
+fill the memory of the device before the credit is used up, and samples get lost.
 
 ### 7.3 Missing samples
 
