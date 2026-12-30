@@ -5,8 +5,8 @@ this chip: addresses, bit fields, values, call sequences, limits and analysis re
 `PROTOCOL.md`, the implementation plan in `PLAN.md`. Where a fact decides what the chip can offer, a short
 "→ capability" note names the protocol capability it maps to.
 
-**Only lines with [HW] are verified on hardware by this project** (revision v0.0, IDF v6.1), so far the snapshot, bank
-rotation, tuning, gain and filter of the receiver.
+**Only lines with [HW] are verified on hardware by this project** (revision v0.0, IDF v6.1): receiver
+and transmitter over RF-SRAM, tuning, gain, filter and USB. The PARLIO path (3.8) and periodic playback (5.4) are not.
 
 ## Source tags
 
@@ -65,11 +65,11 @@ Notes on the sources:
 | CPU clock | 320 MHz (`CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320`) | [HW] |
 | Crystal | PHY selector `phy_param[0x4f]`: 1 → 26 MHz, 2 → 32 MHz, 3 → 48 MHz, other (incl. 0) → 40 MHz; the board has 40 MHz | [RE], [HW] |
 | RF-SRAM | two groups of 128 KiB at `0x2f040000` (A) and `0x2f060000` (B); top of B is ROM-reserved (section 2) | [Ref], B size [RE] |
-| PSRAM | 16 MB on the Function-CoreBoard | [Ref] |
+| PSRAM | 16 MB on the Function-CoreBoard, octal, runs at 200 MHz | [HW] |
 | Ethernet PHY | YT8531 on the Function-CoreBoard | [Ref] |
 | USB | USB-OTG **High-Speed** (480 Mbit/s); the only chip of the family with HS (section 7) | [Ref] |
 | RX engines | data-dump engine into RF-SRAM (snapshot, bank ring); diagnostic bus → GPIO matrix → PARLIO → GDMA (continuous stream) | [Ref], [RE] |
-| TX engine | RF-SRAM playback (loop, periodic) | [Ref+M] |
+| TX engine | RF-SRAM playback: loop and continuous (5.3, 5.5); periodic (5.4) | [HW]; periodic [Ref+M] |
 | ESP-IDF support | reference builds use `--preview` on IDF `master`; IDF `v6.1` release contains the S31 SoC headers | [Ref], [IDF] |
 
 ---
@@ -160,8 +160,8 @@ assigned to blocks by these bases only. [IDF-Block]
 
 ## 3. RX capture paths
 
-Three paths exist. Paths 1 (3.6) and 2 (3.7) use the data-dump engine and RF-SRAM; path 3 (3.8) uses the diagnostic bus and
-PARLIO.
+Three paths exist. Paths 1 (3.6) and 2 (3.7) use the data-dump engine and RF-SRAM; path 3 (3.8) uses the diagnostic
+bus and PARLIO.
 
 ### 3.1 Registers: HP System `0x20586000` [IDF]
 
@@ -201,16 +201,15 @@ the references set only the subset above. [RE]
 | | bit 31 | writer running (start/stop) | [Ref], [RE] |
 | `0x20109008` | `[20:17]` | capture point / mode; dump and play use 3 (Espressif mode 5 also sets 3) | [Ref], [RE] |
 | | `[24:21]` | rate divider (tables in 3.4 and 5.2); Espressif writes `rate > 1 ? rate >> 1 : 0` | [Ref+M], [RE] |
-| | `[16:0]` read | capture write pointer: index in `[15:0]`, bit 16 = the ring has wrapped at least once | [HW]; during playback [Open] |
-| `0x2010900c` | low bits | playback count (width unknown) | [Ref], width [Open] |
-| | bit 19 | loop | [Ref+M] |
-| | bit 31 | start/enable; **the RX start clears this bit** | [Ref+M] |
+| | `[16:0]` read | capture write pointer: index in `[15:0]`, bit 16 = the ring has wrapped at least once | [HW]; during playback it reads 0, there is no readable position [HW] |
+| `0x2010900c` | low bits | playback count, 16 384 works | [HW] |
+| | bit 19 | loop; without it the buffer plays once | [HW] |
+| | bit 31 | start/enable; **the RX start clears this bit** | [HW] |
 | `0x20109018` | `[23:0]` | four 6-bit lane fields `f0 [5:0]`, `f1 [11:6]`, `f2 [17:12]`, `f3 [23:18]`; default 24, 25, 26, 27 | [Ref], [RE] |
 | | bit 24 | set | [Ref], [RE] |
 
 - `esp-sdr` names `0x2010900c` "DUMP_MAC" in the capture path, `esp32-iq-tx` names it "PLAY"; same address. [Ref]
-- **`0x2010900c` appears in none of the four S31 libraries and not in the ROM.** Playback rests on the experiments
-  of `esp32-iq-tx` alone; it is the weakest-documented part of this file. [RE]
+- **`0x2010900c` appears in none of the four S31 libraries and not in the ROM.** [RE]
 
 ### 3.4 Espressif's dump function `adctrig` [RE]
 
@@ -327,9 +326,11 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   - Core 0 may only run code that needs no ROM data in group B. **The PHY library breaks this once per second** (timer
     of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
   - Packing a half on core 1: 8 bits 63 600 cycles, 10 bits (5 bytes for 2 samples) 42 100, of 131 000 at 20 MSa/s. [HW]
-  - Four blocks of 8192 samples in internal SRAM (1.6 ms) carry the stream; at most one was waiting. They do not cover a
-    pause of the PC, once 25 ms: the PSRAM would. [HW], PSRAM [Open]
-  - How far the PLL drifts without the tracking: [Open].
+  - **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms.
+    Core 1 packs straight into PSRAM (95 000 to 108 000 cycles per half with 8 bits, up to 129 000 with 10), core 0
+    copies block by block into internal SRAM for the USB DMA. With 8 MB a pause of 150 ms costs nothing. [HW]
+  - **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
+    from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
@@ -407,8 +408,8 @@ callback; DMA burst 64; queue depth 1. Buffer size is free (reference: 8 nodes �
 - Rates: 4, 8, 16, 20, 40 MSa/s (Ethernet); 4, 8, 16, 20 MSa/s (USB). The path runs in the 80 MSa/s clock
   configuration (mux 1, divider 0); lower rates take every n-th sample, **no digital decimation**, aliasing is
   possible at 4 and 8 MSa/s. Marked experimental by the reference. [Ref]
-- → capability: RX profile `PF_CONTINUOUS` via PARLIO DMA, format `CI8`, rates 4/8/16/20 MSa/s over USB (40 MSa/s only above USB HS
-  bandwidth).
+- → capability: RX profile `PF_CONTINUOUS` via PARLIO DMA, format `CI8`, rates 4/8/16/20 MSa/s over USB (40 MSa/s only
+  above USB HS bandwidth).
 
 **Stop** [Ref]: stop the soft delimiter; disable the PARLIO unit. Nothing else is undone: data-dump writer, clocks,
 PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all states it needs itself. [Hyp]
@@ -420,108 +421,63 @@ PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all stat
 | Path | Word | Layout | Tag |
 |---|---|---|---|
 | RX stream (PARLIO) | 16 bit per sample | byte 0 = I[9:2], byte 1 = Q[9:2], signed 8 bit each, usable directly as `I + jQ` | layout [Hyp], signed/usable [Ref] |
-| RX snapshot / bank ring (RF-SRAM) | 32 bit | two 10-bit signed values in `[9:0]` and `[19:10]`; `[31:20]` can be anything, mask them. **I is `[19:10]`, Q is `[9:0]`**; the other way round the spectrum is mirrored | [HW] |
-| TX playback (RF-SRAM) | 32 bit | I (10 bit signed) in `[9:0]`, Q (10 bit signed) in `[19:10]`, `[31:20]` = 0 | [Ref+M] |
+| RX snapshot / bank ring (RF-SRAM) | 32 bit | two 10-bit signed values in `[9:0]` and `[19:10]`; `[26:20]` is the gain index in force for this sample, `[31:27]` a state of the AGC. **I is `[19:10]`, Q is `[9:0]`**; the other way round the spectrum is mirrored | [HW] |
+| TX playback (RF-SRAM) | 32 bit | I (10 bit signed) in `[9:0]`, Q (10 bit signed) in `[19:10]`, the other way round than RX; `I + jQ` with a positive frequency lies above the LO; `[31:20]` = 0 | [HW] |
 
 - Derivation of the stream layout: PARLIO bits 0–7 read probe 12–15 and LCD 0–3 (`modem_diag[19:12]`), bits 8–15
   read probe 2–9 (`modem_diag[9:2]`). With `hp_probe_out[i] = modem_diag[i]` and `lcd_data_out[i] =
   modem_diag[16 + i]` [IDF], and assuming I on `modem_diag[9:0]`, Q on `modem_diag[19:10]`, this gives byte 0 =
   I[9:2], byte 1 = Q[9:2], consistent with the reference documentation ("Samples are (I, Q) pairs"). [Hyp]
-- Spectral orientation of the RX stream and of TX is not documented. [Open]
-- Gain index and TX power are not calibrated in dB/dBm (section 6). [Ref]
+- Spectral orientation of the RX stream: [Open].
 
 ---
 
 ## 5. TX paths
 
-### 5.1 TX initialisation [Ref]
+### 5.1 Switching between RX and TX [HW]
 
-Bring-up: init NVS; `esp_wifi_power_domain_on()`; `esp_phy_rftest_config(1)`; `esp_phy_rftest_init()`;
-`esp_phy_test_start_stop(0)`. **With IDF v6.1 `esp_phy_rftest_init()` does not return**; the bring-up of 6.5 works. [HW]
+Bring-up as for RX (6.5), clocks as 3.8, steps 2 to 14. The vendor's test tone is not needed: without
+`esp_phy_rftest_init()` `esp_phy_wifi_tx_tone()` hangs, and with IDF v6.1 `esp_phy_rftest_init()` does not return.
 
-1. Gate `= 0x00ff0000`.
-2. `0x201008cc &= ~0x00780000`.
-3. `0x201070b8 = (v & ~7) | 1`.
-4. `0x20100800 |= 0x4`.
-5. `0x20109c04 = 0xffffffff`.
-6. `0x2058603c |= 1`.
-7. `0x20109c08 |= 0x80000000`.
-8. `0x20109c14 |= 0xe400`.
-9. `0x20109c0c = (v & ~0xff00f000) | 0x44004000`.
-10. `0x20109c10 |= 0x80000000`; then `&= ~0x80000000`.
-11. `reset = (0x20109004 & ~0x803fffff) | 16384 | 0x20000`; `0x20109004 = reset | 0x40000`; `0x20109004 = reset`.
-12. Gate `= 0`.
-13. `esp_phy_wifi_tx_tone(1, channel, backoff)`.
-14. `0x2010041c &= ~0x40000`; `0x20100420 &= ~0x40000` (NCO source off, see below).
-15. `phy_dac_rate_set(0)`; `phy_set_txclk_en(1)`; `0x20109c04 &= ~0x200000`; save `tx_clock = 0x20109c04`,
-    `tx_power = 0x20100408`.
-16. For block `b` 0…5, mode `m` 0…1: `tx[b][m] = phy_pbus_rd(b, m + 1)`.
-17. `esp_phy_wifi_tx_tone(0, channel, backoff)`.
-18. `phy_loopback_mode_en(0)`; `phy_bb_bss_cbw40_dig(0)`; `phy_bb_cbw_chan_cfg(0)`; `phy_wifi_fbw_sel(0)`.
-19. `phy_pbus_workmode()`; `phy_pbus_xpd_tx_off()`; `phy_pbus_xpd_rx_on(1)`; `phy_set_rxclk_en(1)`;
-    `phy_set_txclk_en(0)`; `force_rx_gain(1, 10, 0)`; `0x20109c04 &= ~0x200000`.
-20. For all `b`, `m`: `rx = phy_pbus_rd(b, m + 1)`. Skip if `(b, m) == (5, 1)` or `rx == tx[b][m]`; otherwise
-    record command `(b << 16) | ((m + 1) << 12) | tx[b][m]` (restores the TX PBUS profile from the differences).
-21. `phy_set_txclk_en(1)`; `phy_set_rxclk_en(1)`.
-22. `0x20109008 = (v & ~0x01fe0000) | (1 << 21) | (3 << 17)`.
-23. `0x20109018 = (v & ~0xffffff) | 24 | (25 << 6) | (26 << 12) | (27 << 18) | 0x1000000`.
-24. Mute: `0x2010900c = 0`; gate `= 0`; `0x20100890 = (v & ~0xf00) | 0x800`; barrier.
-25. Replay recorded commands: `phy_pbus_force_test((c >> 16) & 15, (c >> 12) & 3, c & 511)`.
-26. `phy_set_txclk_en(1)`; `phy_set_rxclk_en(0)`.
-27. `0x20109c04 = tx_clock`; `0x20100408 = (v & ~0x00fe0000) | (tx_power & 0x00fe0000)`.
-28. `0x20109008 = (v & ~0x01e00000) | (1 << 21)`.
-29. `0x201070dc &= ~0x10000`.
-30. Mute (as 24).
-31. Set up timers and ETM (5.4).
+**Transmitter on** (15 µs):
 
-Invariants:
+1. Mute: `0x2010900c = 0`; gate `= 0`; `0x20100890 = (v & ~0xf00) | 0x800`; barrier.
+2. `0x2010041c &= ~0x40000`; `0x20100420 &= ~0x40000` (tone generator off, else it sends instead of RF-SRAM [Ref+M]).
+3. `phy_pbus_debugmode()`; `phy_pbus_xpd_tx_on(pa, bb)`;
+   `phy_pbus_set_dco(phy_param + 168 + 8 * phy_txbbgain_to_index(bb))`.
+4. `phy_dac_rate_set(0)`; `phy_set_txclk_en(1)`; `phy_set_rxclk_en(0)`; `0x201070dc &= ~0x10000`.
+5. Mirror image correction (5.7).
 
-- After the vendor TX preparation, the NCO source bit 18 in `0x2010041c` and `0x20100420` must be cleared, or the
-  chip sends a tone instead of RF-SRAM IQ. [Ref+M]
-- The TX power field `0x20100408[23:17]` (mask `0x00fe0000`) is restored to the saved value after the
-  preparation. `backoff` is a parameter of the vendor tone in 0.25 dB steps (4 = 1 dB), **not a calibrated output
-  power**. [Ref]
-- The PBUS profile can be switched between TX and RX by software (steps 16–25). [Ref]
+**Back to reception** (17 µs), the order matters:
+
+1. `phy_pbus_debugmode()`; `phy_pbus_xpd_tx_off()`; then mute.
+2. `phy_set_txclk_en(0)`; `phy_pbus_xpd_rx_on(1)`; `phy_set_rxclk_en(1)`.
+3. `phy_pbus_workmode()`; `0x20109c04` as for RX; force the gain again, `workmode` sets the index to `0x32`.
+
+- **Transmitter off before `phy_pbus_workmode()`**, or the carrier goes out about 16 dB stronger for 40 to 80 ms.
+- **Receiver on before `phy_pbus_workmode()`**, or it stays deaf for up to 150 ms: constant samples, DC near 100 LSB.
+- In this order the reception is complete from the first 7.5 µs on, level and DC included.
+- **Every radiating path runs under the RTC watchdog** with `WDT_STAGE_ACTION_RESET_RTC` (2.3): the engine plays on
+  without the CPU.
 
 ### 5.2 Rate matrix
 
-Selects the rate at which RF-SRAM samples are output; not a direct measurement of the physical DAC clock. [Ref+M]
+The table of 3.6 holds for playback too. [HW] for 16, 20, 32, 40 and 80 MSa/s.
 
-| Native rate | `0x20109c04` bit 21 (`CLK_DATA_DUMP_MUX`) | `0x20109008[24:21]` |
-|---:|---:|---:|
-| 16 MSa/s | 0 | 1 |
-| 32 MSa/s | 0 | 0 |
-| 40 MSa/s | 1 | 1 |
-| 80 MSa/s | 1 | 0 |
+→ capability: TX native rates 80/40/32/20/16 MSa/s and below, format: 10-bit I/Q word.
 
-→ capability: TX native rates 16/32/40/80 MSa/s, format: 10-bit I/Q word.
+### 5.3 Loop playback [HW]
 
-### 5.3 Loop playback [Ref+M]
+1. Gate `= 0`; write the words into group A or B; barrier.
+2. Transmitter on (5.1).
+3. `0x20109c04` bit 21 and `0x20109008[24:21]` for the rate, `0x20109008[20:17]` = 3.
+4. Gate `= 0x00ff0000` (A) or `0xff000000` (B); `0x20100890 = (v & ~0xf00) | 0xe00`.
+5. `0x2010900c = count | 0x80000 | 0x80000000`; barrier.
 
-Precondition: stopped, buffer loaded. Load and rate change only while stopped; data is not converted on a rate
-change. [Ref]
+End: back to reception (5.1). Clearing the start bit alone does not silence the carrier. [Ref]
 
-Load: gate `= 0` (CPU); write words from `0x2f060000`; barrier.
-
-Start:
-
-1. `mux = (rate >= 40 MSa/s)`; `divider = (rate == 16 || rate == 40)`.
-2. `0x20109c04 = (tx_clock & ~0x200000) | (mux << 21)`.
-3. `0x20109008 = (v & ~0x01e00000) | (divider << 21)`.
-4. Gate `= 0xff000000`.
-5. `0x20100890 = (v & ~0xf00) | 0xe00` (TX force on).
-6. `0x2010900c = count | 0x80000 | 0x80000000`; barrier.
-
-Stop ("mute"): `0x2010900c = 0`; gate `= 0`; `0x20100890 = (v & ~0xf00) | 0x800`; barrier. Only then may the CPU
-touch RF-SRAM. [Ref+M]
-
-- Clearing the start bit alone does **not** give RF silence; the TX PBUS profile and the tone must be switched off
-  as well. [Ref]
 - Loop length: a multiple of 256 samples is the conservative rule. [Ref]
-- Capacity: 16 380 samples in the reference (hard-coded). Likely origin: ring programmed to 16 384 words at init
-  minus four guard words. [Hyp] The ring parameter is programmable (snapshot side uses 26 624); group B holds at
-  least 27 628 words. Whether playback works with a larger ring and the width of the playback counter: [Open].
-- → capability: TX profile `PF_LOOP`, `max_samples` ≤ 16 380 (larger [Open]).
+- → capability: TX profile `PF_LOOP`, `max_samples` 16 384; longer signals by 5.5.
 
 ### 5.4 Periodic playback (Timer → ETM → REGDMA) [Ref]
 
@@ -587,48 +543,53 @@ Constraint: `period ≥ duration + 25 µs`.
 
 → capability: periodic TX bursts (period ≥ duration + 25 µs). Not in the protocol.
 
-### 5.5 Continuous TX by gate rotation (hypothesis)
+### 5.5 Continuous TX by gate rotation [HW]
 
-Everything in this section is [Hyp]/[Open]; no reference implements it.
+The counterpart of 3.7: loop over 16 384 words, group A plays the words 0 to 8191, B 8192 to 16 383. The gate changes
+while the engine runs, the CPU refills the released group.
 
-- Loop playback with ring `R = 2·U`; each group holds a half-ring. Every `U` samples the CPU switches the gate to
-  the other group while the engine keeps running; the released group (CPU-owned) is refilled with the next `U`
-  samples before its turn.
-- The CPU presumably switches a few words late (as in RX bank rotation, 3.7). Samples around the boundary are stored
-  identically in **both** groups (overlap `±s`), so an early or late switch does not matter.
-- Pacing: busy-poll the playback pointer if it is readable; otherwise timer/ETM/REGDMA writing the gate. The timers
-  run at 20 MHz, the playback rate comes from another clock chain; drift is unchecked.
-- Example: 16 MSa/s, `U = 8192` → 0.512 ms per chunk, CPU write rate 64 MB/s (4-byte words). 16 MSa/s at 320 MHz
-  leaves 20 CPU cycles per sample on one core.
-- Evidence for feasibility: RX bank rotation shows that group ownership can change while the ring runs and the CPU
-  can use the released group. [Ref+M]
-- Fallback if tests 10.2/2–3 fail: stop/restart per chunk (5.4 with changing data), with a gap per chunk.
-- → capability (only if confirmed): TX profile `PF_CONTINUOUS`, rates 16 (or 32/40/80) MSa/s.
+1. Fill both halves, **each group also with the first 64 or more samples of the next half** (in A from word 8192, in B
+   from word 0). Without this overlap every change leaves a dip of about 1 µs.
+2. Interrupts masked, start as 5.3 with count 16 384 and group A.
+3. The position is not readable (3.3), the **CPU cycle counter** gives the pace: 20 cycles per sample at 16 MSa/s, 16
+   at 20 MSa/s, counted from the start. CPU and engine clock do not drift apart.
+4. Half the overlap after each boundary: change the gate, refill the released group.
 
-Host data rate per format at 16 MSa/s: RF-SRAM word 4 B/sample = 64 MB/s; 10-bit packed 2.5 B = 40 MB/s; 8-bit
-(extended to 10) 2 B = 32 MB/s. A PSRAM jitter buffer of 16 MB holds ~0.25 s at 4 B/sample.
+- **Live from the PC**: core 0 receives over USB, core 1 plays and unpacks. 16 MSa/s for 1 s and 20 MSa/s for 0.4 s
+  with 8 bits, no underrun, no phase step at the changes. Unpacking a half with 64 samples of overlap takes 62 000
+  cycles, of 131 000 at 20 MSa/s.
+- An empty buffer has to be filled with zeros, the engine never stops by itself.
+- → capability: TX profile `PF_CONTINUOUS`, 20 MSa/s with 8 bits; 16 MSa/s with 10 bits fits the USB
+  rate (section 7), not tried.
 
-### 5.6 TX/RX interaction and duplex
+### 5.6 Duplex
 
-| Shared resource | RX (stream) | TX | Conflict | Tag |
-|---|---|---|---|---|
-| PBUS profile | TX branch off, RX branch on | TX force on (`0x20100890[11:8] = 0xe`) | opposite | [Ref] |
-| `0x2010900c` bit 31 | **cleared** at RX start (ends playback) | set to transmit | yes | [Ref] |
-| Gate `0x20586114` | briefly taken | taken while transmitting | yes | [Ref] |
-| `0x20109c04` bit 21 | set to 1 | 0 at 16/32 MSa/s | yes at 16/32 MSa/s | [Ref] |
-| `0x20109008` fields | mode 3, divider 0 | mode 3, divider per rate | partly | [Hyp] |
-| Frequency / LO | one channel | one channel | same LO | [Hyp] |
+Half duplex, switching in 17 µs (5.1). RX and TX share the LO, the bus of the analog part, the gate, the rate divider
+and the clock; the RX start ends the playback. [HW] Both at once is not possible with one engine. [Hyp]
 
-- RX stop restores nothing; the state stays on RX. The TX init runs through both RX and TX profiles itself, so
-  software switching is possible. [Ref]
-- The stream-RX clock equals the 80 MSa/s TX configuration; simultaneous operation is conceivable at best with TX at
-  80 MSa/s. [Hyp]
-- The IDF test interface knows only one state "TX or RX" (`esp_phy_test_start_stop`, "used to stop transmitting or
-  receiving state") [IDF]; with the shared registers and LO this supports time-multiplexed use only. Not a proof
-  (802.11 half duplex is a protocol property). [Hyp]
-- Half duplex: possible; switching time not measured; DC calibration alone costs ~100 ms when active. [Ref], time
-  [Open]. Full duplex on one chip: unlikely, decided by test 10.2/7.
-- → capability: duplex `half` (switching time [Open]).
+→ capability: duplex `half`.
+
+### 5.7 Level and purity [HW]
+
+`phy_pbus_xpd_tx_on(pa, bb)`: `pa` 0 to 31, `bb` a bit mask. Neither is monotonic, a table is needed:
+
+| `pa` | 0 | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 16 | 20 | 24 | 25 | 26 | 28 | 30 | 31 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dB over `pa` 0 | 0 | 6 | 10 | 12 | 14 | 17 | 6 | 20 | 10 | 23 | 12 | 18 | 21 | 26 | 28 | 29 |
+
+| `bb` | 0 | 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 160 | 256 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| dB over `bb` 0 | 0 | 0 | 6 | 10 | 6 | 3 | 6 | 1 | 2 | 8 | 4 |
+
+- The library's own value for `pa` is 31 (`phy_param[18]`). The level in dBm is not measured.
+- Carrier at the LO: −50 dBc at an amplitude of 100, −36 dBc at 30, `pa` and `bb` 0.
+- **Mirror image: −30 dBc, −52 dBc with the PHY's own correction**, which its calibration leaves without effect.
+  `0x20100c0c`: bit 13 = 1 (on), bit 14 = 0, `[12:6]` = `phy_param[208]`, `[5:0]` = `phy_param[209]`. Bytes swapped or
+  bit 14 set: −24 and −30 dBc. −42 to −54 dBc over `pa`, `bb` and amplitude, −42 to −52 dBc from 2400 to 2900 MHz, at
+  2750 MHz −31 dBc.
+- Frequency range of the transmitter: 2400 to 2900 MHz, the received level varied by up to 30 dB in it, antennas and
+  receiver included. Below, the capacitor has to be set by hand (6.4), not tried for TX. At 5300 and 5800 MHz the PLL
+  locks, but nothing comes out.
 
 ---
 
@@ -645,7 +606,8 @@ no prototypes; arguments come from the reference calls [Ref], refined by [RE] wh
 | `phy_pbus_debugmode` | `0x2f801344` | `()` | `0x2010088c` bit 26 clear; `0x20100884` bit 0 set |
 | `phy_pbus_xpd_tx_off` | `0x2f801618` | `()` | `force_test` `(4,1,0)`, `(5,1,0)`, `(1,1,0)`, `(1,2,0)`, `(0,1,0)` |
 | `phy_pbus_xpd_rx_on` | `0x2f801614` | `(1)` | `force_test` `(4,1,0)`, `(4,2,1)`, `(5,1,0)`, `(0,1,0x40)`, `(0,2,byte)`, `(1,1,0x189)`, `(1,2,x)`; `byte` = byte 2 of the structure at pointer `0x2f07fc40` |
-| `phy_pbus_xpd_rx_off` | `0x2f801610` | declared, not called in init | |
+| `phy_pbus_xpd_rx_off` | `0x2f801610` | `()` | `force_test` `(0,1,0)`, `(1,1,0)`, `(1,2,0)` |
+| `phy_pbus_xpd_tx_on` | `0x2f80161c` | `(pa, bb)` | `force_test` `(0,1,0x80)`, `(0,2,0)`, `(4,2,0)`, `(1,1,0x7c)`, `(1,2,bb)`, `(4,1,0xb)`, `(5,1,0x1c0 + pa)` |
 | `phy_pbus_rd` | `0x2f801340` | `(block 0..5, mode 1..2)` → value | reads a 9-bit field from PBUS memory (address `phy_pbus_rd_addr`, shift `phy_pbus_rd_shift`) |
 | `phy_pbus_force_test` | `0x2f80133c` | `(block, mode, value 9 bit)` | `0x20100884 = (v & 0xfffe0001) | (mode << 15) | (val << 6) | (blk << 2) | 0x2`; then read `0x20100890` bit 31: if 0, clear `0x20100884` bit 1 again |
 | `phy_set_rxclk_en` | `0x2f801400` | `(0|1)` | `0x20100890[15:14] = en ? 3 : 0` |
@@ -812,6 +774,7 @@ one, otherwise 2412; then `phy_set_freq(MHz, 0)`; then PLL recovery (6.4).
 
 - Everything else from 100 to 6900 MHz does not lock.
 - The kHz offset of `phy_set_freq` works from −300 to +500 kHz as given. [HW]
+- `phy_set_freq` takes 0.4 ms, `phy_chip_set_chan` 0.1 ms. [HW]
 
 → capability: RX range 2180–2910 MHz.
 
@@ -870,7 +833,10 @@ AGC registers:
 
 Gain memory (manual gain): the PHY stores 160 gain entries of 3 words each via `phy_write_gain_mem(a, b, c,
 index)`. The reference wraps the call and records all entries. For a forced gain, entry `index` is mirrored into
-slot `index + 80`. [Ref] **The mirror is not needed**, forced gain works without it. [HW] AGC is done in hardware. [Ref]
+slot `index + 80`. [Ref] **The mirror is not needed**, forced gain works without it. [HW]
+
+**AGC** is done in hardware and made for packets: with noise and with a steady carrier it stays at index 71 and drops
+only for moments. For an SDR use the forced gain. [HW]
 
 **Forced gain: 0.99 dB per index** from 20 to 64, the highest index is 71 (as in `0x2010702c[14:8]`); above it nothing
 changes. [HW]
@@ -885,6 +851,10 @@ selects automatically from the rate (min. 13 MHz). Approximate reference values,
 Measured with noise, −3 dB: code 28 ≈ 23 MHz, 40 ≈ 18 MHz, 60 ≈ 13 MHz. The PHY leaves 31. [HW]
 
 ### 6.6 DC calibration
+
+**The DC offset grows with the gain**, at 2700 MHz (I/Q in LSB): −8/−1 at index 0, −15/+39 at 60, −70/+62 at 65,
+−130/+113 at
+71. A recalibration for the frequency (below, 5 to 6 ms) leaves it as it is; the host has to remove the rest. [HW]
 
 **PHY side (on retune)** [Ref]: the calibration runs inside `phy_set_rx_gain_table`. Before: `0x2010702c &=
 ~0x800000` (release forced gain), `phy_param[164] &= ~0x280`. `esp-sdr` replaces the measurement frequency by
@@ -1000,7 +970,7 @@ on. No recalibration during capture. [Ref]
 | USB-OTG High-Speed, 480 Mbit/s, vendor class, own socket | [HW] |
 | Theoretical bulk throughput: 13 packets × 512 B per microframe ≈ 53 MB/s | [Hyp] (USB 2.0 arithmetic) |
 | Measured chip → PC, bulk IN, no error in the data: 44.8 MB/s (behind a hub, through usbip) | [HW] |
-| PC → chip | [Open] |
+| Measured PC → chip, bulk OUT: 45.0 MB/s, with 8 as with 200 transfers in flight | [HW] |
 | **The IN endpoint needs a FIFO of at least two packets**: with one packet 36.9 MB/s. TinyUSB: `tud_configure()`, `bm_double_buffered` | [HW] |
 | No gain from a FIFO of five packets, DMA burst length, transfers of 52 instead of 16 KiB, next transfer started in the interrupt | [HW] |
 | USB-Serial/JTAG has its own PHY and socket and keeps working next to High-Speed | [HW] |
@@ -1012,7 +982,7 @@ on. No recalibration during capture. [Ref]
 Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
 4-byte words (64 MB/s) and 20 MSa/s 10-bit packed (50 MB/s) do not fit.
 
-→ capability: transport USB HS bulk (vendor class), ~44 MB/s to the PC.
+→ capability: transport USB HS bulk (vendor class), ~44 MB/s in each direction, one at a time.
 
 ---
 
@@ -1046,67 +1016,35 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s and more (3.6) | [HW] |
 | RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, 10 bit, 20 MSa/s and more (3.7) | [HW] |
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
-| TX `PF_LOOP` | RF-SRAM playback, ≤ 16 380 samples (larger [Open]) | [Ref+M] |
+| TX `PF_LOOP` | RF-SRAM playback, ≤ 16 384 samples (5.3) | [HW] |
 | TX periodic bursts (not in protocol 1.0) | timer/ETM/REGDMA bursts, period ≥ duration + 25 µs | [Ref+M] |
-| TX `PF_CONTINUOUS` | gate rotation | [Hyp], tests 10.2 |
-| TX rates | 16, 32, 40, 80 MSa/s | [Ref+M] |
-| TX format | 32-bit word, I[9:0], Q[19:10], 10-bit signed | [Ref+M] |
-| Frequency range | RX 2180–2910 MHz (6.3) | [HW] |
+| TX `PF_CONTINUOUS` | gate rotation, live from the PC up to 20 MSa/s ci8 (5.5) | [HW] |
+| TX rates | as RX (5.2) | [HW] |
+| TX format | 32-bit word, I[9:0], Q[19:10], 10-bit signed | [HW] |
+| Frequency range | RX 2180–2910 MHz (6.3), TX 2400–2900 MHz (5.7) | [HW] |
 | Fine tuning | kHz offset (`phy_set_freq` arg 2) | [HW] |
-| RX gain | manual index 0…71, 0.99 dB per step, or hardware AGC | [HW]; AGC [Ref] |
+| RX gain | manual index 0…71, 0.99 dB per step, or hardware AGC (6.5) | [HW] |
 | RX analog bandwidth | 13–54 MHz (capacitor code 60…0), auto from rate | [Ref] |
 | DC correction | PHY calibration (AGC) or software 2×2 Newton loop (manual gain) | [Ref], [RE] |
-| TX power | vendor backoff in 0.25 dB steps, not calibrated in dBm | [Ref] |
-| Spectral orientation | RX snapshot known (section 4); RX stream and TX unknown | [HW]; [Open] |
-| Duplex | half; switching time unknown; full duplex unlikely | [Hyp] |
-| Transport | USB HS bulk, ~44 MB/s to the PC | [HW] |
+| TX level | 29 dB with `pa`, 10 dB with `bb`, not in dBm (5.7) | [HW] |
+| Spectral orientation | RF-SRAM paths known (section 4); PARLIO stream unknown | [HW]; [Open] |
+| Duplex | half, 17 µs (5.1) | [HW] |
+| Transport | USB HS bulk, ~44 MB/s in each direction | [HW] |
 
 ---
 
-## 10. Open questions and hardware tests
+## 10. Open questions
 
-### 10.1 Open questions
-
-| Question | How to settle |
+| Question | Matters for |
 |---|---|
-| Playback register `0x2010900c` and rate/mux in playback have no primary source | hardware tests; `esp32-iq-tx` is the only source |
-| `0x20109004` field layout: count 17 bit [RE] vs 22 bit [Ref]; bit 17 set vs cleared; bit 18 pulse vs done flag; bits 21:20 | register dump before/after every step; compare with `adctrig` (3.4) |
-| Upper usable limit of group B: `0x2f07afb0` vs `0x2f07f170` | memory test against ROM use |
-| Purpose of `0x20100800` bit 2 and `0x20107c04` mask | omit each step, measure RX/TX effect |
-| Meaning of diagnostic source 22 and exchange `0x32f2`; names of `adctrig` capture points | vary values, record the bus |
-| Playback counter width; playback with ring > 16 384 | counts above 16 380 |
-| Playback pointer readable (`0x20109008[16:0]` in loop mode) | poll in loop mode |
-| Spectral orientation of the RX stream and of TX | tone at LO + offset |
-| ROM/PHY prototypes; `phy_param` offsets per PHY version | disassembly per PHY version; check version at boot |
-| Unresolved PHY functions: `phy_gen_rx_gain_table`, `phy_wr_rx_gain_mem_new`, `phy_bbpll_cal`, `phy_chip_set_chan_misc_new`, `phy_set_channel_rfpll_freq_new`, `phy_set_chan_freq_sw_start` / `phy_freq_chan_en_sw` | further RE |
-| Behaviour on IDF `v6.1` instead of the pinned `master` commits | build and test both paths on `v6.1` |
-| TX ↔ RX switching time | measure |
-| Simultaneous TX + RX | test 7 below |
+| TX below 2400 MHz with the capacitor set by hand; output power in dBm | range and level of TX |
+| PLL without tracking over a change of temperature of more than 4 °C | long captures |
+| Which use the ROM makes of group B between `0x2f07afb0` and `0x2f07f170` | snapshots of more than 27 628 samples |
+| `phy_param` offsets per version of the PHY library | mirror image correction (5.7), DC codes (5.1) |
+| Purpose of `0x20100800` bit 2 | nothing, it is set |
+| PARLIO stream (3.8): source 22, exchange `0x32f2`, `0x20107c04`, orientation | only if the bank rotation does not suffice |
+| Names of the capture points of `adctrig` (3.4) | nothing so far |
 
-Functions resolvable for reimplementation without ROM calls: everything in 6.1 marked with a register effect, I²C
-(6.2), frequency setting including SDM and capacitor search (6.3), DC calibration including single step and IQ
-estimator (6.6). Only the flow is known for `phy_chip_set_chan` and `phy_set_rx_gain_table`. [RE]
-
-### 10.2 Hardware tests
-
-Counterpart: a second device (second S31 in stream RX, or an SDR such as an E310).
-
-1. Poll `0x20109008[16:0]` in loop playback: is the playback pointer readable, does it advance at the sample rate,
-   where does it wrap?
-2. Group B plays while the CPU writes and reads group A: CPU access to the released group? Output unchanged?
-3. Switch the gate A↔B during playback, same tone in both: abort or jump?
-4. As 3 with different tones or ramps: switching accuracy `s`.
-5. Ring larger than 16 384 (e.g. 20 000): can the limit be exceeded?
-6. Several minutes of continuous operation: stability, watchdogs, counters, underruns.
-7. Duplex decision: TX loop (continuous tone) and stream RX at the same time on the **same** S31. Conflict shows as
-   RX abort, garbage, or missing tone.
-
-If test 2 or 3 fails, gate-rotation TX (5.5) is dropped and only stop/restart per chunk remains.
-
-Verification of [Ref] register lines: dump registers before and after every step; omit each init step singly and
-keep only what is needed; record a register log and promote the line to [HW]. Tools: E310 or second S31 as
-receiver with position and epoch counters for gap detection; phase continuity across chunk boundaries with a ramp
-or tone (jumps in the received phase).
-
-Operating notes: the reference measurements were taken in an RF-shielded enclosure; transmitting is subject to local
-radio regulations. The reference's RX control interface is unauthenticated.
+Resolvable for a reimplementation without ROM calls: everything in 6.1 with a register effect, I²C (6.2), frequency
+setting including SDM and capacitor search (6.3), DC calibration including single step and IQ estimator (6.6). Only the
+flow is known for `phy_chip_set_chan` and `phy_set_rx_gain_table`. [RE]
