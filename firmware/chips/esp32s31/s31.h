@@ -19,7 +19,7 @@ bool s31_core0_busy(void);
 void s31_dump_init(void);
 extern const espiq_rx_engine_t s31_rx_engine;
 #define S31_TX_MOST_CDB 3440           /* the highest setting of the output stage over the lowest one (§5.7) */
-extern const espiq_tx_engine_t s31_tx_engine;
+extern espiq_tx_engine_t s31_tx_engine;
 const espiq_caps_t *s31_caps(uint32_t baud);
 
 #endif

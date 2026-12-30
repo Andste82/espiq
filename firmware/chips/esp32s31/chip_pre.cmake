@@ -3,3 +3,8 @@
 set(ESPIQ_IDF_VERSION "6.1")   # private PHY declarations in phy_private.h are for this revision
 set(ESPIQ_TRANSPORT "usb")     # usb_driver.c on components/espiq_transport
 list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}")
+
+option(ESPIQ_SELFTEST "compare the assembly kernels with their models after boot (selftest.c)" OFF)
+if(ESPIQ_SELFTEST)
+  add_compile_definitions(ESPIQ_SELFTEST)   # for main.c as well
+endif()

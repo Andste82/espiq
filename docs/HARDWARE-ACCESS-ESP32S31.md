@@ -337,7 +337,8 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   - Rotation and demodulation both on core 1 fill it to 94 % at 20 MSa/s, although the vector unit packs there.
 - **The buffer belongs into PSRAM**: the PC pauses for up to 25 ms now and then, internal SRAM holds only a few ms. With
   8 MB a pause of 150 ms costs nothing. Core 0 packs straight into PSRAM; cycles per half, of 131 000 at 20 MSa/s: 8
-  bits 95 000 to 108 000 (63 600 into internal SRAM), 10 bits, 5 bytes for 2 samples, up to 129 000 (42 100). [HW]
+  bits 95 000 to 108 000, with claimed cache lines (section 7) 69 000 (63 600 into internal SRAM), 10 bits, 5 bytes
+  for 2 samples, up to 129 000 (42 100). [HW]
 - **A task that uses the vector unit on core 0** is moved to core 1 by FreeRTOS without a message. FPU and vector unit
   are switched on by their first instruction through an exception: use them once before masking the interrupts. [HW]
 - **During a stream neither core may run code that needs ROM data in group B.** The PHY library breaks this once per
@@ -354,6 +355,11 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
 - **The cache functions of ROM and IDF (`esp_cache_msync`) crash during a stream**: they find their table through
   `0x2f07ffbc` in group B. Use the registers: `CACHE_SYNC_MAP_REG` = 16, `CACHE_SYNC_ADDR_REG`, `CACHE_SYNC_SIZE_REG`,
   then `CACHE_SYNC_CTRL_REG` = 1 (invalidate) or 4 (write back, twice: erratum), and wait for `CACHE_SYNC_DONE`. [HW]
+- **Filtering on core 1**: core 0 unpacks to 16 bits in internal RAM, the odd and the even samples apart, 57 700 cycles
+  per half. Core 1 decimates with halfbands (section 7.1): from 20 MSa/s to 10, 5 and 2.5, from 16 to 1. Two halves in
+  internal RAM are enough, if core 1 never does anything else for more than about 0.2 ms at a time. [HW]
+- With the CIC and halfbands of the C5 (C5 §8) core 0 filters alone, 83 500 cycles per half at 20 MSa/s: enough for
+  decimation by 60 and more. [HW]
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
@@ -615,6 +621,9 @@ while the engine runs, the CPU refills the released group.
 - **End the stream with a short USB packet, and do not wait for data again before the next start.** Otherwise the
   transfer already waiting keeps the block length of the old format and swallows the first blocks of the new one.
 - An empty buffer has to be filled with zeros, the engine never stops by itself.
+- **Filtering on core 1** (section 7.1) from 10 MSa/s down to 20.8 kSa/s: 78 000 to 113 000 cycles per half including
+  the copy from PSRAM, core 0 only converts, 66 000. Two halves of 16-bit samples in internal RAM are enough. Images at
+  most −52 dBc. The first halves of the ring need more samples than these two hold: start when they are full again.
 - → capability: TX profile `PF_CONTINUOUS`, 20 MSa/s with 8 bits, 16 MSa/s with 10 bits, the same as RX.
 
 ### 5.6 Duplex
@@ -1084,10 +1093,36 @@ on. No recalibration during capture. [Ref]
 | **Chip → PC: copy into internal SRAM.** The data from PSRAM are right too, but writing back the cache takes 43 000 to 50 000 cycles per block (20 to 30 % of core 1, the copy 10 %) and slows the packing on core 0 down: blocks lost at 20 MSa/s | [HW] |
 | TinyUSB does nothing for the cache on this chip: blocks aligned to 64 bytes, no changed cache lines in them before the transfer, invalidate after it | [HW] |
 
+**The CPU and PSRAM** [HW]. The chip is octal at 200 MHz DDR, the data cache has 64 KB and lines of 64 bytes. Waiting
+for a line costs 190 cycles, so plain copying reads 105 MB/s. The preload unit of the cache
+(`CACHE_L1_DCACHE_PRELOAD_CTRL_REG`, address and size, up to 16 KB) works while the CPU does something else:
+
+| Use | Cycles per KiB, without → with |
+|---|---|
+| mode 0, load what will be read next | 3060 → 1650 |
+| mode 1, **claim lines that will be overwritten as a whole**, without reading them | 1920 → 1070 |
+
+There is one unit for both cores. Without it, 10 MSa/s in 16 bits with a filter on core 1 keep up only as long as the
+data are still in the cache: after one pause of the PC the queue never gets shorter. For the same reason USB may copy
+only 8 KB at a time between two blocks of the filter.
+
 Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
 4-byte words (64 MB/s) and 20 MSa/s 10-bit packed (50 MB/s) do not fit.
 
 → capability: transport USB HS bulk (vendor class), ~44 MB/s in each direction, one at a time.
+
+### 7.1 Vector unit [HW]
+
+- Instructions take general registers only from `s0`, `s1`, `a0` to `a5`.
+- `esp.vsmulas.s16.qacc` multiplies a vector by one lane of another: a FIR over interleaved I, Q needs one of them per
+  tap for four outputs, with `esp.src.q` for the shifted input.
+- **`esp.srcmb.s16.qacc` cuts what is too large, it does not saturate.** `esp.vadd.s16` does. Leave room for the
+  overshoot of the filter and double with `esp.vadd.s16` at the end.
+
+| Cycles per output sample, both rails | Decimate by 2 | Interpolate by 2 |
+|---|---|---|
+| 23 taps, stop band 45 dB | 10.2 | 5.1 |
+| 7 taps, stop band 47 dB | 6.1 | 3.2 |
 
 ---
 
@@ -1120,6 +1155,7 @@ Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-
 | RX `PF_CONTINUOUS` (bank rotation) | live to the PC: 20 MSa/s with 8 bits, 16 MSa/s with 10 (3.7) | [HW] |
 | RX `PF_CONTINUOUS` (PARLIO), alternative | 8 bits, 17 pins, both cores nearly free; 80 MSa/s divided by a whole number, over USB up to 20 (3.8) | [HW] |
 | RX rates below 80 MSa/s | skip samples (aliasing) | [HW] |
+| RX and TX filtered | 10 MSa/s down to 20.8 kSa/s with 16 bits (3.7, 5.5) | [HW] |
 | RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s and more (3.6) | [HW] |
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
 | TX `PF_LOOP` | RF-SRAM playback, ≤ 16 384 samples (5.3) | [HW] |
