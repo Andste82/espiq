@@ -147,7 +147,7 @@ assigned to blocks by these bases only. [IDF-Block]
     write 0 over JTAG with the system bus of the debug module (OpenOCD, `riscv dmi_write` to `sbcs`, `sbaddress0`,
     `sbdata0`), which needs no CPU.
 - **While RF owns group B, no ROM function that uses ROM data may run**, not even `esp_rom_delay_us`, and interrupts
-  stay masked until the gate is back at 0. [HW]
+  stay masked until the gate is back at 0. [HW] Exception for the other core: 3.7.
 - Use whole bytes only. After the write, a barrier, then a short settling time (RX side of the reference: 16
   sample periods). [Ref]
 - Switching groups is a **single register write** and works while the RF engine runs (RX). [Ref+M]
@@ -319,6 +319,13 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   80 MSa/s. [HW]
 - The internal SRAM is not cached, the CPU sees the samples at once. [HW]
 - Gives the full 10 bits, needs neither pins nor PARLIO.
+- **Live to the PC**: core 1 captures with masked interrupts and packs, core 0 runs FreeRTOS and USB. No block lost in
+  5 s at 20 MSa/s with 8 bits and at 16 MSa/s with 10 bits; phase of a carrier without a step at 10, 13.3 and 16 MSa/s. [HW]
+  - Core 0 may only run code that needs no ROM data in group B. **The PHY library breaks this once per second** (timer
+    of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
+  - Packing a half on core 1: 8 bits 63 600 cycles, 10 bits (5 bytes for 2 samples) 42 100, of 131 000 at 20 MSa/s. [HW]
+  - Four blocks of 8192 samples in internal SRAM are enough as a buffer in front of USB; at most one was waiting. [HW]
+  - How far the PLL drifts without the tracking: [Open].
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
