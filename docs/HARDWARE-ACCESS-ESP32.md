@@ -424,6 +424,7 @@ the phase noise four times as high (0.10 rad) as at 2478 MHz. [HW]
 **Backoff:** ≈ 0.24 dB per step, 0 is the loudest. **Limit it to 84.** The vendor function computes backoff + 43 − (low
 byte of `0x3ff46004`) in 8 bits with sign, and a negative result means full power [RE]. That register reads 22 on this
 board: 104 is still quiet, 112 is at full power [HW]. 84 is safe for every value of the register.
+**It is the level of the tone only**: from 84 to 40 samples (10.2) have the same level within 1 dB. [HW]
 
 ### 10.2 Transmit register `0x600050d0`
 
@@ -511,6 +512,16 @@ QPSK, roll-off 0.35 [HW]:
   ≈ (+4.5, +0.7) on another. On one board it is the same from 2417 to 2472 MHz and within ±0.3 from boot to boot. Adding
   the opposite to I and Q brings it from −33.5 to −44 dBc and from −29 to −54 dBc; the value of the other board makes it
   worse. So the firmware has no fixed correction; the host can add one per board. [HW]
+
+**Output stage**: `ram_pbus_force_test(5, 1, pa)`, `pa` 0 to 127, also while it transmits. The chain of 10.1 leaves 127.
+At 2447 MHz, amplitude 10, within ±1 dB: [HW]
+
+| `pa` | 1 | 2 | 3 | 5 | 7 | 11 | 15 | 23 | 31 | 47 | 63 | 71 | 95 | 111 | 127 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dB over `pa` 1 | 0 | 3 | 5 | 7 | 11 | 15 | 16 | 17 | 22 | 26 | 28 | 24 | 32 | 33 | 35 |
+
+The stage before it, `ram_pbus_force_test(1, 2, bb)`, stays as the chain leaves it (288): 292 is 10 dB louder, but the
+carrier rises by 18 dB. [HW]
 
 ### 10.5 Playback engine `0x60033d98`
 

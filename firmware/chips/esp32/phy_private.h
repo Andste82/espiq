@@ -16,6 +16,7 @@ void rom_set_rxclk_en(int v);
 
 /* §10.1 [HW] */
 void rom_stop_tx_tone(int v);
+void ram_pbus_force_test(unsigned block, unsigned mode, unsigned value);
 
 /* analog registers through the internal I2C bus [HW] */
 unsigned ram_chip_i2c_readReg(unsigned block, unsigned host, unsigned reg);

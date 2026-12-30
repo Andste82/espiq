@@ -58,6 +58,9 @@ enum {
  * takes 12 cycles, at 0x600050d0 18. */
 #define E32_TX_SAMPLE_REG    0x3ff450d0u
 
+/* §10.4 the output stage in ram_pbus_force_test(): block; mode 1, value 0 to 127 [HW] */
+#define E32_PBUS_PA          5u
+
 /* §10.1 0.24 dB per step, 0 is the loudest. Above 84 the vendor's calculation can overflow to full power [RE, HW]. */
 #define E32_TX_BACKOFF       80u
 _Static_assert(E32_TX_BACKOFF <= 84, "full power");
