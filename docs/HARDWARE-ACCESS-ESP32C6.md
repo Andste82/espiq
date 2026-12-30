@@ -545,6 +545,9 @@ values. After every channel setup, in `0x600a0450`: [HW]
 - **The correction rounds to whole DAC steps**, so the image gets worse below an amplitude of ≈ 6. Leave it on there
   too: the carrier is the stronger line and gets weaker with it.
 
+**Carrier: no fixed value removes it.** It is a constant offset of 0.7 to 1.5 DAC steps at 2300 to 2700 MHz, but every
+start of the chip gives another one, because the PHY calibrates anew: Q between −1.0 and +0.3 in five starts. [HW]
+
 ### 10.3 DC register `0x600a0444`
 
 I `[9:0]`, Q `[19:10]`; keep the upper bits. The DAC holds the last value. The CPU writes it at the sample rate.

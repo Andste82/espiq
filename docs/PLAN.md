@@ -493,11 +493,15 @@ Ideas without a phase. None of them is needed for the phases above.
     filter within the time core 1 has.
   - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
   - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
-- **`espiq calibrate`: LO leakage of the transmitter.** The leakage is a constant offset at the converter, different on
-  every board (ESP32 §10.4). A second receiver (another ESPIQ device or a HackRF) measures it at a few offsets, the host
-  computes the best one, stores it per serial number and adds it to the TX samples. The firmware does not change.
-  To be shown: that the offset of a board holds over weeks and temperature. Without a calibration, a signal placed a few
-  kHz beside the centre avoids the leakage.
+- **`espiq calibrate`: LO leakage of the transmitter.** The leakage is a constant offset at the converter (ESP32 §10.4,
+  C5 §10.5, C6 §10.2). A second receiver (another ESPIQ device or a HackRF) measures it at a few offsets, the host
+  computes the best one and adds it to the TX samples. The firmware does not change, and the correction is off by
+  default.
+  - On the C5 and C6 the offset changes with every start of the chip, so a value stored per board does not work: it has
+    to be measured after each start. Only worth it if an application needs the carrier gone.
+  - To be shown: how long an offset holds while the chip runs, over retuning and temperature; whether the ESP32 keeps
+    its offset over a restart.
+  - Without a calibration, a signal placed a few kHz beside the centre avoids the leakage.
 
 ---
 

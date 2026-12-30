@@ -88,7 +88,7 @@ ESPPORT=/dev/ttyACM0 cmake --build --preset esp32c5 --target flash
 
 ## Status
 
-Early, but working. Receive and transmit are tested on real hardware against a HackRF, so transmission up to 6 GHz only.
+Early, but working. Receive and transmit are tested on real hardware against a HackRF, above 6 GHz with a second C5.
 Levels are relative, not calibrated in dBm.
 
 ## Before you transmit
