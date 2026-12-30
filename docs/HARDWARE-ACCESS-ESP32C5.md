@@ -376,7 +376,7 @@ phy_set_rxclk_en(1);
 
 - `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. [HW]
 - **The PLL reaches 2095 to 2690 and 4740 to 6330 MHz**, other chips a bit more or less (2140/2150–2716 MHz according to
-  `zsdr` [Ref]). ESPIQ offers 2120–2680 and 4760–6280 MHz for RX. Checked every 40 or 80 MHz with the harmonics of the
+  `zsdr` [Ref]). ESPIQ offers 2120–2680 and 4760–6280 MHz. Checked every 40 or 80 MHz with the harmonics of the
   crystal, which are received at every multiple of 40 MHz: each arrived within 0.4 kHz of its place. [HW]
 - The analog register `0x63:11` (host 1) holds the capacitor code of the PLL: `0xff` at the lower end of its range, 0 at
   the upper one. [HW]
@@ -973,9 +973,11 @@ Verified at 5240 MHz with amplitude 50: same orientation of the spectrum as at 2
 −35…−40 dBc, line at LO + 2.5 MHz −36 dBc. [HW]
 
 The streamed tone at 2402, 2482, 5155, 5200, 5745 and 5865 MHz: phase unbroken, image −31…−35 dBc; LO leakage −35…−37
-dBc at 2.4 GHz and −23 dBc at 5 GHz. 2483–2500, 5250–5725 and 5875–5895 MHz are not tested [Open]. [HW]
+dBc at 2.4 GHz and −23 dBc at 5 GHz. [HW]
 
-→ capability: tx on the same bands as rx.
+→ capability: tx on the same bands as rx. A tone at −30 dB arrived at its place and on its side at 9 frequencies from
+2120 to 2680 MHz and at 11 from 4760 to 5990 MHz, off the Wi-Fi grid too; the image was at −28 to −39 dBc. [HW] Above
+6000 MHz the HackRF does not receive, so up to 6280 MHz only the PLL is checked, with the receiver (6.1).
 
 ### 10.7 CPU-paced TX through `0x600a0c08`
 
@@ -1162,7 +1164,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | Capability | C5 value | Basis |
 |---|---|---|
 | RX frequency range | 2120 to 2680 and 4760 to 6280 MHz | §6.1 [HW] |
-| TX frequency range | the bands of RX; verified 2402–2482 and 5155–5240, 5745, 5865 MHz | §10.6 [HW] |
+| TX frequency range | the bands of RX; measured up to 5990 MHz | §10.6 [HW] |
 | Tuning step | 1 kHz (int16 kHz offset, ±32 767 kHz), RX and TX | §6.2 [HW] |
 | Retune time | ≈ 0.7–1.3 ms; during a stream ≤ 3.3 ms of samples lost | §6.1, §8.9 [HW] |
 | Frequency accuracy | crystal −5…−7 ppm vs reference, drift ≈ 0.5 ppm / 20 s, ≈ 2.4 ppm overnight: needs calibration | §6.3 [HW] |
@@ -1219,4 +1221,3 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 9. TX images at the band edge of profiles 0, 1, 4 and 5. (10.9)
 10. Full duplex: RX capture while the TX chain is on. (12)
 11. BLE GFSK packets through the controller's engine (`0x600a1800+`) without the full controller. (11.1)
-12. TX at 2483–2500, 5250–5725 and 5875–5895 MHz. (10.6)

@@ -18,7 +18,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 
 | | ESP32-C5 | ESP32-C6 | ESP32 |
 |---|---|---|---|
-| **Bands** | RX 2.12–2.68 and 4.76–6.28 GHz, TX 2.4 GHz and 5 GHz | 2.4 GHz (1.84–2.88 GHz) | 2.4 GHz |
+| **Bands** | 2.4 GHz (2.12–2.68 GHz), 5 GHz (4.76–6.28 GHz) | 2.4 GHz (1.84–2.88 GHz) | 2.4 GHz |
 | **Receive** | stream, snapshot | stream, snapshot | stream, snapshot |
 | **Transmit** | stream, loop | stream, loop | stream, loop |
 | **Stream rate** | 78 / 156 / 208 / 312 / 417 kSa/s | RX 78 / 156 / 208 / 312 / 400 kSa/s; TX also 417 kSa/s | 21 / 36 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ also 125 kSa/s |
