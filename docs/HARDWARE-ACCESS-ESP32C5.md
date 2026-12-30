@@ -142,8 +142,10 @@ In the probe this lowers the use of bank 0 from 127 633 B to 81 575 B. [HW]
 there without a warning when HP SRAM is short, and spilled locals on such a stack cost ≈ 200 cycles per loop iteration.
 Without it the creation of the task fails visibly. `MALLOC_CAP_INTERNAL` counts LP SRAM (15 944 bytes) as internal. [HW]
 
-**Cold data goes to PSRAM** (`ESPIQ_COLD`). ≈ 1.2 KB of internal RAM are free when the firmware is ready; nothing is
-allocated afterwards. [HW]
+**Cold data goes to PSRAM** (`ESPIQ_COLD`). **3 KB of internal RAM are free when the firmware is ready**; nothing is
+allocated afterwards. The boot log shows the number. With too little the firmware hangs in the start and the native USB
+port with it, so that only a reset over the UART bridge helps. `CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y` and
+`CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y` together gain 3.3 KB. [HW]
 
 ### 2.5 Boot and bring-up without the Wi-Fi stack
 
@@ -571,6 +573,7 @@ of stop band.
 |---|---|---|---|---|
 | 0 | pairs → CIC2 16 → CIC2 2 → `hbw7` → `hbf23` | 78.125 kSa/s ci16, ci8 | 62.5 kHz | pass band of `hbf23` |
 | 1, 4 | pairs → CIC2 16 → CIC2 2 → `hbf23` | 156.25 kSa/s ci8 (1), ci16 (4) | 96 kHz | the CIC2 with a total R = 64 folds into ±48 kHz at ≤ −30.2 dB |
+| 7 | pairs → CIC2 12 → CIC2 2 → `hbf23` | 208.33 kSa/s ci16 | 128 kHz | folds ≤ −30.3 dB, calculated |
 | 5 | pairs → CIC2 16 → `hbf23` | 312.5 kSa/s ci8 | 187.5 kHz | 30 dB |
 | 6 | pairs → CIC2 12 → `hbf23` | 416.667 kSa/s ci8 | 250 kHz | 30 dB |
 
@@ -672,7 +675,8 @@ by the clock (3.6) and advance the sample index, so a gap is visible to the host
 | 1 (156.25 kSa/s ci8) | 68.0 % | 138 000 |
 | 4 (156.25 kSa/s ci16) | 70.3 % | 128 000 |
 | 5 (312.5 kSa/s ci8) | 76 % | 153 000 |
-| 6 (416.667 kSa/s ci8) | 91.5 % | 129 000 |
+| 6 (416.667 kSa/s ci8) | 92 % | 129 000 |
+| 7 (208.333 kSa/s ci16) | 83 % | 100 000 (without) |
 
 All [HW]. The load is the CPU time from a harvest's start to its end without the waiting for the BitScrambler, during
 which the transport is served. In profile 6 the FIFO is filled mostly inside that time, in the others mostly outside.
@@ -978,10 +982,11 @@ ticks per period, and the hand-off drifts out of the overlap. The smallest margi
 
 **Interpolation.** Two halfbands, then linear ramps to 40 MSa/s. The CPU writes the ramps: the BitScrambler would need
 44.4 M words/s, the AHB carries at most 40 M. [HW-derived] A ramp has 16, 8 or 4 steps of 8
-words; in profile 6 there is time for 2 steps of 12 words only.
+words, in profile 7 4 of 12, in profile 6 4 of 6. For that the limit is tested once per block instead of per value.
 
 **USB.** The FIFO holds one packet of 64 bytes, and the host can send the next one only when it is empty. At 833 kB/s a
-packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps. Read the
+packet may wait ≈ 8 µs. So the engine's interrupt also takes packets, every 4 µs, while it writes the ramps; heads
+and ends of frames go to the task through a small queue. Looking more often costs more CPU time than it gains. Read the
 packet's length from the length register instead of asking before each byte: 24 instead of 42 cycles per byte. The port
 then receives up to 928 kB/s.
 
@@ -992,7 +997,8 @@ then receives up to 928 kB/s.
 | 0: 78.125 kSa/s ci16 | 53–60 % |
 | 1: 156.25 kSa/s ci8, 4: ci16 | 72–73 % |
 | 5: 312.5 kSa/s ci8 | 75–76 % |
-| 6: 416.7 kSa/s ci8 | 83 % |
+| 6: 416.7 kSa/s ci8 | 91 % |
+| 7: 208.3 kSa/s ci16 | 72 % |
 
 Profiles 2 (20 MSa/s) and 3 (80 MSa/s) are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played at
 40 MSa/s, because the engine has no lower rate.
@@ -1005,8 +1011,8 @@ Profiles 2 (20 MSa/s) and 3 (80 MSa/s) are loops (10.4). The 20 MSa/s loop is do
 
 The level follows `GAIN` within ≈ 1 dB per 6 dB step.
 
-**Images of profile 6.** Its short ramps leave images at ± 3.333 MHz: −27 dBc for a tone at 160 kHz (band edge 166.7
-kHz), −26 dBc calculated. For the other streams −31 dBc is calculated [Open].
+**Images far out**, calculated for a tone at 0.38 of the rate: profile 6 −32 dBc at ± 6.67 MHz, profile 7 −32 dBc at
+± 3.33 MHz. [HW-derived]
 
 **The host has to write at least 16 KiB at a time in profile 6.** Every `write()` ends with a USB packet that is not
 full. With 2 KiB per write only ≈ 409 of 416.7 kSa/s arrive and the device runs dry after 6–8 s; from 8 KiB on its
@@ -1019,7 +1025,7 @@ ahead by half a reserve, and the device plays zeros meanwhile.
 **Switching off.** The transmitter goes off on stop, on a fault, when nothing comes from the host (`PROTOCOL.md` 7.4;
 the carrier is gone within 0.8 s after the host process dies) and by the RWDT, which also ends a loop.
 
-→ capability: tx stream from the host up to 416.7 kSa/s ci8 or 156.25 kSa/s ci16, output at 40 MSa/s.
+→ capability: tx stream from the host up to 416.7 kSa/s ci8 or 208.3 kSa/s ci16, output at 40 MSa/s.
 
 ### 10.10 TX safety rules
 
@@ -1117,12 +1123,12 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | Raw sample format | 10-bit signed I/Q, RX spectrum mirrored (negate Q) | §4 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/20/10/8/4 MSa/s (no anti-alias filter below 20) | §3.3, §5 [HW] |
 | RX continuous input | 20 MSa/s, gap-free at sample level | §3.7 [HW] |
-| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
+| RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable) or 208.3 kSa/s ci16 (≈ 30 dB, 128 kHz usable); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
 | RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
 | TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s | §10.4 [HW] |
-| TX continuous stream | from the host ≤ 156.25 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
+| TX continuous stream | from the host ≤ 208.3 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
 | TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
 | TX purity | LO leakage −27…−42 dBc, image −30…−40 dBc (HackRF-limited) | §10.5 [HW] |
 | Full duplex (RX while TX) | not tested | [Open] |

@@ -58,7 +58,7 @@ uint32_t espiq_cic2_run_pairs(espiq_cic2_t *s, const uint32_t *pairs, uint32_t n
 
 typedef struct {
     uint8_t r1;            /* first decimator: 16 or 12 pairs, i.e. 32 or 24 raw words */
-    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3; only 0 with r1 = 12 */
+    uint8_t r2_log2;       /* second CIC2: R = 1 << r2_log2, 0..3; 0 or 1 with r1 = 12 */
     uint8_t halfbands;     /* 0 none, 1 sharp, 2 wide then sharp */
     bool mirrored;         /* the hardware delivers RF above the LO at negative frequency: negate Q */
     uint8_t format;        /* enum espiq_format */

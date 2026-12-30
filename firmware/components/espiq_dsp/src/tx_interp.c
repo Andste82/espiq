@@ -91,13 +91,8 @@ static inline int32_t with_gain(int32_t v, int32_t gain)
     return ((rail_i(v) * gain + (1 << 20)) >> 21) + ((rail_q(v) * gain + (1 << 20)) >> 21) * 65536;
 }
 
-/* Both rails are tested at once; beyond the limit happens only near full scale. */
-static inline int32_t limited2(int32_t v, int32_t max)
-{
-    const uint32_t both = (uint32_t)max * 0x10001u;
-    if (__builtin_expect((((both + (uint32_t)v) | (both - (uint32_t)v)) & 0x80008000u) == 0, 1)) return v;
-    return limited(rail_i(v), max) + limited(rail_q(v), max) * 65536;
-}
+/* Bit 15 or 31 is set if a rail is beyond the limit, which both holds for either rail. */
+static inline uint32_t beyond(int32_t v, uint32_t both) { return (both + (uint32_t)v) | (both - (uint32_t)v); }
 
 void ESPIQ_HOT espiq_tx_interp8(espiq_tx_interp_t *c, const int8_t *in, uint32_t n, int32_t *points)
 {
@@ -110,10 +105,18 @@ void ESPIQ_HOT espiq_tx_interp8(espiq_tx_interp_t *c, const int8_t *in, uint32_t
         y[2 * S2 - 1 + 2 * k] = with_gain(SHARP8 * x[S1 - 1 + k], gain);
         y[2 * S2 + 2 * k] = with_gain(between(hb8_sharp, S1, x + S1 - 1 + k), gain);
     }
-    for (const int32_t *p = y + S2 - 1, *end = p + 2 * n; p < end; p++, points += 2) {
-        points[0] = limited2(WIDE8 * p[0], max);
-        points[1] = limited2(between(hb8_wide, S2, p), max);
+    /* Beyond the limit happens only near full scale, so one test serves all points. */
+    const uint32_t both = (uint32_t)max * 0x10001u;
+    uint32_t over = 0;
+    int32_t *o = points;
+    for (const int32_t *p = y + S2 - 1, *end = p + 2 * n; p < end; p++, o += 2) {
+        const int32_t a = WIDE8 * p[0], b = between(hb8_wide, S2, p);
+        o[0] = a;
+        o[1] = b;
+        over |= beyond(a, both) | beyond(b, both);
     }
+    if (over & 0x80008000u)
+        for (; points < o; points++) *points = limited(rail_i(*points), max) + limited(rail_q(*points), max) * 65536;
     for (uint32_t k = 0; k < 2 * S1 - 1; k++) x[k] = x[k + n];
     for (uint32_t k = 0; k < 2 * S2 - 1; k++) y[k] = y[k + 2 * n];
 }
@@ -138,9 +141,10 @@ static inline __attribute__((always_inline)) void ramps(const int32_t *s, uint32
 
 void ESPIQ_HOT espiq_tx_ramps(const int32_t *s, uint32_t n, uint32_t steps_log2, uint32_t hold, uint32_t *words)
 {
-    /* Constant numbers let the compiler unroll everything; these two are the ones that have to be fast. */
+    /* Constant numbers let the compiler unroll everything; these are the ones that have to be fast. */
     if (hold == 8 && steps_log2 == 2) ramps(s, n, 2, 8, words);
-    else if (hold == 12 && steps_log2 == 1) ramps(s, n, 1, 12, words);
+    else if (hold == 6 && steps_log2 == 2) ramps(s, n, 2, 6, words);
+    else if (hold == 12 && steps_log2 == 2) ramps(s, n, 2, 12, words);
     else if (hold == 8) ramps(s, n, steps_log2, 8, words);
     else ramps(s, n, steps_log2, hold, words);
 }

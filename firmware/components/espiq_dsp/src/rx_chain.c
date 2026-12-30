@@ -50,13 +50,13 @@ static inline __attribute__((always_inline)) uint32_t halfband(const int16_t *h,
  * exactly one CIC2 with the product of both rates. */
 static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t n, int32_t *out)
 {
-    const uint32_t r2 = 1u << c->cfg.r2_log2, shift = 4u + 2u * c->cfg.r2_log2;
-    const int32_t round = 1 << (shift - 1);
+    /* r1 = 12 has the gain 288 instead of 512: times 32 / (288 * r2^2) in Q16. At most 288 * 512 * 7282 < 2^31. */
+    const bool r12 = c->cfg.r1 == 12;
+    const uint32_t r2 = 1u << c->cfg.r2_log2, shift = r12 ? 16u : 4u + 2u * c->cfg.r2_log2;
+    const int32_t round = 1 << (shift - 1), mul = !r12 ? 1 : r2 == 1 ? 7282 : 1820;
     int32_t *o = out;
     if (r2 == 1) {
-        /* r1 = 12 has the gain 288: times 32 / 288 in Q16. At most 288 * 512 * 7282 < 2^31. */
-        const int32_t mul = c->cfg.r1 == 12 ? 7282 : 4096;
-        for (uint32_t k = 0; k < 2 * n; k++) out[k] = (in[k] * mul + 32768) >> 16;
+        for (uint32_t k = 0; k < 2 * n; k++) out[k] = (in[k] * mul + round) >> shift;
         return n;
     }
     __typeof__(c->cic_low) s = c->cic_low;
@@ -70,8 +70,8 @@ static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t 
         uint32_t di = s.i1 - s.ci0, dq = s.q1 - s.cq0;
         s.ci0 = s.i1;
         s.cq0 = s.q1;
-        *o++ = ((int32_t)(di - s.ci1) + round) >> shift;
-        *o++ = ((int32_t)(dq - s.cq1) + round) >> shift;
+        *o++ = ((int32_t)(di - s.ci1) * mul + round) >> shift;
+        *o++ = ((int32_t)(dq - s.cq1) * mul + round) >> shift;
         s.ci1 = di;
         s.cq1 = dq;
     }
@@ -84,7 +84,7 @@ static inline uint32_t cic_low(espiq_rx_chain_t *c, const int32_t *in, uint32_t 
 
 bool espiq_rx_chain_init(espiq_rx_chain_t *c, const espiq_rx_chain_cfg_t *cfg)
 {
-    const bool r_ok = cfg->r1 == 16 ? cfg->r2_log2 <= 3 : cfg->r1 == 12 && cfg->r2_log2 == 0;
+    const bool r_ok = cfg->r1 == 16 ? cfg->r2_log2 <= 3 : cfg->r1 == 12 && cfg->r2_log2 <= 1;
     if (!r_ok || cfg->halfbands > 2 || cfg->format > ESPIQ_FMT_CI8) return false;
     memset(c, 0, sizeof *c);
     c->cfg = *cfg;
