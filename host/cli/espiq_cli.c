@@ -10,7 +10,8 @@
  * bench receives with every continuous profile and format in turn (default: 5 s each) and shows what arrives.
  * Without -n a continuous profile runs until Ctrl-C. rx writes interleaved I/Q in the chosen
  * format; missing samples are written as zeros, so time stays right. tx sends a file of the same form (- is the
- * standard input); -l lowers the level (0 = full), -r repeats a loop profile (default: until Ctrl-C).
+ * standard input); -l sets the level in dB (default 0, "caps" shows the range), -r repeats a loop profile (default:
+ * until Ctrl-C).
  * sweep shows a span wider than one profile, as lines like those of hackrf_sweep: -f in MHz (default: the whole band),
  * -w widest bin (default 100000), -a spectra averaged per step (default 4), without -N until Ctrl-C.
  * -c corrects the crystal of the device: its error in ppm, positive if it is fast, as in other SDR programs. The device

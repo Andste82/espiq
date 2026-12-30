@@ -16,10 +16,12 @@ RATE, N = 2300000, 4600                                  # 2 ms, 500 Hz
 ap = argparse.ArgumentParser()
 hw.options(ap)
 ap.add_argument("--mhz", type=float, default=2440)
-ap.add_argument("--level", type=float, default=-14)
+ap.add_argument("--level", type=float)
 ap.add_argument("--vga", type=int, default=14)
 args = ap.parse_args()
 hw.use(args)
+if args.level is None:
+    args.level = hw.quiet()
 base, center, path = args.mhz * 1e6, args.mhz * 1e6 - 350e3, os.path.join(hw.TMP, "gr.cs8")
 
 

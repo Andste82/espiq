@@ -71,7 +71,8 @@ static const espiq_stream_caps_t streams[] = {{
 }, {
     .bands = bands, .n_bands = COUNT(bands),
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
-    .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
+    /* §10.5: 0 is the lowest setting of the output stage */
+    .gain = {.min_cdb = -4000, .max_cdb = C5_TX_MOST_CDB, .step_cdb = 1, .default_cdb = 0},
     .tx_ring = 65536, .tx_reserve = 2048,
     .levels = tx_levels, .n_levels = COUNT(tx_levels),
 }};

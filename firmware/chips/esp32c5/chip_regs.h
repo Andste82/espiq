@@ -66,6 +66,10 @@
 #define C5_TX_IQ_ON              0x00002000u    /* values [5:0] and [12:6]; with bit 14 they have no effect */
 #define C5_TX_SCALE_MASK         0x00ffff00u
 #define C5_TX_SCALE              0x000f0f00u
+/* §10.5 the output stage in phy_pbus_force_test(): block, and the value for mode 1 with the setting in bits 5:0 [HW] */
+#define C5_PBUS_PA_2G            6u
+#define C5_PBUS_PA_5G            10u
+#define C5_PBUS_PA_ON            0x1c0u
 #define C5_TX_BACKOFF            200          /* 0.25 dB; only for the moment of the test tone (§10.2) */
 
 /* §6.2 RF PLL offset field in the PHY's private state [RE]/[HW] */

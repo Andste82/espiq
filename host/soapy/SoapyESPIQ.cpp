@@ -4,7 +4,7 @@
  *
  * Mapping: sample rates are the stream's continuous profiles, gain is in dB from cdB, everything is learned from the
  * device's capabilities. Snapshot and loop profiles are not offered: SoapySDR applications expect an endless stream.
- * The transmit gain is the level: 0 dB is the end of the linear range at the lowest setting of the output stage.
+ * The transmit gain is the level: 0 dB is full scale at the lowest setting of the output stage.
  *
  * Threads: libespiq is not thread safe, so every call to it holds dev_mutex_. While a stream runs, reader_ calls
  * espiq_rx_poll() and queues the samples; setters take the mutex between two polls. queue_mutex_ is only ever taken

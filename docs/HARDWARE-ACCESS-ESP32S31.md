@@ -626,11 +626,11 @@ and the clock; the RX start ends the playback. [HW] Both at once is not possible
 
 ### 5.7 Level and purity [HW]
 
-`phy_pbus_xpd_tx_on(pa, bb)`: `pa` 0 to 31, `bb` a bit mask. Neither is monotonic, a table is needed:
+`phy_pbus_xpd_tx_on(pa, bb)`: `pa` 0 to 63, `bb` a bit mask. Neither is monotonic, a table is needed:
 
-| `pa` | 0 | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 16 | 20 | 24 | 25 | 26 | 28 | 30 | 31 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| dB over `pa` 0 | 0 | 6 | 10 | 12 | 14 | 17 | 6 | 20 | 10 | 23 | 12 | 18 | 21 | 26 | 28 | 29 |
+| `pa` | 0 | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 16 | 20 | 24 | 25 | 26 | 28 | 30 | 31 | 39 | 47 | 55 | 63 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| dB over `pa` 0 | 0 | 6 | 10 | 12 | 14 | 17 | 6 | 20 | 10 | 23 | 12 | 18 | 21 | 26 | 28 | 29 | 31 | 33 | 34 | 34 |
 
 | `bb` | 0 | 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 160 | 256 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -643,8 +643,8 @@ and the clock; the RX start ends the playback. [HW] Both at once is not possible
   half the amplitude `pa` 30 has −38 dBc.
 - **`bb` stays 0.** With `pa` 31 it adds distortion (−34 to −37 dBc already at ±60), and from `bb` 2 at ±300 the chip
   resets.
-- → capability: TX level from `pa` 0 to `pa` 31 with ±511: nominally 33.6 dB over `pa` 0 with ±300. The output stage
-  saturates before that.
+- `pa` above 31 is measured at an amplitude of 30 only, not at full amplitude.
+- → capability: TX level over 34 dB by the output stage, the rest by the amplitude.
 - **`pa` while it transmits**: `phy_pbus_force_test(5, 1, 0x1c0 + pa)`, no gap in the stream. The samples in the ring
   still have the old level, so for about 1 ms the output is off by up to the distance of two settings.
 - The analog filter of the transmitter has registers of its own (6.5).
@@ -1132,7 +1132,7 @@ Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-
 | RX gain | manual index 0…71, 0.99 dB per step, or hardware AGC (6.5) | [HW] |
 | RX analog bandwidth | 13–54 MHz (capacitor code 60…0), auto from rate | [Ref] |
 | DC correction | PHY calibration (AGC) or software 2×2 Newton loop (manual gain) | [Ref], [RE] |
-| TX level | 29 dB with `pa`, 10 dB with `bb`, not in dBm (5.7) | [HW] |
+| TX level | 34 dB with `pa`, 10 dB with `bb`, not in dBm (5.7) | [HW] |
 | Spectral orientation | all paths known (section 4) | [HW] |
 | Duplex | half, 17 µs (5.1) | [HW] |
 | Transport | USB HS bulk, ~44 MB/s in each direction | [HW] |
