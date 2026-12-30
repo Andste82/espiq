@@ -8,7 +8,7 @@
  * the line (PROTOCOL.md 2.4). GPIO17 is an output only while UART2 is the line.
  *
  * The interrupt has level 3 and runs on core 0, in every state of the program. So nothing on this core may mask
- * interrupts for longer than the receive FIFO holds out behind its threshold (0.27 ms at 3 Mbaud).
+ * interrupts for longer than the receive FIFO holds out behind its threshold (0.27 ms at 3 Mbaud, 0.17 ms at 6).
  */
 #include <stdio.h>
 
@@ -35,8 +35,9 @@
 #define TX_FILL     120u      /* the last 8 bytes stay free: filling the FIFO completely loses two (ESP32 §9) */
 #define RX_TIMEOUT  16u       /* bit times of silence until fewer bytes than the threshold are fetched */
 /* Thresholds by rate. Up to 1 Mbaud: 64 bytes are left for the interrupt, 0.69 ms at 921 600 baud, and 0.35 ms before
- * the line runs dry. Above: 80 bytes, 0.27 ms at 3 Mbaud, and 0.16 ms. */
-#define RX_FULL(baud)   ((baud) > 1000000u ? 48u : 64u)
+ * the line runs dry. Up to 3 Mbaud: 80 bytes, 0.27 ms, and 0.16 ms. Above: 104 bytes, 0.17 ms at 6 Mbaud, and 0.08 ms;
+ * the CRC of a frame takes part of that. */
+#define RX_FULL(baud)   ((baud) > 3000000u ? 24u : (baud) > 1000000u ? 48u : 64u)
 #define TX_EMPTY(baud)  ((baud) > 1000000u ? 48u : 32u)
 #define RX_PIECE    16u       /* most reads in a row with all interrupts masked: about 2 us */
 #define RX_EVENTS   (UART_INTR_RXFIFO_FULL | UART_INTR_RXFIFO_TOUT | UART_INTR_RXFIFO_OVF)
