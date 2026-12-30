@@ -312,6 +312,9 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
    groups**. When it has passed the end, gate `=` the group of the next half. The released half is complete; read it.
 5. End: `0x20109004 = ctrl` (writer off), gate `= 0`, only then interrupts on.
 
+- **Switch off the packet watchdog of the PHY**: `0x20107c3c` and `0x20107c40`, clear bits 31 and 30. Without Wi-Fi
+  packets it resets the baseband every 139.27 ms, and the samples stand still for 1.75 µs, in every RX path. One of
+  the two registers is enough; the PHY may set them again when it tunes [Ref]. [HW]
 - **Step 4 needs the overlap.** The switch itself is exact to the sample, no word is lost or doubled at 4 to 80 MSa/s.
   But the CPU switches a few words after the boundary, and those words would be missing in the next half. [HW]
 - 20 MSa/s: 4 s without a lost sample, checked by the phase of a carrier over 511 boundaries. At 40 MSa/s no loss was
@@ -587,9 +590,19 @@ and the clock; the RX start ends the playback. [HW] Both at once is not possible
   `0x20100c0c`: bit 13 = 1 (on), bit 14 = 0, `[12:6]` = `phy_param[208]`, `[5:0]` = `phy_param[209]`. Bytes swapped or
   bit 14 set: −24 and −30 dBc. −42 to −54 dBc over `pa`, `bb` and amplitude, −42 to −52 dBc from 2400 to 2900 MHz, at
   2750 MHz −31 dBc.
-- Frequency range of the transmitter: 2400 to 2900 MHz, the received level varied by up to 30 dB in it, antennas and
-  receiver included. Below, the capacitor has to be set by hand (6.4), not tried for TX. At 5300 and 5800 MHz the PLL
-  locks, but nothing comes out.
+- **Frequency range: 2180 to 2910 MHz**, the same as RX, below 2340 and above 2900 MHz with the capacitor set by hand
+  (6.4). At 5300 and 5800 MHz the PLL locks, but nothing comes out.
+
+Signal over the band, `pa` and `bb` 0, amplitude 100, received with an ESP32-C5 (its own errors included):
+
+| MHz | 2180 | 2220 | 2260 | 2300 | 2350 | 2400 | 2450 | 2494 | 2550 | 2600 | 2680 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Received level, dBFS | −18 | −18 | −16 | −11 | −7 | −5 | −5 | −5 | −8 | −13 | −23 |
+| Mirror image, dBc | −45 | −46 | −50 | −50 | −50 | −55 | −56 | −55 | −49 | −47 | −45 |
+| Carrier at the LO, dBc | −49 | −47 | −50 | −51 | −48 | −57 | −54 | −54 | −52 | −50 | −49 |
+
+The phase stays within 0.4 to 0.6° rms over 0.4 ms. From 2700 to 2910 MHz, measured with a HackRF: mirror image −28 to
+−45 dBc, limited by the level that arrived.
 
 ---
 
@@ -776,7 +789,11 @@ one, otherwise 2412; then `phy_set_freq(MHz, 0)`; then PLL recovery (6.4).
 - The kHz offset of `phy_set_freq` works from −300 to +500 kHz as given. [HW]
 - `phy_set_freq` takes 0.4 ms, `phy_chip_set_chan` 0.1 ms. [HW]
 
-→ capability: RX range 2180–2910 MHz.
+**Quality of reception** [HW], a tone from an ESP32-C5, 2180 to 2680 MHz in 12 steps, gain index 40 to 50: 71 to 75 dB
+over the noise in 1.3 kHz, mirror image −44 to −52 dBc, phase 0.4 to 0.5° rms over 0.75 ms. Below 2340 MHz the same
+signal needs about 10 dB more gain.
+
+→ capability: RX and TX range 2180–2910 MHz.
 
 ### 6.4 PLL recovery (below 2340 MHz only) [Ref+M]
 
@@ -1021,7 +1038,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | TX `PF_CONTINUOUS` | gate rotation, live from the PC up to 20 MSa/s ci8 (5.5) | [HW] |
 | TX rates | as RX (5.2) | [HW] |
 | TX format | 32-bit word, I[9:0], Q[19:10], 10-bit signed | [HW] |
-| Frequency range | RX 2180–2910 MHz (6.3), TX 2400–2900 MHz (5.7) | [HW] |
+| Frequency range | RX and TX 2180–2910 MHz (6.3, 5.7) | [HW] |
 | Fine tuning | kHz offset (`phy_set_freq` arg 2) | [HW] |
 | RX gain | manual index 0…71, 0.99 dB per step, or hardware AGC (6.5) | [HW] |
 | RX analog bandwidth | 13–54 MHz (capacitor code 60…0), auto from rate | [Ref] |
@@ -1037,7 +1054,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 
 | Question | Matters for |
 |---|---|
-| TX below 2400 MHz with the capacitor set by hand; output power in dBm | range and level of TX |
+| Output power in dBm | level of TX |
 | PLL without tracking over a change of temperature of more than 4 °C | long captures |
 | Which use the ROM makes of group B between `0x2f07afb0` and `0x2f07f170` | snapshots of more than 27 628 samples |
 | `phy_param` offsets per version of the PHY library | mirror image correction (5.7), DC codes (5.1) |
