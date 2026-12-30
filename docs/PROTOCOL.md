@@ -51,7 +51,7 @@ The settings of the earlier program are still there too, so a host sets everythi
 If the device falls silent, for example because it was reset, the host starts here again. All settings are back at their
 defaults then, and a UART is at 921 600 baud.
 
-### 2.4 Rate and port of a UART
+### 2.4 Rate of a UART, change of the port
 
 The host knows its bridge, so it proposes the rate:
 
@@ -65,8 +65,10 @@ The host knows its bridge, so it proposes the rate:
 
 A change of the rate sets all settings to their defaults, and the capabilities can be others: the host reads them again.
 
-A device can have more than one UART. While no stream runs, a valid command at another one makes that one the link, at
-921 600 baud and with default settings. This first command gets no answer; the host repeats it (4.2).
+A device can have more than one port, for example USB and a UART. While no stream runs, a valid command at another one
+makes that one the link, with default settings and a UART at 921 600 baud. This first command gets no answer; the host
+repeats it (4.2). During a stream the other ports are silent, also if the host of the stream has died: an endless
+receive stream then needs a reset.
 
 ---
 

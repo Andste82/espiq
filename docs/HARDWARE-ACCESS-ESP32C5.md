@@ -120,7 +120,7 @@ SOC_RESERVE_MEMORY_REGION(0x40840000, 0x4085f4f8, c5_dump_bank2);
 | `CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144`, `CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y`, `CONFIG_ESP_TIMER_IN_IRAM=n`, `CONFIG_LOG_IN_IRAM=n` | IRAM/DRAM savings (≈ 1.5 KB IRAM; the remaining 61 KB IRAM are many small PHY, flash, clock and PSRAM functions, the largest 1.3 KB) | [HW] |
 | `CONFIG_ESP_INT_WDT=n`, `CONFIG_ESP_TASK_WDT_EN=n` | masked hot loops starve both (2.7) | [HW] |
 | `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y`, `CONFIG_COMPILER_OPTIMIZATION_PERF=y`, `CONFIG_FREERTOS_HZ=1000` | speed | [HW] |
-| `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | console on UART0 (CH343); the native port carries only data | [HW] |
+| `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | boot messages and crash reports on UART0 (CH343); silent once ESPIQ has started, because UART0 is a link too | [HW] |
 | `CONFIG_ESP_SYSTEM_HW_STACK_GUARD=y` (default) | works with the stacks in HP SRAM (2.4) | [HW] |
 | No Wi-Fi stack | the stack would take ≈ 45 KB of bank 0 and pull heap into bank 2 | [HW] |
 
@@ -145,7 +145,7 @@ Without it the creation of the task fails visibly. `MALLOC_CAP_INTERNAL` counts 
 **Cold data goes to PSRAM** (`ESPIQ_COLD`). **3 KB of internal RAM are free when the firmware is ready**; nothing is
 allocated afterwards. The boot log shows the number. With too little the firmware hangs in the start and the native USB
 port with it, so that only a reset over the UART bridge helps. `CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y` and
-`CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y` together gain 3.3 KB. [HW]
+`CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y` together gain 3.3 KB, `CONFIG_GDMA_ISR_HANDLER_IN_IRAM=n` 0.4 KB. [HW]
 
 ### 2.5 Boot and bring-up without the Wi-Fi stack
 
@@ -792,7 +792,14 @@ output runs in a timer interrupt (10.9). [HW]
 - **Never touch the FIFOs while the driver ISR is active.** The chip then hangs until a reset over the UART bridge.
 - Masking interrupts while still using the driver loses packets.
 
-### 9.4 Other measured costs
+### 9.4 UART0 with DMA
+
+UHCI and GDMA move the bytes, 6 Mbaud through the CH343, which cannot do more. Streams up to 125 kSa/s in ci16 and 250
+kSa/s in ci8 run both ways, in RX with interrupts masked and the DMA's descriptors polled. Without flow control single
+frames get lost on the way to the host, more of them at 6 than at 4 Mbaud. The interrupt of the DMA needs a lower level
+than that of the TX engine. [HW]
+
+### 9.5 Other measured costs
 
 | Operation | Cost | Tag |
 |---|---|---|
@@ -1162,7 +1169,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | USB driver during a stream | its interrupts take up to 50 000 cycles at a time, deadlines are missed; suspending the scheduler does not help | [HW] |
 | Interrupts masked, driver kept | the driver cannot send, packets are lost | [HW] |
 | Direct FIFO access while the driver's interrupt is on | the chip hangs (9.3) | [HW] |
-| UART with DMA instead of USB | 600 kB/s at 6 Mbaud, less than USB. The CH343 on the board ends there, and 5, 8 and 10 Mbaud gave no usable data. The CPU load is only 1–4 %, so it is an option if load matters more than rate | [HW] |
+| UART with DMA to go beyond USB | 600 kB/s at 6 Mbaud, less than USB (9.4) | [HW] |
 | Output queue only in PSRAM | costs load all the time (93.6 instead of 91.2 % with the first stage on the CPU alone) and overruns in the tightest profile; as a second queue it costs nothing (8.6) | [HW] |
 | Output queue of 32 KiB in internal RAM | does not fit | [HW] |
 | Lower bank halves as a permanent buffer | the CPU reaches them only while it owns the bank (2.2) | [HW] |
@@ -1214,7 +1221,8 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 
 ## 13. Development setup and test method
 
-- **Flash and read crash logs through the CH343** (UART0, VID `1a86`). The native port stays silent after a crash until
+- **Flash and read crash logs through the CH343** (UART0, VID `1a86`). Until ESPIQ has started it has 115 200 baud, then
+  the rate of the link. The native port stays silent after a crash until
   it is plugged in again. [HW]
 - Toggling DTR/RTS of the native port boots the chip into ROM download mode (`boot:0x49`). Reset through the CH343. [HW]
 - Dump and modem registers survive a reset (3.1). [HW]

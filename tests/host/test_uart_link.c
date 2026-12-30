@@ -428,7 +428,7 @@ static void setup(void)
         .tx_receive = receive};
     espiq_ul_hooks(&hooks);
     CHECK_EQ(espiq_core_init(&core, &fake, &info, &espiq_ul_frames, &hooks), ESPIQ_OK);
-    CHECK(espiq_ul_init(&core, pool, sizeof pool));
+    CHECK(espiq_ul_init(&core, pool, sizeof pool, NULL, 0));
 }
 
 /* Nothing is lost for good: the pool can be cut anew (which fails while a block is out), and commands work. */

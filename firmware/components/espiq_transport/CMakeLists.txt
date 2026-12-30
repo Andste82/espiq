@@ -3,15 +3,15 @@
 # chips/<chip>. It comes as a build property, because this file also runs in a script
 # of its own to find the requirements, and only build properties reach that.
 idf_build_get_property(transport ESPIQ_TRANSPORT)
-if(transport STREQUAL "usj")
-  set(srcs "src/usj_driver.c")
-  set(requires esp_driver_usb_serial_jtag esp_hal_systimer)
+if(transport STREQUAL "usj+uart")
+  set(srcs "src/two_links.c" "src/usj_driver.c" "src/uhci_driver.c" "src/uart_link.c")
+  set(requires esp_driver_usb_serial_jtag esp_hal_systimer esp_driver_dma esp_hal_dma esp_hal_uart esp_rom log)
 elseif(transport STREQUAL "uart")
   set(srcs "src/uart_link.c")
 elseif(transport STREQUAL "usb")
   set(driver_includes "src")      # the driver uses the queue of frame_out.h
 else()
-  message(FATAL_ERROR "ESPIQ_TRANSPORT is '${transport}', known are usj, uart and usb")
+  message(FATAL_ERROR "ESPIQ_TRANSPORT is '${transport}', known are usj+uart, uart and usb")
 endif()
 idf_component_register(SRCS ${srcs} "src/frame_out.c" "src/frame_in.c" INCLUDE_DIRS "include" ${driver_includes}
                        REQUIRES espiq_core bloc

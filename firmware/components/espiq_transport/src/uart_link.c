@@ -34,9 +34,9 @@ static struct {
     /* written by the interrupt, emptied by the task */
     volatile uint8_t queue_in, queue_out, mail_in, mail_out;
 } ul;
-static struct { espiq_frame_t f; espiq_block_t *list; } queue[QUEUE];
-static struct { espiq_frame_t f; uint8_t data[PAYLOAD]; } mail[MAIL];
-static uint8_t rx_buf[ESPIQ_HDR_LEN + PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+static ESPIQ_COLD struct { espiq_frame_t f; espiq_block_t *list; } queue[QUEUE];
+static ESPIQ_COLD struct { espiq_frame_t f; uint8_t data[PAYLOAD]; } mail[MAIL];
+static ESPIQ_COLD uint8_t rx_buf[ESPIQ_HDR_LEN + PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
 static espiq_rx_t rx;
 static espiq_fi_t in;
 
@@ -56,7 +56,7 @@ static void release_list(espiq_block_t *b)
     }
 }
 
-void espiq_fi_deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list)
+static void deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list)
 {
     (void)core;
     const uint8_t at = ul.queue_in;
@@ -72,10 +72,10 @@ void espiq_fi_deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_b
     espiq_ul_port_wake();
 }
 
-void espiq_fi_deliver_frame(void *core, const espiq_frame_t *f)
+static void deliver_frame(void *core, const espiq_frame_t *f)
 {
     if (f->kind == ESPIQ_KIND_DATA) {                       /* came through the ordinary receiver */
-        if (espiq_core_tx_bytes(core, f->sid)) espiq_fi_deliver_blocks(core, f, espiq_core_to_blocks(core, f));
+        if (espiq_core_tx_bytes(core, f->sid)) deliver_blocks(core, f, espiq_core_to_blocks(core, f));
         return;
     }
     if (f->kind != ESPIQ_KIND_CMD) return;
@@ -140,7 +140,7 @@ bool espiq_ul_dispatch(void)
 void espiq_ul_silence(void)
 {
     const uint32_t state = espiq_irq_mask();
-    if (!in.active && rx.used) espiq_rx_idle(&rx, espiq_fi_deliver_frame, ul.core);
+    if (!in.active && rx.used) espiq_rx_idle(&rx, deliver_frame, ul.core);
     espiq_irq_restore(state);
 }
 
@@ -237,13 +237,32 @@ static void rate_work(void)
 
 static void link_baud(uint32_t baud) { ul.wanted = baud; }
 
+/* Interrupt masked. What waits for the line. */
+static void drop_output(void)
+{
+    espiq_fo_flush();
+    bloc_release(ul.sending);
+    ul.sending = NULL;
+}
+
+void espiq_ul_end(void)
+{
+    wait_sent();
+    const uint32_t state = espiq_irq_mask();
+    drop_output();
+    drop_input();
+    for (int k = 0; k < 2; k++) {
+        bloc_release(ul.open[k]);
+        ul.open[k] = NULL;
+    }
+    espiq_irq_restore(state);
+}
+
 void espiq_ul_restart(void (*between)(void))
 {
     wait_sent();
     const uint32_t state = espiq_irq_mask();
-    espiq_fo_flush();
-    bloc_release(ul.sending);
-    ul.sending = NULL;
+    drop_output();
     between();
     espiq_irq_restore(state);
     line_start(ESPIQ_UL_BAUD);
@@ -349,15 +368,15 @@ void espiq_ul_hooks(espiq_hooks_t *h)
     h->link_baud = link_baud;
 }
 
-bool espiq_ul_init(espiq_core_t *core, void *mem, size_t size)
+bool espiq_ul_init(espiq_core_t *core, void *mem, size_t size, void *spill, size_t spill_size)
 {
     memset(&ul, 0, sizeof ul);
     memset(&espiq_ul_stats, 0, sizeof espiq_ul_stats);
     ul.core = core;
     ul.cut = PAYLOAD;
     memset(&rx, 0, sizeof rx);
-    espiq_fi_init(&in, &rx, core);
-    if (!espiq_fo_init(mem, size, NULL, 0, PAYLOAD)) return false;
+    espiq_fi_init(&in, &rx, core, deliver_frame, deliver_blocks);
+    if (!espiq_fo_init(mem, size, spill, spill_size, PAYLOAD)) return false;
     line_start(ESPIQ_UL_BAUD);
     return true;
 }

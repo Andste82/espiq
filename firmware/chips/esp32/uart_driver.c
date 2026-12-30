@@ -395,7 +395,7 @@ static espiq_err_t uart_start(espiq_core_t *c)
 {
     core = c;
     stats.since_us = esp_timer_get_time();
-    return espiq_ul_init(core, pool, sizeof pool) ? ESPIQ_OK : ESPIQ_ERR_ARG;
+    return espiq_ul_init(core, pool, sizeof pool, NULL, 0) ? ESPIQ_OK : ESPIQ_ERR_ARG;
 }
 
 /* ---------- in the control task ---------- */
@@ -448,7 +448,6 @@ static void uart_report(char *line, size_t cap)
 const espiq_transport_t espiq_transport = {
     .baud = ESPIQ_UL_BAUD,
     .max_payload = ESPIQ_MIN_PAYLOAD,
-    .log_events = true,
     .prepare = uart_prepare,
     .start = uart_start,
     .out = &espiq_ul_frames,

@@ -23,11 +23,14 @@ espiq_block_t *espiq_fi_alloc(uint32_t *cap)
 
 void espiq_fi_release(espiq_block_t *b) { bloc_release(b->owner); }
 
-void espiq_fi_init(espiq_fi_t *in, espiq_rx_t *rx, espiq_core_t *core)
+void espiq_fi_init(espiq_fi_t *in, espiq_rx_t *rx, espiq_core_t *core, espiq_frame_fn on_frame,
+                   espiq_fi_blocks_fn on_blocks)
 {
     memset(in, 0, sizeof *in);
     in->rx = rx;
     in->core = core;
+    in->on_frame = on_frame;
+    in->on_blocks = on_blocks;
 }
 
 void espiq_fi_reset(espiq_fi_t *in)
@@ -79,7 +82,7 @@ static void search_tail(espiq_fi_t *in)
     memcpy(tail + n, in->crc_bytes, ESPIQ_PCRC_LEN);
     in->active = true;
     espiq_fi_reset(in);                        /* the next header is trusted only together with its successor */
-    espiq_rx_feed(in->rx, tail, n + ESPIQ_PCRC_LEN, espiq_fi_deliver_frame, in->core);
+    espiq_rx_feed(in->rx, tail, n + ESPIQ_PCRC_LEN, in->on_frame, in->core);
 }
 
 static void frame_end(espiq_fi_t *in)
@@ -98,7 +101,7 @@ static void frame_end(espiq_fi_t *in)
     in->rx->frames++;
     espiq_block_t *list = in->list;
     in->list = in->last = NULL;
-    espiq_fi_deliver_blocks(in->core, &in->f, list);
+    in->on_blocks(in->core, &in->f, list);
 }
 
 static inline void next_block(espiq_fi_t *in, espiq_block_t *b, uint32_t cap)
@@ -147,7 +150,7 @@ size_t espiq_fi_room(espiq_fi_t *in, uint8_t **dst)
 void espiq_fi_got(espiq_fi_t *in, size_t n)
 {
     if (!in->active) {
-        espiq_rx_got(in->rx, n, espiq_fi_deliver_frame, in->core);
+        espiq_rx_got(in->rx, n, in->on_frame, in->core);
         return;
     }
     if (!in->left) {

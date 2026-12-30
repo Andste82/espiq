@@ -125,7 +125,8 @@ pairs (C5 §8.3).
 | Option | Why |
 |---|---|
 | `CONFIG_ESP_PHY_ENABLE_CERT_TEST=y` | links the RF test API (`esp_phy_wifi_tx_tone`, `force_rx_gain`, …) |
-| `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | console on UART0; the native port carries only data |
+| `CONFIG_ESP_CONSOLE_UART_DEFAULT=y`, `CONFIG_ESP_CONSOLE_SECONDARY_NONE=y` | boot messages and crash reports on UART0; silent once ESPIQ has started, because UART0 is a link too |
+| `CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y`, `CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y`, `CONFIG_GDMA_ISR_HANDLER_IN_IRAM=n` | internal RAM: without them the start fails for lack of memory |
 | `CONFIG_ESP_INT_WDT=n`, `CONFIG_ESP_TASK_WDT_EN=n` | loops with interrupts masked starve both |
 | `CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=n`, `CONFIG_ESP_SYSTEM_PMP_IDRAM_SPLIT=n` | the CPU may read and write everywhere |
 | `CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y`, `CONFIG_COMPILER_OPTIMIZATION_PERF=y`, `CONFIG_FREERTOS_HZ=1000` | speed |
@@ -149,7 +150,7 @@ pairs (C5 §8.3).
 `librftest.a` needs a function `cmd_parse` from the program. [Ref]
 
 On the C5 the clock of the Wi-Fi MAC makes DMA transfers fail (C5 §2.5). On the C6 it is bit 9 of `0x600a9814` [IDF],
-which step 1 of 3.2 switches on. It matters only if ESPIQ uses the GDMA here. [Open]
+which step 1 of 3.2 switches on. The UART uses the GDMA here (9.1); whether this clock disturbs it is not known. [Open]
 
 ### 2.5 Watchdog
 
@@ -469,6 +470,13 @@ The block is the same as on the C5, so the polled access and its rules apply (C5
 1.08 MB/s to the host if the CPU does nothing else (8.3), 0.8 MB/s to the chip. Receiving costs 28 cycles per byte
 when the FIFO is read until the status bit says it is empty. [HW]
 
+### 9.1 UART0 with DMA
+
+UHCI and GDMA, as on the C5 (C5 §9.4). Up to 4 Mbaud streams are free of gaps: 83.333 kSa/s in ci16 and 166.667 kSa/s in
+ci8, both ways. **At 6 Mbaud receive streams fail**: 250 kSa/s in ci8 loses about 1 % of the frames in every second run,
+and with 125 kSa/s in ci16 the chain of the sampler (8.2) stands still for more than 2 048 cycles several times in
+seconds, so the filter has to start again. The IDF allows 5 Mbaud. [HW] Cause of both [Open].
+
 ---
 
 ## 10. TX
@@ -659,13 +667,13 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 | TX stream | 20.8 to 208.3 kSa/s in ci16 and ci8, 250, 333.3, 400 and 416.7 kSa/s in ci8 | §10.4 [HW] |
 | TX purity | carrier −36 dBc, image ≈ −48 dBc | §10.2 [HW] |
 | Duplex | half duplex; both at once not tested | [Open] |
-| Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip | §9 [HW] |
+| Host link | USB-Serial/JTAG: 1.08 MB/s to the host, 0.8 MB/s to the chip; UART0 to 4 Mbaud | §9 [HW] |
 
 ---
 
 ## 13. Development setup and test method
 
-- Flash through the native port. Logs are on UART0. [HW]
+- Flash through the native port. Boot messages are on UART0. [HW]
 - **HackRF as source:** CW, amplitude 40…60, TX VGA 0, amplifier off. **As receiver:** 1 MHz beside the LO, so that
   carrier, tone and image fall on different frequencies; LNA 16, VGA 14, 8 MSa/s.
 - **The harmonics of the crystal are a test signal** at every multiple of 40 MHz (6.1). They need no transmitter and
@@ -681,7 +689,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 4. Absolute level of the transmitter. (10.2)
 5. Gain steps below index 40; how often a forced gain gets lost. (7.1)
 6. Which watchdog reset stops the transmitter. (2.5)
-7. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
+7. DMA errors caused by the Wi-Fi MAC clock. (2.4, 9.1)
 8. Who sets `phy_param[423]`, the unit of the offset. (6.2)
 9. Diagnostic bus: selector for IQ, as a way to the PARLIO and the GDMA. (3.1)
 10. Full duplex. (12)

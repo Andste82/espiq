@@ -13,18 +13,15 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "espiq/platform.h"
-#include "espiq/transport.h"
 #include "frame_in.h"
 #include "frame_out.h"
+#include "links.h"
+#include "masked.h"
 #include "freertos/FreeRTOS.h"
-#include "esp_private/systimer.h"
-#include "hal/systimer_ll.h"
 #include "hal/usb_serial_jtag_ll.h"
 #include "soc/usb_serial_jtag_reg.h"
 #include "soc/usb_serial_jtag_struct.h"
 
-/* Largest payload sent and accepted (INFO_MAX_PAYLOAD) on USB Full-Speed (PROTOCOL.md 3.4). */
-#define MAX_PAYLOAD 2048u
 #define IDLE_MS     10u     /* a pause this long lets the receiver accept a pending P = 0 frame (3.3 step 4) */
 
 /* A control frame waits at most this long for room in the driver's TX buffer. It only runs out when no host reads
@@ -41,7 +38,7 @@ static struct {
     uint32_t alloc_cycles_max; /* BLOC alloc + release */
 } stats;
 
-static ESPIQ_COLD uint8_t rx_buf[ESPIQ_HDR_LEN + MAX_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
+static ESPIQ_COLD uint8_t rx_buf[ESPIQ_HDR_LEN + ESPIQ_USJ_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
 static espiq_rx_t rx;
 static espiq_fi_t in;                 /* in.core is the program's core from usj_start() on */
 static uint32_t last_rx_cycles;
@@ -60,13 +57,18 @@ static uint32_t last_rx_cycles;
 static uint8_t fast_mem[FAST_BYTES] __attribute__((aligned(8)));
 #if CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 static EXT_RAM_BSS_ATTR uint8_t spill_mem[SPILL_BYTES] __attribute__((aligned(8)));
-static uint8_t *spill(void) { return spill_mem; }
 #else
-/* Internal RAM the static data cannot reach on every chip; the heap can. Taken once at the start. */
+/* Internal RAM the static data cannot reach on every chip; the heap can. Taken at the start. */
 #undef SPILL_BYTES
 #define SPILL_BYTES    86016u
-static uint8_t *spill(void) { return heap_caps_aligned_alloc(8, SPILL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); }
+static uint8_t *spill_mem;
 #endif
+
+espiq_link_memory_t espiq_usj_memory(void)
+{
+    return (espiq_link_memory_t){fast_mem, spill_mem, sizeof fast_mem, SPILL_BYTES};
+}
+
 static bloc_handle_t sending;         /* the frame that is partly sent */
 static const uint8_t *send_pos;
 static uint32_t send_left;
@@ -104,19 +106,6 @@ static void ESPIQ_HOT service(void)
     full_packet = !room;
 }
 
-/* FreeRTOS catches up on every missed tick in one interrupt, ≈ 0.5 µs each: after minutes with interrupts masked the
- * next retune would lose > 100 ms of samples. So its counter stands still meanwhile. esp_timer has its own counter. */
-static void mask_interrupts(void)
-{
-    irq_state = espiq_irq_mask();
-    systimer_ll_enable_counter(&SYSTIMER, SYSTIMER_COUNTER_OS_TICK, false);
-}
-static void restore_interrupts(void)
-{
-    systimer_ll_enable_counter(&SYSTIMER, SYSTIMER_COUNTER_OS_TICK, true);
-    espiq_irq_restore(irq_state);
-}
-
 /* A DATA frame the core has left open, and what could not be sent, end here. */
 static void set_frame_size(uint32_t payload)
 {
@@ -134,7 +123,7 @@ static void enter_polled(uint32_t data_payload)
      * the receiver's resynchronisation covers. */
     usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     set_frame_size(data_payload);
-    mask_interrupts();
+    irq_state = espiq_stream_mask();
     polled = true;
     driver_empty = false;
 }
@@ -150,17 +139,17 @@ static void send_rest(void)
 static void leave_polled(void)
 {
     send_rest();
-    restore_interrupts();
-    set_frame_size(MAX_PAYLOAD);
+    espiq_stream_unmask(irq_state);
+    set_frame_size(ESPIQ_USJ_PAYLOAD);
 }
 
 /* A window with interrupts on; the driver may receive bytes in it. */
 static void polled_interrupts(bool on)
 {
     if (on) {
-        restore_interrupts();
+        espiq_stream_unmask(irq_state);
     } else {
-        mask_interrupts();
+        irq_state = espiq_stream_mask();
         driver_empty = false;     /* its ISR may have taken bytes from the FIFO */
     }
 }
@@ -186,7 +175,7 @@ static void enter_tx(void)
     set_frame_size(ESPIQ_FI_BLOCK);
     driver_interrupts = usb_serial_jtag_ll_get_intr_ena_status();
     usb_serial_jtag_ll_disable_intr_mask(driver_interrupts);
-    espiq_fi_init(&in, &rx, in.core);
+    espiq_fi_init(&in, &rx, in.core, espiq_core_on_frame, espiq_core_on_blocks);
     in_used = 0;
     kept.in = kept.out = 0;
     polled = true;
@@ -198,7 +187,7 @@ static void leave_tx(void)
     send_rest();
     in_busy = true;
     espiq_fi_reset(&in);
-    set_frame_size(MAX_PAYLOAD);
+    set_frame_size(ESPIQ_USJ_PAYLOAD);
     usb_serial_jtag_ll_ena_intr_mask(driver_interrupts);
 }
 
@@ -303,12 +292,6 @@ static void tx_receive(void)
     }
 }
 
-void espiq_fi_deliver_frame(void *core, const espiq_frame_t *f) { espiq_core_on_frame(core, f); }
-void espiq_fi_deliver_blocks(espiq_core_t *core, const espiq_frame_t *f, espiq_block_t *list)
-{
-    espiq_core_on_blocks(core, f, list);
-}
-
 /* ---------- frame output ---------- */
 
 static uint8_t *out_begin(void *ctx, uint8_t kind, size_t *cap)
@@ -365,7 +348,7 @@ static bool block_send(espiq_block_t *b, uint8_t sid, uint32_t aux, uint16_t byt
     return send(b->owner, ESPIQ_KIND_DATA, sid, aux, bytes, pcrc);
 }
 
-static const espiq_out_t usj_out = {out_begin, out_commit, NULL};
+const espiq_out_t espiq_usj_out = {out_begin, out_commit, NULL};
 
 /* ---------- input ---------- */
 
@@ -398,17 +381,46 @@ static void receive(void)
 
 /* ---------- the transport ---------- */
 
-static espiq_err_t usj_start(espiq_core_t *core)
+static espiq_err_t install_driver(void)
 {
-    if (!espiq_fo_init(fast_mem, sizeof fast_mem, spill(), SPILL_BYTES, MAX_PAYLOAD)) return ESPIQ_ERR_ARG;
-    espiq_rx_init(&rx, rx_buf, sizeof rx_buf, MAX_PAYLOAD);
-    rx.len_check = espiq_core_len_check;
-    rx.len_ctx = core;
-    espiq_fi_init(&in, &rx, core);
+    static bool installed;
+    if (installed) return ESPIQ_OK;
+#if !CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+    spill_mem = heap_caps_aligned_alloc(8, SPILL_BYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#endif
     usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     cfg.rx_buffer_size = 8192;
     cfg.tx_buffer_size = 4096;
-    return usb_serial_jtag_driver_install(&cfg) == ESP_OK ? ESPIQ_OK : ESPIQ_ERR_NO_RESOURCE;
+    installed = usb_serial_jtag_driver_install(&cfg) == ESP_OK;
+    return installed ? ESPIQ_OK : ESPIQ_ERR_NO_RESOURCE;
+}
+
+static espiq_err_t usj_start(espiq_core_t *core)
+{
+    const espiq_err_t e = install_driver();
+    if (e != ESPIQ_OK) return e;
+    if (!espiq_fo_init(fast_mem, sizeof fast_mem, spill_mem, SPILL_BYTES, ESPIQ_USJ_PAYLOAD)) return ESPIQ_ERR_ARG;
+    espiq_rx_init(&rx, rx_buf, sizeof rx_buf, ESPIQ_USJ_PAYLOAD);
+    rx.len_check = espiq_core_len_check;
+    rx.len_ctx = core;
+    espiq_fi_init(&in, &rx, core, espiq_core_on_frame, espiq_core_on_blocks);
+    return ESPIQ_OK;
+}
+
+/* Outside a stream nothing is queued: the driver has the bytes. */
+static void usj_stop(void)
+{
+    for (int k = 0; k < 2; k++) {
+        bloc_release(pending[k]);
+        pending[k] = NULL;
+    }
+    espiq_fi_reset(&in);
+}
+
+static size_t usj_overhear(uint8_t *buf, size_t cap)
+{
+    const int n = usb_serial_jtag_read_bytes(buf, cap, 0);
+    return n > 0 ? (size_t)n : 0u;
 }
 
 static void usj_hooks(espiq_hooks_t *h)
@@ -442,11 +454,15 @@ static void usj_report(char *line, size_t cap)
              (unsigned long)stats.pool_empty);
 }
 
-const espiq_transport_t espiq_transport = {
-    .max_payload = MAX_PAYLOAD,
-    .start = usj_start,
-    .out = &usj_out,
-    .hooks = usj_hooks,
-    .wait = usj_wait,
-    .report = usj_report,
+const espiq_link_t espiq_usj_link = {
+    .transport = {
+        .max_payload = ESPIQ_USJ_PAYLOAD,
+        .start = usj_start,
+        .out = &espiq_usj_out,
+        .hooks = usj_hooks,
+        .wait = usj_wait,
+        .report = usj_report,
+    },
+    .stop = usj_stop,
+    .overhear = usj_overhear,
 };

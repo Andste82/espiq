@@ -111,11 +111,6 @@ static bool o_commit(void *ctx, uint8_t kind, uint8_t sid, uint32_t aux, uint16_
     else if (kind == ESPIQ_KIND_RSP) { rsp_op = espiq_get_u16(p); rsp_status = espiq_get_u16(p + 2); rsp_seq = aux; }
     return true;
 }
-void espiq_fi_deliver_frame(void *c, const espiq_frame_t *f) { espiq_core_on_frame(c, f); }
-void espiq_fi_deliver_blocks(espiq_core_t *c, const espiq_frame_t *f, espiq_block_t *l)
-{
-    espiq_core_on_blocks(c, f, l);
-}
 static uint32_t rng = 7;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return rng; }
 static void pump(uint32_t max)
@@ -250,7 +245,7 @@ static void setup(void)
     CHECK_EQ(espiq_core_init(&core, &fake, &info, &out, &hooks), ESPIQ_OK);
     espiq_rx_init(&rx, rxbuf, sizeof rxbuf, 2048);
     rx.len_check = espiq_core_len_check; rx.len_ctx = &core; rx.resync = false;
-    espiq_fi_init(&fi, &rx, &core);
+    espiq_fi_init(&fi, &rx, &core, espiq_core_on_frame, espiq_core_on_blocks);
     host.frame = 256; host.bytes = 4; host.crc = true;
 }
 

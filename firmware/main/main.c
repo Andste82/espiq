@@ -20,7 +20,7 @@ static const espiq_chip_t *chip;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
-/* One line of diagnostics: to the log port, or to the host if the device has only the protocol port. */
+/* One line of diagnostics for the host, as a LOG frame. */
 static void __attribute__((format(printf, 2, 3))) say(uint8_t level, const char *format, ...)
 {
     char text[160];
@@ -28,9 +28,7 @@ static void __attribute__((format(printf, 2, 3))) say(uint8_t level, const char 
     va_start(a, format);
     vsnprintf(text, sizeof text, format, a);
     va_end(a);
-    if (espiq_transport.log_events) espiq_core_log(&core, level, text);
-    else if (level == LEVEL_ERROR) ESP_LOGE("espiq", "%s", text);
-    else ESP_LOGI("espiq", "%s", text);
+    espiq_core_log(&core, level, text);
 }
 
 /* Figures of the last continuous stream; hardware tests read them. A LOG frame holds ESPIQ_LOG_MAX characters. */
