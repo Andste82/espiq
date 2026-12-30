@@ -544,7 +544,6 @@ payload never moves. A frame that arrives otherwise goes through the ordinary re
 - Step 6: who filters. Either the generic chain of `espiq_dsp` on core 0, which leaves the vector unit to applications,
   or a FIR with the vector unit on core 1. The first one is preferred if it fits into 16 cycles per word at 20 MSa/s.
   And the lowest native rate that the analog filter protects.
-- Step 7: nothing, rates and packing are measured (S31 §3.7, §5.5).
 
 **Not in this phase**: demodulation and modulation on the chip, a network, PARLIO, the periodic bursts of the hardware.
 The split of the cores keeps room for them.
@@ -569,10 +568,9 @@ Ideas without a phase. None of them is needed for the phases above.
   - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
   - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
-- **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees most of core 1, for demodulation on
-  the chip beyond what fits next to the bank rotation (S31 §3.7). Costs: only 8 bits, 17 unconnected pins (a setting
-  per board, checked at the start), a search for the clock edge at every start, a second receive path; it cannot
-  transmit.
+- **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees core 0 as well, for computing on the
+  chip beyond what core 1 can do. Costs: only 8 bits, 17 unconnected pins (a setting per board, checked at the start),
+  a search for the clock edge at every start, a second receive path; it cannot transmit.
 - **`espiq calibrate`: LO leakage of the transmitter.** The leakage is a constant offset at the converter (ESP32 §10.4,
   C5 §10.5, C6 §10.2). A second receiver (another ESPIQ device or a HackRF) measures it at a few offsets, the host
   computes the best one and adds it to the TX samples. The firmware does not change, and the correction is off by

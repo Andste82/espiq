@@ -54,8 +54,8 @@ Each document has one job:
 | [`PLAN.md`](docs/PLAN.md) | how the firmware and host side are built and why: architecture, code rules, tests, roadmap |
 | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | how to use the radio of the ESP32-C5, how ESPIQ uses it and why |
 | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) | the same for the classic ESP32 |
-| [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | the same for the ESP32-C6 (measured, no firmware yet) |
-| [`HARDWARE-ACCESS-ESP32S31.md`](docs/HARDWARE-ACCESS-ESP32S31.md) | the same for the ESP32-S31 (from references, not verified yet) |
+| [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | the same for the ESP32-C6 |
+| [`HARDWARE-ACCESS-ESP32S31.md`](docs/HARDWARE-ACCESS-ESP32S31.md) | the same for the ESP32-S31 (measured, no firmware yet) |
 
 **None of them is a changelog.** They record no history at all, with or without dates. They describe how things are now.
 What changed, what went wrong on the way and how a test run went belongs in the commit message. If something is
