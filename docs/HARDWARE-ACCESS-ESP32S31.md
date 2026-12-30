@@ -6,7 +6,7 @@ this chip: addresses, bit fields, values, call sequences, limits and analysis re
 "→ capability" note names the protocol capability it maps to.
 
 **Only lines with [HW] are verified on hardware by this project** (revision v0.0, IDF v6.1): receiver
-and transmitter over RF-SRAM, tuning, gain, filter and USB. The PARLIO path (3.8) and periodic playback (5.4) are not.
+and transmitter over RF-SRAM, the DMA path over PARLIO, tuning, gain, filter and USB. Periodic playback (5.4) is not.
 
 ## Source tags
 
@@ -340,7 +340,27 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
 
 The receiver exposes 10-bit I and 10-bit Q on an internal diagnostic bus. The upper 8 bits of each are looped
 back through the GPIO matrix onto 16 pins and captured by PARLIO (16 bit wide) with GDMA into RAM. Capture needs
-no CPU. Only 8 bits per component because PARLIO is 16 bits wide. [Ref]
+no CPU. Only 8 bits per component because PARLIO is 16 bits wide. [HW]
+
+**When to use it** [HW]: it frees a core. Bank rotation (3.7) keeps core 1 busy with masked interrupts at any rate.
+
+| At 20 MSa/s | Bank rotation (3.7) | PARLIO |
+|---|---|---|
+| Load of core 1, live to the PC | 100 % | 19 %, of it 11 % interrupts of the DMA |
+| Load of core 0 | copies and USB | 1 % (USB) |
+| Bits per component | 10 | 8 |
+| RF-SRAM | both groups | only group B for a moment at the start; group A is free, for the DMA ring too |
+| Pins | none | 17, unconnected |
+
+- Without a job for the samples core 1 is loaded with 11 % at 20 MSa/s, 22 % at 40 and 44 % at 80. No loss at 80
+  MSa/s, not even while core 0 copies 460 MB/s in internal RAM or into PSRAM. So core 0 is free for a network or for
+  the protocol.
+- **Demodulation on the chip works at 20 MSa/s**: FM with 60 kHz deviation, 1 kHz tone, 33 dB SNR, 9.4 cycles per
+  sample, core 1 at 70 % with everything. First stage: complex FIR of 32 taps, one output for 8 samples, with the
+  vector instructions (`esp.vmulas.s8.xacc`, assembler option `+xespv`). Plain C with a sum of 8 needs 19.6 cycles per
+  sample and ends at 16 MSa/s.
+- It is for reception only. A modulator on the chip has to fill the RF-SRAM (5.5): 16 cycles per sample at 20 MSa/s,
+  7.6 of them for unpacking alone.
 
 **Modem Widgets `0x20109400`** (`modem/modem_widgets_reg.h`) [IDF]:
 
@@ -355,21 +375,27 @@ Meaning of source 22 and of the exchange values: [Open].
 **GPIO matrix signals** (`soc/gpio_sig_map.h`) [IDF]: `HP_PROBE_TOP_OUT0_IDX … OUT7_IDX` = 118 … 125;
 `LCD_DATA_OUT_PAD_OUT0_IDX … OUT3_IDX` = 154 … 157; `HP_PROBE_TOP_OUT8_IDX … OUT15_IDX` = 204 … 211.
 
-**Pin routing** (pins in `GPIO_MODE_INPUT_OUTPUT`, no external connection allowed) [Ref]:
+**Pin routing**: any 16 free pins in `GPIO_MODE_INPUT_OUTPUT` and one for the clock, nothing connected to them. [HW]
+**Not 33 and 34, these are the USB-Serial/JTAG** (the reference uses them and loses the port). [HW] A free pin follows
+the weak pull up and pull down; check it before the outputs are switched on.
 
-| Pin index `j` | GPIO | Output signal |
-|---:|---|---|
-| 0–5 | 20, 21, 22, 23, 24, 25 | `HP_PROBE_TOP_OUT(j + 2)` (probe 2–7) |
-| 6–7 | 33, 34 | `HP_PROBE_TOP_OUT8 + (j − 6)` (probe 8, 9) |
-| 8–11 | 36, 37, 38, 39 | `HP_PROBE_TOP_OUT8 + (j − 4)` (probe 12–15) |
-| 12–15 | 40, 42, 43, 44 | `LCD_DATA_OUT_PAD_OUT0 + (j − 12)` (LCD 0–3) |
+| Pin index `j` | Output signal |
+|---:|---|
+| 0–5 | `HP_PROBE_TOP_OUT(j + 2)` (probe 2–7) |
+| 6–7 | `HP_PROBE_TOP_OUT8 + (j − 6)` (probe 8, 9) |
+| 8–11 | `HP_PROBE_TOP_OUT8 + (j − 4)` (probe 12–15) |
+| 12–15 | `LCD_DATA_OUT_PAD_OUT0 + (j − 12)` (LCD 0–3) |
 
-PARLIO data bit `k` reads pin index `k XOR 8`. [Ref]
+PARLIO data bit `k` reads pin index `k XOR 8`. [HW]
 
-**Other registers touched** [Ref]: `0x20107c04` (BB + 0x04): clear mask `0x400000ff` (bits 0–7 and 30), purpose
-[Open].
+**Clock**: `CLKOUT_SIG_REF_80M` on the clock pin, from there into PARLIO as external clock (`PARLIO_CLK_SRC_EXTERNAL`,
+`free_clk`). **The sampling edge changes with every start of the chip**, on the wrong one single samples are wild. So
+measure both edges (`esp_rom_gpio_connect_in_signal`, inverted or not) at 80 MSa/s with noise: mean square of the
+second difference over the mean square is 0.06 to 0.16 on the right edge, 3 to 5 on the wrong one. [HW]
 
-**Start sequence** (second CPU halted, inside a critical section) [Ref]:
+**Other registers touched**: `0x20107c04` (BB + 0x04): clear mask `0x400000ff` (bits 0–7 and 30), purpose [Open].
+
+**Start sequence** (second CPU halted, inside a critical section), after it the packet watchdog off (3.7) [HW]:
 
 1. Gate `= 0xff000000`; barrier.
 2. `0x201008cc &= ~0x00780000`.
@@ -397,25 +423,21 @@ PARLIO data bit `k` reads pin index `k XOR 8`. [Ref]
 24. Wait 64 NOP loop iterations.
 25. Gate `= 0`; barrier.
 
-Then: query the PARLIO source clock, compute the divider (integer and fractional, exact) for the requested rate,
-set and latch it. With manual gain and DC correction enabled, run the software DC calibration (6.6). Enable the
-PARLIO unit, start the soft delimiter, start reception with partial-receive callback. The whole sequence repeats on
-every reconfiguration. [Ref]
+Then set the divider (`parlio_ll_rx_set_clock_div`, 80 MSa/s divided by a whole number), enable the unit, reset its
+FIFO, start the soft delimiter, start reception with `partial_rx_en`. [HW]
 
-**PARLIO configuration** [Ref]: 16-bit data width; default source clock; initial expected frequency 16 MHz; no
-external clock; no valid pin; data pins as above; soft delimiter, positive edge; LSB first; partial-receive
-callback; DMA burst 64; queue depth 1. Buffer size is free (reference: 8 nodes × 4032 bytes).
+**PARLIO configuration** [HW]: 16-bit data width; no valid pin; soft delimiter, positive edge; LSB first;
+partial-receive callback; DMA burst 64; queue depth 1; ring of 64 512 bytes, reported in regions of up to 4092 bytes.
 
-- Region invariant: the newest region reported by the callback may still be receiving DMA writes; a region is
-  complete only once the next one is reported. [Ref]
-- Rates: 4, 8, 16, 20, 40 MSa/s (Ethernet); 4, 8, 16, 20 MSa/s (USB). The path runs in the 80 MSa/s clock
-  configuration (mux 1, divider 0); lower rates take every n-th sample, **no digital decimation**, aliasing is
-  possible at 4 and 8 MSa/s. Marked experimental by the reference. [Ref]
-- → capability: RX profile `PF_CONTINUOUS` via PARLIO DMA, format `CI8`, rates 4/8/16/20 MSa/s over USB (40 MSa/s only
-  above USB HS bandwidth).
+- **The newest region reported may still be receiving DMA writes**; a region is complete only once the next one is
+  reported. [Ref]
+- Rates: 80 MSa/s divided by 1, 2, 4, 5, 8 and 16 checked. [HW] The lower rates take every n-th sample, **no digital
+  decimation**: below 80 MSa/s everything the analog filter (6.5) lets through folds in.
+- → capability: RX profile `PF_CONTINUOUS`, format `CI8`, up to 20 MSa/s over USB.
 
-**Stop** [Ref]: stop the soft delimiter; disable the PARLIO unit. Nothing else is undone: data-dump writer, clocks,
-PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all states it needs itself. [Hyp]
+**Stop** [HW]: stop the soft delimiter; `parlio_rx_unit_trigger_fake_eof`; disable the PARLIO unit. Nothing else is
+undone: data-dump writer, clocks, PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all states
+it needs itself. [Hyp]
 
 ---
 
@@ -423,15 +445,10 @@ PBUS and diagnostic settings stay as they are. The TX init (5.1) builds all stat
 
 | Path | Word | Layout | Tag |
 |---|---|---|---|
-| RX stream (PARLIO) | 16 bit per sample | byte 0 = I[9:2], byte 1 = Q[9:2], signed 8 bit each, usable directly as `I + jQ` | layout [Hyp], signed/usable [Ref] |
+| RX stream (PARLIO) | 16 bit per sample | byte 0 = I[9:2], byte 1 = Q[9:2], signed 8 bit each, usable directly as `I + jQ`, a signal above the LO has a positive frequency | [HW] |
 | RX snapshot / bank ring (RF-SRAM) | 32 bit | two 10-bit signed values in `[9:0]` and `[19:10]`; `[26:20]` is the gain index in force for this sample, `[31:27]` a state of the AGC. **I is `[19:10]`, Q is `[9:0]`**; the other way round the spectrum is mirrored | [HW] |
 | TX playback (RF-SRAM) | 32 bit | I (10 bit signed) in `[9:0]`, Q (10 bit signed) in `[19:10]`, the other way round than RX; `I + jQ` with a positive frequency lies above the LO; `[31:20]` = 0 | [HW] |
 
-- Derivation of the stream layout: PARLIO bits 0–7 read probe 12–15 and LCD 0–3 (`modem_diag[19:12]`), bits 8–15
-  read probe 2–9 (`modem_diag[9:2]`). With `hp_probe_out[i] = modem_diag[i]` and `lcd_data_out[i] =
-  modem_diag[16 + i]` [IDF], and assuming I on `modem_diag[9:0]`, Q on `modem_diag[19:10]`, this gives byte 0 =
-  I[9:2], byte 1 = Q[9:2], consistent with the reference documentation ("Samples are (I, Q) pairs"). [Hyp]
-- Spectral orientation of the RX stream: [Open].
 
 ---
 
@@ -1016,7 +1033,7 @@ Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-
 | interrupt and task watchdogs off (at least on the busy-polling core) | busy-poll with masked interrupts | bank rotation, gate-rotation TX |
 | Linker `-Wl,--wrap=phy_write_gain_mem`, `--wrap=phy_set_channel_rfpll_freq`, `--wrap=phy_set_rx_gain_cal_dc_new`, `--wrap=soc_get_available_memory_regions` | mirror gain memory, replace DC measurement frequency, detect measurement, reserve memory region | RX (`esp-sdr`) |
 | RF-SRAM `0x2f040000 … 0x2f07f170` excluded from heap and linker; static data below `0x2f040000` | section 2.2 | RX, TX |
-| GPIO 20–25, 33–34, 36–40, 42–44 left unconnected | diagnostic-bus loopback | stream RX |
+| 17 free GPIOs, not 33 and 34 | diagnostic-bus loopback (3.8) | stream RX |
 | ESP-IDF with S31 support (`--preview` on `master` in the references; `v6.1` headers) | | all |
 
 All [Ref] except the option names themselves, which exist in the IDF.
@@ -1027,9 +1044,9 @@ All [Ref] except the option names themselves, which exist in the IDF.
 
 | Capability | S31 value | Tag |
 |---|---|---|
-| RX `PF_CONTINUOUS` (PARLIO DMA) | diagnostic bus → PARLIO → GDMA, continuous, no CPU in capture | [Ref] |
-| RX stream rates | 4, 8, 16, 20 MSa/s over USB; 40 MSa/s only on Ethernet; lower rates decimate by skipping (aliasing) | [Ref] |
-| RX stream format | ci8 (I[9:2], Q[9:2], signed) | [Ref], layout [Hyp] |
+| RX `PF_CONTINUOUS` (PARLIO DMA) | diagnostic bus → PARLIO → GDMA, no CPU in capture, a core free (3.8) | [HW] |
+| RX stream rates | 80 MSa/s divided by a whole number, over USB up to 20; lower rates skip samples (aliasing) | [HW] |
+| RX stream format | ci8, I first | [HW] |
 | RX `PF_SNAPSHOT` | RF-SRAM, ≤ ~27 628 samples, rates 80/40/20/10/8/4 MSa/s and more (3.6) | [HW] |
 | RX `PF_CONTINUOUS` (bank ring) | gap-free RF-SRAM ping-pong, 10 bit, 20 MSa/s and more (3.7) | [HW] |
 | RX raw word in RF-SRAM | 2 × 10 bit signed, I high (section 4) | [HW] |
@@ -1044,7 +1061,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | RX analog bandwidth | 13–54 MHz (capacitor code 60…0), auto from rate | [Ref] |
 | DC correction | PHY calibration (AGC) or software 2×2 Newton loop (manual gain) | [Ref], [RE] |
 | TX level | 29 dB with `pa`, 10 dB with `bb`, not in dBm (5.7) | [HW] |
-| Spectral orientation | RF-SRAM paths known (section 4); PARLIO stream unknown | [HW]; [Open] |
+| Spectral orientation | all paths known (section 4) | [HW] |
 | Duplex | half, 17 µs (5.1) | [HW] |
 | Transport | USB HS bulk, ~44 MB/s in each direction | [HW] |
 
@@ -1059,7 +1076,7 @@ All [Ref] except the option names themselves, which exist in the IDF.
 | Which use the ROM makes of group B between `0x2f07afb0` and `0x2f07f170` | snapshots of more than 27 628 samples |
 | `phy_param` offsets per version of the PHY library | mirror image correction (5.7), DC codes (5.1) |
 | Purpose of `0x20100800` bit 2 | nothing, it is set |
-| PARLIO stream (3.8): source 22, exchange `0x32f2`, `0x20107c04`, orientation | only if the bank rotation does not suffice |
+| PARLIO stream (3.8): meaning of source 22, exchange `0x32f2` and `0x20107c04` | nothing, the values work |
 | Names of the capture points of `adctrig` (3.4) | nothing so far |
 
 Resolvable for a reimplementation without ROM calls: everything in 6.1 with a register effect, I²C (6.2), frequency
