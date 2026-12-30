@@ -24,8 +24,8 @@ int cmd_parse(char *cmd, char *name, int *argc, char **argv)
 }
 
 static int gain_index = C6_GAIN_AGC_INDEX;
-static bool gain_forced, filter_narrow;
-static uint8_t filter_wide[2];       /* what the channel setup has written */
+static bool gain_forced;
+static uint32_t filter_code = C6_FILTER_12MHZ;
 
 static void analog_set(uint32_t block, uint32_t reg, uint32_t mask, uint32_t v)
 {
@@ -36,13 +36,12 @@ static void analog_set(uint32_t block, uint32_t reg, uint32_t mask, uint32_t v)
 static void apply_filter(void)
 {
     for (uint32_t k = 0; k < 2; k++)
-        analog_set(C6_FILTER_BLOCK, C6_FILTER_REG_I + k, C6_FILTER_MASK,
-                   filter_narrow ? C6_FILTER_NARROW : filter_wide[k]);
+        analog_set(C6_FILTER_BLOCK, C6_FILTER_REG_I + k, C6_FILTER_MASK, filter_code);
 }
 
-void c6_filter(bool narrow)
+void c6_filter(uint32_t code)
 {
-    filter_narrow = narrow;
+    filter_code = code;
     apply_filter();
 }
 
@@ -81,8 +80,6 @@ static void set_receiver(const c6_lo_t *lo)
     ram_pbus_xpd_rx_on(1);
     set_rxclk_en(1);
     c6_pll_divider(lo->divided);
-    for (uint32_t k = 0; k < 2; k++)
-        filter_wide[k] = rom_chip_i2c_readReg(C6_FILTER_BLOCK, C6_ANALOG_HOST, C6_FILTER_REG_I + k) & C6_FILTER_MASK;
     apply_filter();
     apply_gain();                    /* the calls above give the gain back to the AGC (§7.1) */
 }

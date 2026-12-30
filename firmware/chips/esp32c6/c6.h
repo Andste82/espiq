@@ -8,8 +8,8 @@
 espiq_err_t c6_init(void);
 espiq_err_t c6_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz);
 espiq_err_t c6_set_gain(uint8_t sid, int32_t cdb, bool automatic, int32_t *actual_cdb);
-/* The narrow analog filter for the slower converter rates (§7.2). Stays after a retune. */
-void c6_filter(bool narrow);
+/* The analog filter, C6_FILTER_… (§7.2). Stays after a retune. */
+void c6_filter(uint32_t code);
 extern const espiq_rx_engine_t c6_rx_engine;
 extern const espiq_tx_engine_t c6_tx_engine;
 espiq_err_t c6_tx_init(void);

@@ -29,7 +29,8 @@ static const espiq_profile_t rx_profiles[] = {
     RX_STREAM(4, 312500, 1, CI8, 187500, 1),               /* ci16: more than USB carries */
     RX_STREAM(5, 400000, 1, CI8, 240000, 1),
     RX_SNAPSHOT(2, 16000000, 8000000),
-    RX_SNAPSHOT(3, 80000000, 16000000),
+    RX_SNAPSHOT(7, 40000000, 30000000),
+    RX_SNAPSHOT(3, 80000000, 40000000),
 };
 
 /* ci16 = raw x 32 (10-bit full scale +-512 -> +-16384); ci8 = ci16 >> 7 */
