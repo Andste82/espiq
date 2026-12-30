@@ -16,7 +16,7 @@
 #define BLOCK     64u                  /* most samples per call of the source */
 #define IN_RAIL   (TAPS + BLOCK + 2u)
 #define MID_RAIL  (E32_TX_TAPS + 2u * BLOCK + 2u)
-_Static_assert(sizeof first_8 / sizeof first_8[0] == TAPS && sizeof second_8 / sizeof second_8[0] == 2u * E32_TX_TAPS,
+_Static_assert(sizeof second_8 / sizeof second_8[0] == 2u * E32_TX_TAPS,
                "gen_filters.py");
 
 static espiq_tx_source_t source;
@@ -24,7 +24,8 @@ static uint32_t up;
 static int32_t limit;
 static bool ci8;
 uint32_t e32_tx_least;
-static int16_t first[2][E32_TX_ROW_1] __attribute__((aligned(4)));
+static uint32_t taps;                  /* of the first filter: it takes the last ones of the TAPS there are */
+static int16_t first[2u * E32_TX_ROW_1(TAPS)] __attribute__((aligned(4)));
 static int16_t second[E32_TX_UP_MAX / 2u][E32_TX_ROW] __attribute__((aligned(4)));
 /* The samples and the values between the filters: the history first, then the new ones. MAC16 loads aligned pairs, but
  * a window begins anywhere: every rail exists twice, [1] moved by one. */
@@ -43,6 +44,7 @@ espiq_err_t e32_tx_filter_start(const espiq_profile_t *p, const espiq_tx_source_
     if (f == end) return ESPIQ_ERR_NOT_SUPPORTED;
     source = *from;
     up = f->up;
+    taps = f->taps;
     limit = raw_limit * 64;
     ci8 = from->format == ESPIQ_FMT_CI8;
     e32_tx_cycles = E32_TX_CYCLES;
@@ -50,7 +52,8 @@ espiq_err_t e32_tx_filter_start(const espiq_profile_t *p, const espiq_tx_source_
     /* Value n of an input: h[n + m j] belongs to the input j before it, m values per input. The oldest comes first. */
     const uint32_t m = up / 2u;
     for (uint32_t n = 0; n < 2; n++)
-        for (uint32_t j = 0; j < TAPS; j++) first[n][TAPS - j] = mirrored(f->first, 2u * TAPS, n + 2u * j);
+        for (uint32_t j = 0; j < taps; j++)
+            first[n * E32_TX_ROW_1(taps) + taps - j] = mirrored(f->first, 2u * taps, n + 2u * j);
     for (uint32_t n = 0; n < m; n++)
         for (uint32_t j = 0; j < E32_TX_TAPS; j++)
             second[n][E32_TX_TAPS - j] = mirrored(f->second, m * E32_TX_TAPS, n + m * j);
@@ -109,11 +112,11 @@ uint32_t e32_tx_fill(uint32_t points)
         const void *in = source.span(source.ctx, BLOCK, &n);
         load(in, n);
         for (uint32_t k = 0; k < n; k++) {
-            const uint32_t from = k + 1u, odd = from & 1u;     /* the last TAPS samples up to this one */
+            const uint32_t from = k + 1u + TAPS - taps, odd = from & 1u;       /* the last samples up to this one */
             const uint32_t at = E32_TX_TAPS + 2u * k;
             /* What lies beyond twice the full scale is cut off here, long after the level's own limit. */
-            e32_tx_pair(&in_i[odd][from + odd], &in_q[odd][from + odd], first[0], &mid_i[0][at], &mid_q[0][at],
-                        MID_RAIL + 1u);
+            e32_tx_pair(&in_i[odd][from + odd], &in_q[odd][from + odd], first, &mid_i[0][at], &mid_q[0][at],
+                        MID_RAIL + 1u, taps);
         }
         const int32_t gain = *source.gain;
         for (uint32_t k = 0; k < 2u * n; k++) {                /* half divides the ring: no wrap within a call */

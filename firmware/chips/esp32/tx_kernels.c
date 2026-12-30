@@ -25,7 +25,8 @@
     "s16i %[" v "], %[" out "], 0\n add %[t], %[" out "], %[second]\n s16i %[" v "], %[t], 0\n"                       \
     "addi %[" out "], %[" out "], 2\n"
 
-void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second)
+void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second,
+                 uint32_t taps)
 {
     const int16_t *hi = h - 2, *hq = h - 2;
     int32_t v, t;
@@ -33,15 +34,15 @@ void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t
     xq -= 2;
 #define ROW                                                                                                            \
     RAIL("m2", "m3", "xi", "hi", "xq", "hq", MORE("m2", "m3", "xi", "hi"))                                             \
-    "rsr.acclo %[v]\n addi %[xi], %[xi], -128\n" STORE("v", "oi")                                                      \
+    "rsr.acclo %[v]\n sub %[xi], %[xi], %[back]\n" STORE("v", "oi")                                                    \
     RAIL("m3", "m2", "xq", "hq", "xi", "hi", MORE("m3", "m2", "xq", "hq"))                                             \
-    "rsr.acclo %[v]\n addi %[xq], %[xq], -128\n" STORE("v", "oq")
+    "rsr.acclo %[v]\n sub %[xq], %[xq], %[back]\n" STORE("v", "oq")
     __asm__ volatile(
         "ldinc m0, %[xi]\n ldinc m2, %[hi]\n ldinc m1, %[xi]\n ldinc m3, %[hi]\n"
         ROW ROW
         : [xi] "+a"(xi), [xq] "+a"(xq), [hi] "+a"(hi), [hq] "+a"(hq), [oi] "+a"(oi), [oq] "+a"(oq), [v] "=&a"(v),
           [t] "=&a"(t)
-        : [more] "a"(E32_TX_TAPS_1 / 4u - 2u), [second] "a"(2u * second) : "memory", "acc");
+        : [more] "a"(taps / 4u - 2u), [back] "a"(2u * taps), [second] "a"(2u * second) : "memory", "acc");
 #undef ROW
 }
 
@@ -77,9 +78,10 @@ void e32_tx_points(const int16_t *xi, const int16_t *xq, const int16_t *h, uint3
         : [n] "a"(n), [gain] "a"(gain * 16), [top] "a"(top), [low] "a"(-top) : "memory", "acc");
 }
 #else
-void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second)
+void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second,
+                 uint32_t taps)
 {
-    e32_tx_pair_model(xi, xq, h, oi, oq, second);
+    e32_tx_pair_model(xi, xq, h, oi, oq, second, taps);
 }
 
 void e32_tx_points(const int16_t *xi, const int16_t *xq, const int16_t *h, uint32_t n, int32_t gain, int32_t top,

@@ -9,8 +9,9 @@
 
 #include <stdint.h>
 
-#define E32_TX_TAPS_1   64u            /* of the first filter, for each of its two values per sample */
-#define E32_TX_ROW_1    (E32_TX_TAPS_1 + 2u)   /* its coefficients: 1..64; 0 and 65 are loaded, but not used */
+#define E32_TX_TAPS_1   64u            /* most of the first filter, for each of its two values per sample */
+/* A row of its coefficients: 1..taps; the first and the last one are loaded, but not used */
+#define E32_TX_ROW_1(taps) ((taps) + 2u)
 #define E32_TX_TAPS     8u             /* per point */
 #define E32_TX_ROW      (E32_TX_TAPS + 2u)     /* coefficients of a point: 1..8; 0 and 9 are loaded, but not used */
 
@@ -38,14 +39,15 @@ static inline void e32_tx_line_model(e32_tx_line_t *l, uint32_t point, int32_t p
 /* Two values from one window of samples, 1/2^14 of the sum: xi and xq, the oldest first, h: two rows of coefficients,
  * all aligned to 4 bytes. Beyond 16 bits they are cut off. Every value goes to oi[0] and oi[second], the next one
  * behind it; oq likewise. The magnitudes of a row add up to less than 2^16. */
-void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second);
+void e32_tx_pair(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq, uint32_t second,
+                 uint32_t taps);
 
 static inline void e32_tx_pair_model(const int16_t *xi, const int16_t *xq, const int16_t *h, int16_t *oi, int16_t *oq,
-                                     uint32_t second)
+                                     uint32_t second, uint32_t taps)
 {
-    for (uint32_t v = 0; v < 2; v++, h += E32_TX_ROW_1) {
+    for (uint32_t v = 0; v < 2; v++, h += E32_TX_ROW_1(taps)) {
         int32_t i = 0, q = 0;
-        for (uint32_t k = 0; k < E32_TX_TAPS_1; k++) {
+        for (uint32_t k = 0; k < taps; k++) {
             i += xi[k] * h[k + 1u];
             q += xq[k] * h[k + 1u];
         }

@@ -119,24 +119,25 @@ static void test_points(char *line, size_t cap)
 static void test_pair(char *line, size_t cap)
 {
     static int16_t x[2][E32_TX_TAPS_1 + 2u] __attribute__((aligned(4)));
-    static int16_t h[3][E32_TX_ROW_1] __attribute__((aligned(4)));
+    static int16_t h[2u * E32_TX_ROW_1(E32_TX_TAPS_1) + 2u] __attribute__((aligned(4)));
     int16_t a[2][6] = {{0}}, b[2][6] = {{0}};
     uint32_t wrong = 0, least = ~0u;
     for (uint32_t round = 0; round < ROUNDS; round++) {
+        const uint32_t taps = round & 1u ? E32_TX_TAPS_1 : 40u, row = E32_TX_ROW_1(taps);      /* both lengths */
         const int32_t top = 65535 / (int32_t)E32_TX_TAPS_1;            /* the largest sum of magnitudes */
         for (uint32_t k = 0; k < E32_TX_TAPS_1; k++) {
             x[0][k] = (int16_t)(round % 3u ? rnd() : k & 1u ? 32767 : -32768);
             x[1][k] = (int16_t)(round % 3u ? rnd() : -32768);
         }
-        for (uint32_t k = 0; k < E32_TX_ROW_1; k++) {
-            h[0][k] = (int16_t)(round % 3u ? (int32_t)(rnd() % (2u * (uint32_t)top)) - top : -top);
-            h[1][k] = (int16_t)(round % 3u ? (int32_t)(rnd() % (2u * (uint32_t)top)) - top : k & 1u ? -top : top);
+        for (uint32_t k = 0; k < row; k++) {
+            h[k] = (int16_t)(round % 3u ? (int32_t)(rnd() % (2u * (uint32_t)top)) - top : -top);
+            h[row + k] = (int16_t)(round % 3u ? (int32_t)(rnd() % (2u * (uint32_t)top)) - top : k & 1u ? -top : top);
         }
         const uint32_t t = espiq_cycles();
-        e32_tx_pair(x[0], x[1], h[0], a[0], a[1], 3);
+        e32_tx_pair(x[0], x[1], h, a[0], a[1], 3, taps);
         const uint32_t dt = espiq_cycles() - t;
         if (dt < least) least = dt;
-        e32_tx_pair_model(x[0], x[1], h[0], b[0], b[1], 3);
+        e32_tx_pair_model(x[0], x[1], h, b[0], b[1], 3, taps);
         for (uint32_t k = 0; k < 6; k++) wrong += a[0][k] != b[0][k] || a[1][k] != b[1][k];
     }
     snprintf(line, cap, "tx pair: %lu wrong in %lu rounds, %lu cycles", (unsigned long)wrong, (unsigned long)ROUNDS,

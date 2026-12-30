@@ -23,6 +23,7 @@
 typedef struct {
     uint32_t rate_num, rate_den;
     const int16_t *first, *second;     /* first halves of their coefficients, in flash */
+    uint8_t taps;                      /* of the first one, for each of its two values: a multiple of 4 */
     uint8_t up, steps;                 /* points per sample; steps per point: rate = 240 MHz / (up steps CYCLES) */
 } e32_tx_filter_t;
 

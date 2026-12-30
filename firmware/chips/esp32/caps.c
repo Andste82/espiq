@@ -55,7 +55,9 @@ static const espiq_profile_t rx_fast[] = {
     RX_STREAM(8, 1000000, 7, CI16 | CI8, 127100),                                                                      \
     RX_STREAM(13, 250000, 1, fmts, 220000),                                                                            \
     RX_SNAPSHOTS
-static const espiq_profile_t rx_faster[] = {RX_FASTER(CI8)}, rx_fastest[] = {RX_FASTER(CI16 | CI8)};
+static const espiq_profile_t rx_faster[] = {RX_FASTER(CI8)};
+#define RX_14 RX_STREAM(14, 1000000, 3, CI8, 293300)
+static const espiq_profile_t rx_at_8m[] = {RX_FASTER(CI8), RX_14}, rx_at_12m[] = {RX_FASTER(CI16 | CI8), RX_14};
 
 /* ci8 has 18 dB of digital gain: the converter's full scale lies above what 8 bits hold. With 128 the noise of the
  * receiver would vanish below one step. */
@@ -101,9 +103,11 @@ static const espiq_profile_t tx_fast[] = {
     TX_0(CI16 | CI8), TX_1(CI16 | CI8), TX_2(CI16 | CI8), TX_10(CI16 | CI8), TX_11(CI16 | CI8),                        \
     TX_STREAM(12, 125000, 1, CI16 | CI8, 118700),                                                                      \
     TX_STREAM(8, 1000000, 7, CI16 | CI8, 135700),                                                                      \
-    TX_STREAM(13, 250000, 1, fmts, 237500),                                                                            \
+    TX_STREAM(13, 250000, 1, fmts, 230000),                                                                            \
     TX_LOOPS
-static const espiq_profile_t tx_faster[] = {TX_FASTER(CI8)}, tx_fastest[] = {TX_FASTER(CI16 | CI8)};
+static const espiq_profile_t tx_faster[] = {TX_FASTER(CI8)};
+#define TX_14 TX_STREAM(14, 1000000, 3, CI8, 306700)
+static const espiq_profile_t tx_at_8m[] = {TX_FASTER(CI8), TX_14}, tx_at_12m[] = {TX_FASTER(CI16 | CI8), TX_14};
 
 /* The full scale becomes raw_full of tx.c, the end of the linear range (§10.4) */
 static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
@@ -129,13 +133,15 @@ static const espiq_stream_caps_t streams_slow[] = STREAMS(rx_slow, tx_slow);
 static const espiq_stream_caps_t streams_mid[] = STREAMS(rx_mid, tx_mid);
 static const espiq_stream_caps_t streams_fast[] = STREAMS(rx_fast, tx_fast);
 static const espiq_stream_caps_t streams_faster[] = STREAMS(rx_faster, tx_faster);
-static const espiq_stream_caps_t streams_fastest[] = STREAMS(rx_fastest, tx_fastest);
+static const espiq_stream_caps_t streams_at_8m[] = STREAMS(rx_at_8m, tx_at_8m);
+static const espiq_stream_caps_t streams_at_12m[] = STREAMS(rx_at_12m, tx_at_12m);
 static const espiq_caps_t caps_slow = {streams_slow, 2}, caps_mid = {streams_mid, 2}, caps_fast = {streams_fast, 2};
-static const espiq_caps_t caps_faster = {streams_faster, 2}, caps_fastest = {streams_fastest, 2};
+static const espiq_caps_t caps_faster = {streams_faster, 2}, caps_at_8m = {streams_at_8m, 2};
+static const espiq_caps_t caps_at_12m = {streams_at_12m, 2};
 
 const espiq_caps_t *e32_caps(uint32_t baud)
 {
     if (baud < 921600 || baud > 12000000) return NULL;
     return baud < 2000000 ? &caps_slow : baud < 3000000 ? &caps_mid : baud < 6000000 ? &caps_fast
-           : baud < 10500000 ? &caps_faster : &caps_fastest;
+           : baud < 7000000 ? &caps_faster : baud < 10500000 ? &caps_at_8m : &caps_at_12m;
 }

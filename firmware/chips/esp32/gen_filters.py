@@ -26,7 +26,8 @@ ROWS = [((125000, 3),         80, 12,         76, 2,         0.91,  10),
         ((250000, 3),         40,  6,        116, 2,         0.93,  11),
         ((1000000, 7),         0,  1,        208, 7,         0.89,  11),
         ((500000, 7),         48,  7,        136, 2,         0.95,  11),
-        ((250000, 1),          0,  1,         96, 4,         0.88,  11)]
+        ((250000, 1),          0,  1,         96, 4,         0.88,  11),
+        ((1000000, 3),         0,  1,         72, 3,         0.88,  11)]
 
 
 def cic(f):
@@ -133,7 +134,8 @@ def receive():
     print("static const e32_rx_filter_t filters[] = {\n" + "\n".join(table) + "\n};")
 
 
-CLOCK, CYCLES, TAPS_1, TAPS_2, TX_PASS, ONE = 240e6, 30, 64, 8, 0.95, 1 << 14
+CLOCK, CYCLES, TAPS_2, ONE = 240e6, 30, 8, 1 << 14
+TX_FIRST = {16: (64, 0.95), 8: (64, 0.95), 4: (40, 0.92)}      # up: taps of each value, usable part of the rate
 #           rate as a fraction  up  steps
 TX_ROWS = [((125000, 3),        16, 12),
            ((250000, 7),        16, 14),
@@ -143,7 +145,8 @@ TX_ROWS = [((125000, 3),        16, 12),
            ((250000, 3),         8, 12),
            ((1000000, 7),        8,  7),
            ((500000, 7),        16,  7),
-           ((250000, 1),         4,  8)]
+           ((250000, 1),         4,  8),
+           ((1000000, 3),        4,  6)]
 
 
 def lines(f, up, steps):
@@ -157,13 +160,14 @@ def lines(f, up, steps):
 def design_tx(up):
     """Coefficients of both filters. Those of each value add up to exactly one, 2^14, so that a constant input stays
     constant."""
-    edge, m = TX_PASS / 2, up // 2
+    taps, usable = TX_FIRST[up]
+    edge, m = usable / 2, up // 2
     h = short_filter(TAPS_2 * m, m, edge, up)
     second = np.round(h / h.sum() * m * ONE).astype(int)
     for p in range(m):
         second[p + m * (TAPS_2 // 2 - (2 * p >= m))] += ONE - second[p::m].sum()
     steps = min(row[2] for row in TX_ROWS if row[1] == up)
-    first = steep_filter(2 * TAPS_1, edge, 1, 2, lambda f: fir(second / ONE / m, f, up) * lines(f, up, steps),
+    first = steep_filter(2 * taps, edge, 1, 2, lambda f: fir(second / ONE / m, f, up) * lines(f, up, steps),
                          2 * ONE)
     assert (second == second[::-1]).all() and all(second[p::m].sum() == ONE for p in range(m))
     assert first[::2].sum() == first[1::2].sum() == ONE
@@ -177,8 +181,9 @@ def quality_tx(first, second, up, steps):
     def gain(f):
         filters = fir(first / ONE / 2, f, 2) * fir(second / ONE / up * 2, f, up)
         return 20 * np.log10(filters * lines(f, up, steps) + 1e-12)
-    band = gain(np.linspace(0, TX_PASS / 2, 400))
-    around = np.linspace(-TX_PASS / 2, TX_PASS / 2, 202)
+    edge = TX_FIRST[up][1] / 2
+    band = gain(np.linspace(0, edge, 400))
+    around = np.linspace(-edge, edge, 202)
     near = max(gain(k + around).max() for k in range(1, up * steps - 1))
     return band.max() - band.min(), near, gain(up * steps + around).max()
 
@@ -192,7 +197,7 @@ def transmit():
 """)
     filters = {up: design_tx(up) for up in sorted({row[1] for row in TX_ROWS})}
     for up, (first, second) in filters.items():
-        print("/* %d points per sample: usable %.2f of the rate */" % (up, TX_PASS))
+        print("/* %d points per sample: usable %.2f of the rate */" % (up, TX_FIRST[up][1]))
         write_half("first_%d" % up, first)
         write_half("second_%d" % up, second)
     print("static const e32_tx_filter_t tx_filters[] = {")
@@ -200,8 +205,8 @@ def transmit():
         assert num * steps * up * CYCLES == CLOCK * den
         print("    /* %.3f kSa/s: ripple %.3f dB, images %.0f dB, at 8 MHz %.0f dB */"
               % ((num / den / 1e3,) + quality_tx(*filters[up], up, steps)))
-        print("    {.rate_num = %d, .rate_den = %d, .first = first_%d, .second = second_%d, .up = %d, .steps = %d},"
-              % (num, den, up, up, up, steps))
+        print("    {.rate_num = %d, .rate_den = %d, .first = first_%d, .second = second_%d, .taps = %d, .up = %d,"
+              " .steps = %d}," % (num, den, up, up, TX_FIRST[up][0], up, steps))
     print("};")
 
 
