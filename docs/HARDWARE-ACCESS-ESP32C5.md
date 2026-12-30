@@ -843,7 +843,7 @@ esp_phy_test_start_stop(0);
 
 - Chain-on takes ≈ 100 ms. Do it before the host starts streaming: bytes arriving meanwhile can be lost. [HW]
 - **After chain-on the backoff argument has no effect** on the level (160/200/240 within ±1 dB at amplitudes 25, 50,
-  100 and 400). Only the digital amplitude sets the level. [HW]
+  100 and 400). The output stage has a setting of its own (10.5). [HW]
 - Playback does **not** radiate while the tone is still running (tone not stopped). [HW]
 - The PLL offset (6.2) applies to the chain. [HW]
 
@@ -946,9 +946,15 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
   value removes it**: every start of the chip gives another one, at 2447 MHz I between −0.9 and +0.7 in three starts.
   [HW]
 - **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression. [HW]
-- **The chain of 10.2 always runs at the highest setting of the output stage.** After it, `phy_pbus_force_test(6, 1,
-  448 + pa)` sets the stage at 2.4 GHz. At 2494 MHz the levels below the chain's own are: `pa` 0 −33 dB, 1 −27, 2 −23,
-  3 −21, 4 −20, 6 −17, 12 −13, 20 −9, 28 −7, 30 −4, 31 −3. [HW] At 5 GHz it is `phy_pbus_force_test(10, 1, pa)`. [RE]
+- **Output stage**: `phy_pbus_force_test(6, 1, 0x1c0 + pa)` at 2.4 GHz, block 10 instead of 6 at 5 GHz, `pa` 0 to 63,
+  also while it transmits. [HW] The chain of 10.2 leaves `pa` 39 at 2494 MHz and 25 at 5500 MHz. [HW]
+
+  | `pa` | 0 | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 16 | 20 | 25 | 28 | 30 | 31 | 39 | 47 | 55 | 63 |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 2494 MHz, dB | 0 | 6 | 10 | 12 | 13 | 17 | 6 | 20 | 9 | 24 | – | 26 | 29 | 30 | 33 | 34 | 36 | 38 |
+  | 5500 MHz, dB | −15 | 3 | 9 | – | 15 | – | 21 | – | 26 | – | 30 | – | – | 33 | – | 36 | – | 38 |
+
+  Measured at an amplitude of 15. The two rows have no common reference. At full amplitude `pa` above 39 is not tested.
 - Absolute power is unknown (no calibrated receiver) [Open].
 
 **Mirror image: ≈ −50 dBc with the PHY's own correction**, which its calibration leaves without effect. After every
@@ -1185,7 +1191,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | RX analog bandwidth | ±10 MHz at −4 dB by default, up to ±20 MHz at −2.5 dB [HW] | §5.2, §7.2 |
 | TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s | §10.4 [HW] |
 | TX continuous stream | from the host ≤ 208.3 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
-| TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
+| TX level control | 38 dB with the output stage, the rest with the digital amplitude; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
 | TX purity | LO leakage −27…−42 dBc, image ≈ −50 dBc | §10.5 [HW] |
 | Full duplex (RX while TX) | not tested | [Open] |
 | Host link | USB-Serial/JTAG FS: ≈ 0.84 MB/s up, ≈ 0.83 MB/s down during a stream | §9, §10.9 [HW] |

@@ -78,10 +78,9 @@ static espiq_err_t s31_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr
 /* §5.7: the settings of the output stage that are of use, and their level over the lowest one. */
 static const struct { uint8_t setting; uint16_t cdb; } stages[] = {
     {0, 0}, {1, 570}, {2, 930}, {3, 1190}, {4, 1420}, {6, 1680}, {12, 1980}, {20, 2270}, {28, 2530},
-    {30, 2780}, {31, 2900}};
+    {30, 2780}, {31, 2900}, {39, 3060}, {47, 3270}, {55, 3390}, {63, S31_TX_MOST_CDB}};
 
-/* The lowest stage that reaches the level: it distorts least. Above the last one the samples go past the
- * linear range. The samples follow about 1 ms later. */
+/* The lowest stage that reaches the level: it distorts least. The samples follow about 1 ms later. */
 static int32_t s31_tx_power(int32_t cdb)
 {
     uint32_t k = 0;

@@ -111,7 +111,7 @@
 #define S31_TX_FRONT_REG      0x201070dcu
 #define S31_TX_FRONT_RX       (1u << 16)
 #define S31_PBUS_PA           5u, 1u       /* block and mode of the output stage, value: */
-#define S31_PBUS_PA_ON        0x1c0u       /* and the setting in bits 4:0 */
+#define S31_PBUS_PA_ON        0x1c0u       /* and the setting in bits 5:0 */
 #define S31_PHY_TX_DCO        168u         /* bytes into phy_param, 8 per step of the baseband gain */
 /* §5.7 correction of the mirror image [HW] */
 #define S31_TX_IQ_REG         0x20100c0cu

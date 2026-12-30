@@ -13,6 +13,7 @@
 void phy_set_chanfreq(uint32_t mhz, uint32_t mode);
 void phy_stop_tx_tone(uint32_t v);
 void phy_pbus_workmode(void);
+void phy_pbus_force_test(uint32_t block, uint32_t mode, uint32_t value);    /* registers only [RE] */
 void phy_pbus_xpd_tx_off(void);
 void phy_pbus_xpd_rx_on(uint32_t v);
 void phy_set_rxclk_en(uint32_t v);

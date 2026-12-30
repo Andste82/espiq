@@ -39,6 +39,12 @@ _caps = None
 tuned = 0.0              # Hz: what the device reported for the last capture; its grid can be coarser than 1 kHz
 
 
+def quiet():
+    """A low transmit level (dB) for tests at close range. 0 is the lowest setting of the output stage, but the C6 has
+    a fixed one at an unknown level."""
+    return -14 if caps().chip == "ESP32-C6" else 0
+
+
 def caps():
     """What the device says about itself: .chip, .uart and per direction .rx, .tx: .bands (Hz), .gain (dB: least,
     most, step, default), .full (full scale per format), .profiles by id (.rate, .usable, .kind, .formats,

@@ -134,6 +134,23 @@ static espiq_err_t c5_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_
     return ESPIQ_OK;
 }
 
+/* §10.5: the settings of the output stage that are of use, and their level over 0 dB. */
+typedef struct { uint8_t setting; uint16_t cdb; } stage_t;
+static const stage_t stages_2g[] = {{0, 0}, {1, 630}, {2, 1000}, {3, 1230}, {4, 1350}, {6, 1660}, {12, 2050},
+    {20, 2390}, {28, 2640}, {30, 2900}, {31, 3030}, {39, 3280}, {47, 3430}, {55, 3640}, {63, C5_TX_MOST_CDB}};
+static const stage_t stages_5g[] = {{1, 330}, {2, 900}, {4, 1480}, {8, 2100}, {16, 2560}, {25, 3020}, {31, 3260},
+    {47, 3600}, {63, C5_TX_MOST_CDB}};
+
+/* The lowest stage that reaches the level: it distorts least. The samples follow when the ring has played. */
+static int32_t c5_tx_power(int32_t cdb)
+{
+    const bool high = chain_mhz > 4000u;
+    const stage_t *s = high ? stages_5g : stages_2g;
+    while (s->cdb < cdb && s->setting < 63u) s++;
+    phy_pbus_force_test(high ? C5_PBUS_PA_5G : C5_PBUS_PA_2G, 1, C5_PBUS_PA_ON + s->setting);
+    return cdb - s->cdb;
+}
+
 static void c5_tx_feed(void) { espiq_watchdog_feed(); }
 
 /* ---------- the playback engine ---------- */
@@ -326,6 +343,7 @@ espiq_err_t c5_tx_init(void)
 const espiq_tx_engine_t c5_tx_engine = {
     .raw_full = RAW_FULL,
     .raw_limit = RAW_LIMIT,
+    .power = c5_tx_power,
     .on = c5_tx_on,
     .off = c5_tx_off,
     .feed = c5_tx_feed,

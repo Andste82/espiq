@@ -3,9 +3,8 @@
 
     python3 tests/hw/tx_signal.py [-p PORT] [--espiq PATH] [--freq MHZ] [--level DB] [PROFILE ...]
 
-THIS TRANSMITS, at a low level (default 14 dB below the linear limit; ESP32: at the limit, because its output stage
-always stays low), for a few seconds per profile. Use a short distance or a load, and a
-frequency you may use.
+THIS TRANSMITS, at a low level, for a few seconds per profile. Use a short distance or a load, and a frequency you may
+use.
 
 A tone above the carrier, at a seventh of the sample rate (loops and streams above 2 MSa/s: a 28th). Checked: its
 frequency and side, the leftover carrier, the mirror image, the images of the interpolation, an unbroken phase, the
@@ -212,10 +211,10 @@ ap.add_argument("--format", help="default: ci16 if the profile has it")
 ap.add_argument("profiles", nargs="*", type=int)
 a = ap.parse_args()
 hwlib.use(a)
-limit = 0 if hwlib.caps().chip == "ESP32" else -10          # its output stage always stays at its low setting
-if a.level is None:
-    a.level = 0 if limit == 0 else -14
 TX = hwlib.caps().tx
+limit = min(hwlib.quiet() + 4, TX.gain[1])                  # a receiver close by takes no more
+if a.level is None:
+    a.level = hwlib.quiet()
 for i, q in sorted(TX.profiles.items(), key=lambda kv: (kv[1].kind == "loop", kv[0])):
     if not a.format or a.format in q.formats:
         PROFILES[i] = (q.rate, a.format or q.formats[0], q.kind == "loop")

@@ -16,6 +16,7 @@ void c5_filter_wide(uint8_t code);
 void c5_filter_normal(void);
 void c5_rx_init(void);
 espiq_err_t c5_tx_init(void);
+#define C5_TX_MOST_CDB 3830            /* the highest setting of the output stage over the lowest one (§10.5) */
 extern const espiq_tx_engine_t c5_tx_engine;
 extern const espiq_rx_engine_t c5_rx_engine;
 /* A retune while the ring runs hangs the chip (§6.1): pause returns whether it ran, then resume it afterwards. */
