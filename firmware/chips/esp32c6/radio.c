@@ -13,7 +13,6 @@
 #include "nvs_flash.h"
 #include "phy_private.h"
 
-#define SETUP_CHANNEL_MHZ 2412u      /* §6.2: any Wi-Fi channel; the PLL is moved afterwards */
 #define DIVIDER_BELOW_KHZ 2210000u   /* §6.3 */
 
 /* librftest.a references this application symbol (§2.4); ESPIQ has no RF-test console. */
@@ -47,21 +46,41 @@ void c6_filter(bool narrow)
     apply_filter();
 }
 
+void c6_modem_clocks(void)
+{
+    reg_write(C6_MODEM_CLK_CONF_REG, 0xffffffffu);
+    reg_write(C6_MODEM_CLK_CONF1_REG, 0x0007ffffu);
+    reg_write(C6_MODEM_CLK_FORCE_REG, 0xffffffffu);
+}
+
 static void apply_gain(void) { force_rx_gain(gain_forced, gain_index, 0); }
 
-/* §6.2, §2.4 step 4 and 5. pll: before the 5/6 divider */
-static void set_receiver(uint32_t pll_khz, bool divided)
+void c6_pll_divider(bool on) { analog_set(C6_PLL_BLOCK, C6_PLL_DIVIDER_REG, C6_PLL_DIVIDER, on ? C6_PLL_DIVIDER : 0); }
+
+static void move_pll(uint32_t khz)
 {
-    const uint32_t mhz = (pll_khz + 500u) / 1000u;
-    analog_set(C6_PLL_BLOCK, C6_PLL_DIVIDER_REG, C6_PLL_DIVIDER, 0);
-    chip_v7_set_chan(SETUP_CHANNEL_MHZ, 0);
-    phy_set_freq(mhz, (int32_t)pll_khz - (int32_t)(mhz * 1000u));
+    const uint32_t mhz = (khz + 500u) / 1000u;
+    phy_set_freq(mhz, (int32_t)khz - (int32_t)(mhz * 1000u));
+}
+
+void c6_set_pll(const c6_lo_t *lo)
+{
+    move_pll(lo->pll_khz);
+    c6_pll_divider(lo->divided);
+}
+
+/* §6.2, §2.4 step 4 and 5 */
+static void set_receiver(const c6_lo_t *lo)
+{
+    c6_pll_divider(false);
+    chip_v7_set_chan(C6_SETUP_CHANNEL_MHZ, 0);
+    move_pll(lo->pll_khz);
     ram_stop_tx_tone(1);
     pbus_workmode();
     rom_pbus_xpd_tx_off();
     ram_pbus_xpd_rx_on(1);
     set_rxclk_en(1);
-    if (divided) analog_set(C6_PLL_BLOCK, C6_PLL_DIVIDER_REG, C6_PLL_DIVIDER, C6_PLL_DIVIDER);
+    c6_pll_divider(lo->divided);
     for (uint32_t k = 0; k < 2; k++)
         filter_wide[k] = rom_chip_i2c_readReg(C6_FILTER_BLOCK, C6_ANALOG_HOST, C6_FILTER_REG_I + k) & C6_FILTER_MASK;
     apply_filter();
@@ -84,20 +103,27 @@ espiq_err_t c6_init(void)
     modem_clock_module_enable(PERIPH_WIFI_MODULE);
     esp_phy_enable(PHY_MODEM_WIFI);
     phy_wifi_enable_set(1);
-    set_receiver(2450000u, false);
-    return ESPIQ_OK;
+    set_receiver(&(c6_lo_t){.pll_khz = 2450000u});
+    return c6_tx_init();
 }
 
+void c6_lo(uint64_t hz, int32_t corr_ppb, c6_lo_t *lo, uint64_t *actual_hz)
+{
+    const uint64_t billion = 1000000000u, scale = (uint64_t)((int64_t)billion + corr_ppb);
+    const uint64_t wanted = hz * scale / billion;
+    lo->divided = wanted < DIVIDER_BELOW_KHZ * 1000ull;
+    lo->pll_khz = (uint32_t)(((lo->divided ? wanted * 6u / 5u : wanted) + 500u) / 1000u);
+    const uint64_t lo_hz = lo->divided ? lo->pll_khz * 5000ull / 6u : lo->pll_khz * 1000ull;
+    *actual_hz = (lo_hz * billion + scale / 2) / scale;
+}
+
+/* Only the receiver tunes here: the transmitter gets its frequency when it goes on. */
 espiq_err_t c6_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
 {
     (void)sid;
-    const uint64_t billion = 1000000000u, scale = (uint64_t)((int64_t)billion + corr_ppb);
-    const uint64_t lo = hz * scale / billion;
-    const bool divided = lo < DIVIDER_BELOW_KHZ * 1000ull;
-    const uint32_t pll_khz = (uint32_t)(((divided ? lo * 6u / 5u : lo) + 500u) / 1000u);
-    set_receiver(pll_khz, divided);
-    const uint64_t lo_hz = divided ? pll_khz * 5000ull / 6u : pll_khz * 1000ull;
-    *actual_hz = (lo_hz * billion + scale / 2) / scale;
+    c6_lo_t lo;
+    c6_lo(hz, corr_ppb, &lo, actual_hz);
+    set_receiver(&lo);
     return ESPIQ_OK;
 }
 

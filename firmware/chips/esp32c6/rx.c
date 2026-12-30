@@ -41,9 +41,7 @@ static espiq_err_t c6_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
     c6_filter(p->native_hz < 40000000u);
     esp_rom_delay_us(SETTLE_US);
 
-    reg_write(C6_MODEM_CLK_CONF_REG, 0xffffffffu);
-    reg_write(C6_MODEM_CLK_CONF1_REG, 0x0007ffffu);
-    reg_write(C6_MODEM_CLK_FORCE_REG, 0xffffffffu);
+    c6_modem_clocks();
     reg_write(C6_DUMP_CTRL_REG, 0);
     reg_set(C6_DUMP_LANES_REG, C6_DUMP_LANES_MASK, C6_DUMP_LANES_IQ);
     reg_set(C6_DUMP_MODE_REG, C6_DUMP_SOURCE_MASK, C6_DUMP_SOURCE_IQ);
