@@ -3,8 +3,8 @@
  * SoapyESPIQ on hardware, used like an SDR application does. The transmit direction: soapy_tx.cpp.
  *   SOAPY_SDR_PLUGIN_PATH=build/hostside/soapy build/hostside/soapy_rx [seconds] [port] [number of rates] [MHz]
  * The number of rates is that of the device's continuous profiles (espiq caps): 4 on the ESP32-C5 (default), 3 on the
- * ESP32 at 921600 baud, 5 at 2 Mbaud, 8 at 3 Mbaud. A UART line can damage single frames: one
- * overflow per 20 s is allowed there.
+ * ESP32 at 921600 baud, 5 at 2 Mbaud, 8 at 3 and at 6 Mbaud. A UART line can damage single frames: one overflow per
+ * 20 s is allowed there.
  */
 #include <SoapySDR/Device.hpp>
 #include <SoapySDR/Errors.hpp>

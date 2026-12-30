@@ -396,11 +396,11 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 - **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
   accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
 - **Serial ports** are named `path` or `path:baud`. libespiq looks for the device at 921 600 baud and then raises the
-  rate (`PROTOCOL.md` 2.4): 3 Mbaud, or 2 Mbaud if the bridge or the line cannot do that; a CH340 starts with 2 Mbaud.
-  A named rate is the one to use. Closing the port takes the device back to 921 600 baud. On the chip's own USB the
-  rate has no meaning. The search takes the chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`) and
-  FT232R (`0403:6001`). A port that stays silent for 0.6 s is given back with its old settings; one that prints
-  anything may be booting and gets 2.5 s.
+  rate (`PROTOCOL.md` 2.4): the best of 6, 3 and 2 Mbaud that the bridge and the line can do; a CH340 starts with 2
+  Mbaud. A named rate is the one to use. Closing the port takes the device back to 921 600 baud. On the chip's own USB
+  the rate has no meaning. The search takes the chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`)
+  and FTDI (`0403:6001`, `6014`). A port that stays silent for 0.6 s is given back with its old settings; one that
+  prints anything may be booting and gets 2.5 s.
 - **USB bulk** (through libusb, optional) is named `usb:<serial>` and searched first. Received samples have 64 requests
   open; otherwise there is at most one, because open requests slow down sending (S31 §7).
 - **DTR and RTS** drive the reset circuit of many boards. libespiq never uses them and keeps the system from dropping
@@ -559,15 +559,8 @@ Ideas without a phase. None of them is needed for the phases above.
   `ci8`. It widens no profile, `ci8` stays the narrowest format. Useful where `ci16` does not fit, such as 250 kSa/s on
   the C5 (750 kB/s) or 83.3 kSa/s on the ESP32 at 3 Mbaud (250 kB/s). Costs: packing time on the chip, unpacking in
   libespiq and SoapySDR.
-- **Faster UART with an FT232H**, for every chip whose UART goes beyond 3 Mbaud, above all those without USB:
-  - Per chip: the highest rate without loss in both directions, for 10 minutes and with commands during the stream.
-    The UART of the ESP32 itself does 10 Mbaud (ESP32 §9).
-  - Then profiles for the rates that hold: 250 kSa/s in `ci8` on the ESP32 needs at least 5 Mbaud. To be shown: a clean
-    filter within the time core 1 has.
-  - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
-  - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
-- **Automatic detection of the baud rate**, for chips on a UART. A host that dies leaves the device at the fast rate, and
-  the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. The UART of the ESP32 can measure the
+- **Automatic detection of the baud rate**, for chips on a UART. A host that dies leaves the device at the fast rate,
+  and the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. The UART of the ESP32 can measure the
   lengths of the pulses it receives. To be shown: that this finds the rate from a `HELLO`, up to the fastest rates.
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
 - **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees core 0 as well, for computing on the

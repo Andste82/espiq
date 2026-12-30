@@ -12,7 +12,7 @@
 #include "link.h"
 
 #define SERIAL_START_RATE 921600     /* of every device after a reset (PROTOCOL.md 2.2) */
-#define SERIAL_RATES      3
+#define SERIAL_RATES      4
 
 typedef struct {
     char path[256];                 /* without :baud */

@@ -48,6 +48,15 @@ static const espiq_profile_t rx_fast[] = {
     RX_STREAM(9, 500000, 7, CI16, 67800),
     RX_SNAPSHOTS,
 };
+/* From 6 Mbaud. 250 kSa/s in ci16 would fit from 12 Mbaud on, but then core 0 is too slow for TX: writes of core 1 come
+ * late (§10.3). */
+static const espiq_profile_t rx_faster[] = {
+    RX_0(CI16 | CI8), RX_1(CI16 | CI8), RX_2(CI16 | CI8), RX_10(CI16 | CI8), RX_11(CI16 | CI8),
+    RX_STREAM(12, 125000, 1, CI16 | CI8, 116200),
+    RX_STREAM(8, 1000000, 7, CI16 | CI8, 127100),
+    RX_STREAM(13, 250000, 1, CI8, 220000),
+    RX_SNAPSHOTS,
+};
 
 /* ci8 has 18 dB of digital gain: the converter's full scale lies above what 8 bits hold. With 128 the noise of the
  * receiver would vanish below one step. */
@@ -89,14 +98,21 @@ static const espiq_profile_t tx_fast[] = {
     TX_STREAM(9, 500000, 7, CI16, 67800),
     TX_LOOPS,
 };
+static const espiq_profile_t tx_faster[] = {
+    TX_0(CI16 | CI8), TX_1(CI16 | CI8), TX_2(CI16 | CI8), TX_10(CI16 | CI8), TX_11(CI16 | CI8),
+    TX_STREAM(12, 125000, 1, CI16 | CI8, 118700),
+    TX_STREAM(8, 1000000, 7, CI16 | CI8, 135700),
+    TX_STREAM(13, 250000, 1, CI8, 237500),
+    TX_LOOPS,
+};
 
 /* The full scale becomes raw_full of tx.c, the end of the linear range (§10.4) */
 static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
 /* ---------- the records ---------- */
 
-/* RX gain, §7.1: about 0.9 dB per step of the index; the absolute level is unknown. No AGC: the chip's jumps on a steady
- * signal. TX gain, §10.4: 0 is the lowest setting of the output stage. */
+/* RX gain, §7.1: about 0.9 dB per step of the index; the absolute level is unknown. No AGC: the chip's jumps on a
+ * steady signal. TX gain, §10.4: 0 is the lowest setting of the output stage. */
 #define STREAMS(rx_profiles, tx_profiles) {{                                                                           \
     .bands = rx_bands, .n_bands = COUNT(rx_bands),                                                                     \
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),                                                         \
@@ -113,10 +129,12 @@ static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 static const espiq_stream_caps_t streams_slow[] = STREAMS(rx_slow, tx_slow);
 static const espiq_stream_caps_t streams_mid[] = STREAMS(rx_mid, tx_mid);
 static const espiq_stream_caps_t streams_fast[] = STREAMS(rx_fast, tx_fast);
+static const espiq_stream_caps_t streams_faster[] = STREAMS(rx_faster, tx_faster);
 static const espiq_caps_t caps_slow = {streams_slow, 2}, caps_mid = {streams_mid, 2}, caps_fast = {streams_fast, 2};
+static const espiq_caps_t caps_faster = {streams_faster, 2};
 
 const espiq_caps_t *e32_caps(uint32_t baud)
 {
-    if (baud < 921600 || baud > 3000000) return NULL;
-    return baud < 2000000 ? &caps_slow : baud < 3000000 ? &caps_mid : &caps_fast;
+    if (baud < 921600 || baud > 12000000) return NULL;
+    return baud < 2000000 ? &caps_slow : baud < 3000000 ? &caps_mid : baud < 6000000 ? &caps_fast : &caps_faster;
 }

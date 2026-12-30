@@ -18,6 +18,7 @@
 #endif
 
 #include "espiq/espiq.h"
+#include "serial_rate.h"
 
 #ifndef ESPIQ_SYS_TTY              /* the tests put their own directories here */
 #define ESPIQ_SYS_TTY "/sys/class/tty"
@@ -30,6 +31,7 @@
 #define VID_WCH       0x1a86
 #define VID_FTDI      0x0403
 #define PID_FT232R    0x6001
+#define PID_FT232H    0x6014
 #define PID_CH340     0x7523
 #define PID_CH341     0x5523
 
@@ -80,14 +82,14 @@ static void read_ids(const char *tty, uint16_t *vid, uint16_t *pid)
     *vid = *pid = 0;
 }
 
-/* Position in the search, -1: not searched (2.2: hosts probe only ports with known ids). An FT232R comes last: it is
- * the most likely one to belong to something else. */
+/* Position in the search, -1: not searched (2.2: hosts probe only ports with known ids). The chips of FTDI come last:
+ * they are the most likely ones to belong to something else. */
 static int search_rank(uint16_t vid, uint16_t pid)
 {
     if (vid == VID_ESPRESSIF) return 0;
     if (vid == VID_SILABS && pid == PID_CP210X) return 1;
     if (vid == VID_WCH) return 2;
-    if (vid == VID_FTDI && pid == PID_FT232R) return 3;
+    if (vid == VID_FTDI && (pid == PID_FT232R || pid == PID_FT232H)) return 3;
     return -1;
 }
 
@@ -103,12 +105,11 @@ int serial_describe(serial_port_t *p, const char *name)
     snprintf(p->path, sizeof p->path, "%s", name);
     char *colon = strrchr(p->path, ':');
     if (colon && colon[1] && strspn(colon + 1, "0123456789") == strlen(colon + 1) && access(name, F_OK) != 0) {
-        speed_t speed;
         p->wanted[0] = (uint32_t)strtoul(colon + 1, NULL, 10);
         p->nwanted = 1;
         p->fixed = true;
         *colon = 0;
-        if (!find_speed(p->wanted[0], &speed)) return ESPIQ_E_BAUD;
+        if (!p->wanted[0]) return ESPIQ_E_BAUD;
     }
     read_ids(base_name(p->path), &p->vid, &p->pid);
     if (!p->vid) {                                /* a link such as /dev/serial/by-id/... */
@@ -119,9 +120,10 @@ int serial_describe(serial_port_t *p, const char *name)
     p->usb = p->vid == VID_ESPRESSIF;
     if (p->usb) return ESPIQ_E_OK;
     if (!p->fixed) {
-        /* A CH340 is good for 2 Mbaud. A bridge that cannot do 3 says so (cp210x), or the change of the rate fails. */
-        static const uint32_t rates[] = {3000000, 2000000, SERIAL_START_RATE};
-        const int skip = p->vid == VID_WCH && (p->pid == PID_CH340 || p->pid == PID_CH341);
+        /* A CH340 is good for 2 Mbaud. A bridge that cannot do more says so (cp210x, ftdi_sio), or the change of the
+         * rate fails. */
+        static const uint32_t rates[] = {6000000, 3000000, 2000000, SERIAL_START_RATE};
+        const int skip = p->vid == VID_WCH && (p->pid == PID_CH340 || p->pid == PID_CH341) ? 2 : 0;
         p->nwanted = (int)(sizeof rates / sizeof rates[0]) - skip;
         memcpy(p->wanted, rates + skip, (size_t)p->nwanted * sizeof rates[0]);
     }
@@ -186,16 +188,22 @@ int serial_open(serial_port_t *p)
 
 int serial_set_rate(int fd, uint32_t rate)
 {
-    struct termios t;
+    uint32_t real;
     speed_t speed;
-    if (!find_speed(rate, &speed)) return ESPIQ_E_BAUD;
-    if (tcgetattr(fd, &t) != 0) return ESPIQ_E_IO;
-    cfsetispeed(&t, speed);
-    cfsetospeed(&t, speed);
-    if (tcsetattr(fd, TCSANOW, &t) != 0) return errno == EINVAL ? ESPIQ_E_BAUD : ESPIQ_E_IO;
+    if (find_speed(rate, &speed)) {
+        struct termios t;
+        if (tcgetattr(fd, &t) != 0) return ESPIQ_E_IO;
+        cfsetispeed(&t, speed);
+        cfsetospeed(&t, speed);
+        if (tcsetattr(fd, TCSANOW, &t) != 0) return errno == EINVAL ? ESPIQ_E_BAUD : ESPIQ_E_IO;
+        if (tcgetattr(fd, &t) != 0) return ESPIQ_E_IO;
+        real = rate_of(cfgetospeed(&t));
+    } else {
+        const int e = serial_any_rate(fd, rate, &real);
+        if (e) return e == -EINVAL ? ESPIQ_E_BAUD : ESPIQ_E_IO;
+    }
     /* A driver that cannot do the rate takes the nearest one and reports that (cp210x: at most 921600). */
-    if (tcgetattr(fd, &t) != 0) return ESPIQ_E_IO;
-    const uint32_t real = rate_of(cfgetospeed(&t)), off = real > rate ? real - rate : rate - real;
+    const uint32_t off = real > rate ? real - rate : rate - real;
     return off > rate / 50 ? ESPIQ_E_BAUD : ESPIQ_E_OK;
 }
 

@@ -4,6 +4,17 @@
 
 #include "tx.h"
 
+/* 4 points per sample: usable 0.95 of the rate */
+static const int16_t first_4[64] = {
+    -12, -25, 17, 10, -12, -16, 17, 20, -21, -24, 25, 30, -31, -36, 37, 42, -44, -50, 52, 59, -61, -68, 71, 79, -82,
+    -92, 95, 106, -109, -121, 125, 138, -144, -158, 164, 180, -188, -206, 214, 235, -245, -269, 281, 309, -324, -356,
+    375, 414, -439, -487, 519, 580, -625, -707, 772, 890, -994, -1182, 1371, 1733, -2155, -3158, 4860, 15005,
+};
+
+static const int16_t second_4[8] = {
+    -67, -89, 396, 526, -1388, -2034, 4707, 14333,
+};
+
 /* 8 points per sample: usable 0.95 of the rate */
 static const int16_t first_8[64] = {
     -11, -24, 16, 10, -12, -16, 16, 19, -20, -24, 24, 29, -29, -35, 35, 41, -42, -48, 50, 57, -58, -66, 68, 77, -79,
@@ -44,4 +55,6 @@ static const e32_tx_filter_t tx_filters[] = {
     {.rate_num = 1000000, .rate_den = 7, .first = first_8, .second = second_8, .up = 8, .steps = 7},
     /* 71.429 kSa/s: ripple 0.026 dB, images -57 dB, at 8 MHz -47 dB */
     {.rate_num = 500000, .rate_den = 7, .first = first_16, .second = second_16, .up = 16, .steps = 7},
+    /* 250.000 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -36 dB */
+    {.rate_num = 250000, .rate_den = 1, .first = first_4, .second = second_4, .up = 4, .steps = 8},
 };
