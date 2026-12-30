@@ -4,15 +4,14 @@
 
 #include "tx.h"
 
-/* 4 points per sample: usable 0.95 of the rate */
-static const int16_t first_4[64] = {
-    -12, -25, 17, 10, -12, -16, 17, 20, -21, -24, 25, 30, -31, -36, 37, 42, -44, -50, 52, 59, -61, -68, 71, 79, -82,
-    -92, 95, 106, -109, -121, 125, 138, -144, -158, 164, 180, -188, -206, 214, 235, -245, -269, 281, 309, -324, -356,
-    375, 414, -439, -487, 519, 580, -625, -707, 772, 890, -994, -1182, 1371, 1733, -2155, -3158, 4860, 15005,
+/* 4 points per sample: usable 0.92 of the rate */
+static const int16_t first_4[40] = {
+    -15, -31, 25, 23, -27, -36, 40, 49, -54, -65, 71, 85, -93, -109, 118, 139, -150, -174, 188, 216, -233, -268, 289,
+    331, -358, -410, 446, 512, -560, -648, 717, 841, -948, -1144, 1336, 1707, -2132, -3143, 4850, 14999,
 };
 
 static const int16_t second_4[8] = {
-    -67, -89, 396, 526, -1388, -2034, 4707, 14333,
+    -63, -84, 384, 511, -1372, -2015, 4701, 14322,
 };
 
 /* 8 points per sample: usable 0.95 of the rate */
@@ -40,21 +39,23 @@ static const int16_t second_16[32] = {
 
 static const e32_tx_filter_t tx_filters[] = {
     /* 41.667 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -52 dB */
-    {.rate_num = 125000, .rate_den = 3, .first = first_16, .second = second_16, .up = 16, .steps = 12},
+    {.rate_num = 125000, .rate_den = 3, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 12},
     /* 35.714 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -53 dB */
-    {.rate_num = 250000, .rate_den = 7, .first = first_16, .second = second_16, .up = 16, .steps = 14},
+    {.rate_num = 250000, .rate_den = 7, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 14},
     /* 20.833 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -58 dB */
-    {.rate_num = 62500, .rate_den = 3, .first = first_16, .second = second_16, .up = 16, .steps = 24},
+    {.rate_num = 62500, .rate_den = 3, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 24},
     /* 125.000 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -43 dB */
-    {.rate_num = 125000, .rate_den = 1, .first = first_8, .second = second_8, .up = 8, .steps = 8},
+    {.rate_num = 125000, .rate_den = 1, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 8},
     /* 62.500 kSa/s: ripple 0.026 dB, images -57 dB, at 8 MHz -49 dB */
-    {.rate_num = 62500, .rate_den = 1, .first = first_16, .second = second_16, .up = 16, .steps = 8},
+    {.rate_num = 62500, .rate_den = 1, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 8},
     /* 83.333 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -46 dB */
-    {.rate_num = 250000, .rate_den = 3, .first = first_8, .second = second_8, .up = 8, .steps = 12},
+    {.rate_num = 250000, .rate_den = 3, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 12},
     /* 142.857 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -41 dB */
-    {.rate_num = 1000000, .rate_den = 7, .first = first_8, .second = second_8, .up = 8, .steps = 7},
+    {.rate_num = 1000000, .rate_den = 7, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 7},
     /* 71.429 kSa/s: ripple 0.026 dB, images -57 dB, at 8 MHz -47 dB */
-    {.rate_num = 500000, .rate_den = 7, .first = first_16, .second = second_16, .up = 16, .steps = 7},
-    /* 250.000 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -36 dB */
-    {.rate_num = 250000, .rate_den = 1, .first = first_4, .second = second_4, .up = 4, .steps = 8},
+    {.rate_num = 500000, .rate_den = 7, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 7},
+    /* 250.000 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -37 dB */
+    {.rate_num = 250000, .rate_den = 1, .first = first_4, .second = second_4, .taps = 40, .up = 4, .steps = 8},
+    /* 333.333 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -34 dB */
+    {.rate_num = 1000000, .rate_den = 3, .first = first_4, .second = second_4, .taps = 40, .up = 4, .steps = 6},
 };

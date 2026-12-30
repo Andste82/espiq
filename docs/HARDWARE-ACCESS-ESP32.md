@@ -309,13 +309,15 @@ One turn of 8064 words lasts 120 960 cycles. Behind the CIC the rate is 1 MSa/s.
 | 125 kSa/s | 28, 4 | 116, 2 | 116.2 kHz | 47 dB | 81.2 % |
 | 142.857 kSa/s | | 208, 7 | 127.1 kHz | 45 dB | 83.0 % |
 | 250 kSa/s | | 96, 4 | 220 kHz | ≥ 30 dB, 36 dB computed | 81.9 % |
+| 333.333 kSa/s | | 72, 3 | 293.3 kHz | 30 dB (computed) | 85.7 % |
 
-- The usable band is flat within 0.05 dB. The longest turn takes 85.5 % of its time, at 142.857 kSa/s.
+- The usable band is flat within 0.05 dB. The longest turn takes 87.6 % of its time, at 333.333 kSa/s.
 - At 125 and 142.857 kSa/s the weakest spot is a signal at 1 MHz ± the edge of the usable band, beside the double zero
   of the CIC; "≥ 50" is the limit of the measurement.
 - **Around 8 MHz only the pairs suppress**, by 40 dB at the band edge of 125 kSa/s. The analog filter at code 127 has to
   add the rest; both together give at least 53 dB.
-- 500 kSa/s missed turns with one FIR of 64 taps (103 %). script: `dry.py` [HW]
+- **500 kSa/s gain no bandwidth:** what folds over in the CIC, at 1 MSa/s, leaves 30 dB of rejection only up to 300 kHz
+  (computed). One FIR of 64 taps also misses turns (103 %). [HW]
 
 → capability: usable bandwidth of every RX profile.
 
@@ -329,7 +331,8 @@ The fastest rates that a line carries, without a gap in the chip [HW]:
 | 2 Mbaud | 83.333 kSa/s | 41.667 kSa/s |
 | 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
 | 6 Mbaud | 250 kSa/s | 142.857 kSa/s |
-| 12 Mbaud | 250 kSa/s | 250 kSa/s |
+| 8 Mbaud | 333.333 kSa/s | 142.857 kSa/s |
+| 12 Mbaud | 333.333 kSa/s | 250 kSa/s |
 
 142.857 and 71.429 kSa/s at 3 Mbaud, and 142.857 kSa/s in ci16 at 6 Mbaud, use 97 % of the line, so a clock difference
 of 2 % between bridge and chip is not covered.
@@ -474,9 +477,10 @@ every atomic access) waits for the end. So at most one barrier per point, one st
 
 ### 10.3 Stream from the host
 
-Core 0 filters in two steps: a FIR of 64 taps to twice the rate, which takes out the droop, and a short one (8 taps) to
-4 to 16 points per sample. They go into a ring of 4096 points in the lower bank. Core 1 draws straight lines between the
-points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW]
+Core 0 filters in two steps: a FIR of 64 taps (40 with 4 points per sample) to twice the rate, which takes out the
+droop, and a short one (8 taps) to 4 to 16 points per sample. They go into a ring of 4096 points in the lower bank.
+Core 1 draws straight lines between the points and writes the register every 30 cycles, 8 MSa/s at every input rate.
+[HW]
 
 | Input | Points per sample | Steps per point | Strongest image | Load of core 0 |
 |---|---|---|---|---|
@@ -488,10 +492,13 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 | 83.333 kSa/s | 8 | 12 | ≤ −50 dB | 29 % |
 | 125 kSa/s | 8 | 8 | −45 dB, at 8 MHz | 45 % |
 | 142.857 kSa/s | 8 | 7 | −44 dB, at 8 MHz | 53 % |
-| 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 74 % |
+| 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 63 % |
+| 333.333 kSa/s | 4 | 6 | −34 dB, at 8 MHz (computed) | 81 % |
 
 - Images are those of a tone at 0.47 of the rate, the worst case; "≤ −50" is the limit of the measurement. The band is
-  flat within 0.12 dB over 0.95 of the rate.
+  flat within 0.12 dB over 0.95 of the rate, with 4 points per sample over 0.92.
+- **333.333 kSa/s need the short first filter.** With 64 taps core 0 is busy for 87 %, the ring runs almost empty, and
+  8 % of the points come late. [HW]
 - The rates have to equal those of 8.2 as fractions: 16 MHz / (16 × D) = 8 MHz / (points × steps).
 - **Spread the work between two points over the steps.** Done in one step, its next write comes 16 cycles late at every
   point, and images of −39 dB appear at the point rate. The loop has to be assembly: compiled C at 30 cycles is 10 to 16
@@ -507,7 +514,8 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
   on. ci16 at 142.857 kSa/s lost 9 % of 50 MB at 6 Mbaud that way; at 8 Mbaud only the pause itself is missing. So take
   a faster line than the stream needs. [HW]
 
-→ capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band.
+→ capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band,
+0.92 from 250 kSa/s on.
 
 **Loops** play raw words from a bank, up to 8192, at 1 or 4 MSa/s. Nothing filters the held samples: at the edge of ±0.1
 of the rate the image is only 19 dB below the signal. → capability: usable bandwidth 0.2 of the rate.
@@ -616,7 +624,7 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 | Tuning step | ≈ 977 Hz | §6 [HW] |
 | Frequency accuracy | ≈ 20 ppm against the HackRF: needs calibration | §6 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3, §7.2 [HW] |
-| RX and TX streams | 20.8 to 250 kSa/s; which of them fit depends on the line | §8.2, §8.3, §10.3 [HW] |
+| RX and TX streams | 20.8 to 333 kSa/s; which of them fit depends on the line | §8.2, §8.3, §10.3 [HW] |
 | Duplex | half duplex: core 1 serves either RX or TX | §2.3 |
 | RX gain | ≈ 0.9 dB per step, manual only | §7.1 [HW] |
 | Signal quality, QPSK at ≈ 25 kBd | RX 2.8 % EVM, TX 2.7 % EVM | §8.5, §10.4 [HW] |
@@ -641,7 +649,7 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 1. How the playback engine is connected to the DAC. (10.5)
 2. Why `periph_module_enable()`, `esp_restart()` and the exception handler hang after the PHY test init. (2.2)
 3. The LO offset of other boards and at other temperatures; an IQ correction for RX. (8.5, 10.4)
-4. RX faster than 250 kSa/s, with both cores in the filter chain. (8.2)
+4. RX with more than 300 kHz of bandwidth: a CIC output above 1 MSa/s, with both cores in the filter chain. (8.2)
 5. Limits of the PLL. (6)
 6. The baseband diagnostic bus `BB_DIAG` through the GPIO matrix into I2S-DMA, a way around the banks.
 7. Ethernet (RMII) as host link on boards that have it.

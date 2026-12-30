@@ -18,7 +18,6 @@
 #define N_RATES   (sizeof tx_filters / sizeof tx_filters[0])
 #define SAMPLES   6000u
 #define WORDS_MAX (SAMPLES * 16u * 24u)
-#define TAPS      (sizeof first_8 / sizeof first_8[0])
 #define LIMIT     160
 
 volatile bool e32_core1_stop;
@@ -112,9 +111,9 @@ static void first_filter(const e32_tx_filter_t *f)
     for (uint32_t r = 0; r < 2; r++)
         for (uint32_t m = 0; m < 2 * SAMPLES; m++) {
             int64_t sum = 0;
-            for (uint32_t j = 0; j < TAPS && j <= m / 2u; j++) {
+            for (uint32_t j = 0; j < f->taps && j <= m / 2u; j++) {
                 const uint32_t n = m / 2u - j;
-                if (!silent[n]) sum += (int64_t)sig[2 * n + r] * coefficient(f->first, 2u * TAPS, m % 2u + 2u * j);
+                if (!silent[n]) sum += (int64_t)sig[2 * n + r] * coefficient(f->first, 2u * f->taps, m % 2u + 2u * j);
             }
             CHECK(sum >= INT32_MIN && sum <= INT32_MAX);
             sum >>= 14;
@@ -222,7 +221,8 @@ static void test_tones(void)
     memset(silent, 0, sizeof silent);
     for (uint32_t r = 0; r < N_RATES; r++)
         for (int t = -2; t <= 2; t++) {
-            const double f = t * .235 + .0015, up = (double)tx_filters[r].steps * tx_filters[r].up;
+            const double edge = tx_filters[r].up == 4 ? .457 : .47;            /* of the usable band */
+            const double f = t * edge / 2 + .0015, up = (double)tx_filters[r].steps * tx_filters[r].up;
             for (uint32_t k = 0; k < SAMPLES; k++) {
                 sig[2 * k] = (int16_t)lrint(16384 * cos(2 * PI * f * k));
                 sig[2 * k + 1] = (int16_t)lrint(16384 * sin(2 * PI * f * k));
@@ -302,7 +302,7 @@ static void test_latency(void)
         CHECK_EQ(begin(r), ESPIQ_OK);
         const uint32_t up = tx_filters[r].up, n = e32_tx_fill(E32_TX_RING) / up;
         CHECK_EQ(given, n);
-        CHECK(n + TAPS + 4u < e32_tx_latency());
+        CHECK(n + tx_filters[r].taps + 4u < e32_tx_latency());
     }
     const espiq_profile_t other = {.rate_num = 100000, .rate_den = 1};
     CHECK_EQ(e32_tx_filter_start(&other, &(espiq_tx_source_t){0}, LIMIT), ESPIQ_ERR_NOT_SUPPORTED);

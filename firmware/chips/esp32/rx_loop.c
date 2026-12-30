@@ -56,7 +56,7 @@ static int16_t cic_i[E32_TAPS_MAX + E32_TURN_CIC + 8u] __attribute__((aligned(4)
 static int16_t cic_q[E32_TAPS_MAX + E32_TURN_CIC + 8u] __attribute__((aligned(4)));
 static int16_t mid_i[E32_TAPS_MAX + E32_LAST_MAX + 8u] __attribute__((aligned(4)));
 static int16_t mid_q[E32_TAPS_MAX + E32_LAST_MAX + 8u] __attribute__((aligned(4)));
-static uint32_t waste[E32_TURN_CIC / 4u + 1u];         /* samples nobody gets */
+static uint32_t waste[E32_TURN_CIC / 3u + 1u];         /* samples nobody gets */
 
 /* ---------- samples ---------- */
 
