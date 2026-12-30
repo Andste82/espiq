@@ -38,22 +38,18 @@ static const int16_t second_16[32] = {
 };
 
 static const e32_tx_filter_t tx_filters[] = {
-    /* 41.667 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -52 dB */
-    {.rate_num = 125000, .rate_den = 3, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 12},
-    /* 35.714 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -53 dB */
-    {.rate_num = 250000, .rate_den = 7, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 14},
     /* 20.833 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -58 dB */
     {.rate_num = 62500, .rate_den = 3, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 24},
-    /* 125.000 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -43 dB */
-    {.rate_num = 125000, .rate_den = 1, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 8},
+    /* 41.667 kSa/s: ripple 0.027 dB, images -57 dB, at 8 MHz -52 dB */
+    {.rate_num = 125000, .rate_den = 3, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 12},
     /* 62.500 kSa/s: ripple 0.026 dB, images -57 dB, at 8 MHz -49 dB */
     {.rate_num = 62500, .rate_den = 1, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 8},
     /* 83.333 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -46 dB */
     {.rate_num = 250000, .rate_den = 3, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 12},
-    /* 142.857 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -41 dB */
-    {.rate_num = 1000000, .rate_den = 7, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 7},
-    /* 71.429 kSa/s: ripple 0.026 dB, images -57 dB, at 8 MHz -47 dB */
-    {.rate_num = 500000, .rate_den = 7, .first = first_16, .second = second_16, .taps = 64, .up = 16, .steps = 7},
+    /* 125.000 kSa/s: ripple 0.026 dB, images -48 dB, at 8 MHz -43 dB */
+    {.rate_num = 125000, .rate_den = 1, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 8},
+    /* 166.667 kSa/s: ripple 0.025 dB, images -48 dB, at 8 MHz -40 dB */
+    {.rate_num = 500000, .rate_den = 3, .first = first_8, .second = second_8, .taps = 64, .up = 8, .steps = 6},
     /* 250.000 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -37 dB */
     {.rate_num = 250000, .rate_den = 1, .first = first_4, .second = second_4, .taps = 40, .up = 4, .steps = 8},
     /* 333.333 kSa/s: ripple 0.027 dB, images -35 dB, at 8 MHz -34 dB */

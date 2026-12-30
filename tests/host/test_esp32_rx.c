@@ -302,10 +302,10 @@ static uint32_t sig_tone(uint32_t w)
 }
 
 static const struct { uint32_t num, den, format, frame; } rates[] = {
-    {125000, 3, ESPIQ_FMT_CI8, 512},  {250000, 7, ESPIQ_FMT_CI8, 512},    {62500, 3, ESPIQ_FMT_CI16, 256},
+    {125000, 3, ESPIQ_FMT_CI8, 512},  {250000, 3, ESPIQ_FMT_CI8, 512},    {62500, 3, ESPIQ_FMT_CI16, 256},
     {62500, 3, ESPIQ_FMT_CI8, 512},   {125000, 1, ESPIQ_FMT_CI8, 512},    {62500, 1, ESPIQ_FMT_CI16, 256},
-    {125000, 3, ESPIQ_FMT_CI16, 256}, {1000000, 7, ESPIQ_FMT_CI8, 512},   {500000, 7, ESPIQ_FMT_CI16, 256},
-    {1000000, 7, ESPIQ_FMT_CI8, 37},  {62500, 1, ESPIQ_FMT_CI8, 1},
+    {125000, 3, ESPIQ_FMT_CI16, 256}, {500000, 3, ESPIQ_FMT_CI8, 512},    {250000, 1, ESPIQ_FMT_CI16, 256},
+    {500000, 3, ESPIQ_FMT_CI8, 37},   {62500, 1, ESPIQ_FMT_CI8, 1},       {1000000, 3, ESPIQ_FMT_CI8, 512},
 };
 #define N_RATES (sizeof rates / sizeof rates[0])
 #define BEGIN(r, turns) begin(rates[r].num, rates[r].den, (uint8_t)rates[r].format, rates[r].frame, turns)
@@ -533,8 +533,8 @@ static double response(uint32_t r, double hz)
 static void test_response(void)
 {
     static const struct { uint32_t r; double usable, fold; } want[] = {
-        {0, 37900, 58}, {1, 31700, 58}, {2, 18100, 58}, {4, 116200, 47}, {5, 58700, 58}, {7, 127100, 46},
-        {8, 67800, 57},
+        {0, 37900, 58}, {1, 77500, 50}, {2, 18100, 58}, {4, 116200, 47}, {5, 58700, 58}, {7, 150000, 43},
+        {8, 220000, 35}, {11, 293300, 30},
     };
     tone_amp = 480;
     for (uint32_t k = 0; k < sizeof want / sizeof want[0]; k++) {
