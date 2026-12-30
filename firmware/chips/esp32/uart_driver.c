@@ -30,6 +30,7 @@
 #include "soc/gpio_struct.h"
 #include "soc/interrupts.h"
 #include "soc/io_mux_reg.h"
+#include "soc/rtc_io_reg.h"
 #include "soc/uart_reg.h"
 #include "soc/uhci_struct.h"
 
@@ -346,6 +347,18 @@ static espiq_err_t prepare_port(port_t *p)
     return alloc_interrupt(p->source, true, (uint32_t)&hw->int_st, UART_LL_INTR_MASK, interrupt, p);
 }
 
+/* GPIO4 = CTS of UART2: a bridge whose memory is full raises its RTS# there, and the chip waits. Without a wire the
+ * pin's resistor holds it low: the chip sends. */
+static void listen_to_rts(void)
+{
+    PIN_FUNC_SELECT(PERIPHS_IO_MUX_GPIO4_U, FUNC_GPIO4_GPIO4);
+    PIN_INPUT_ENABLE(PERIPHS_IO_MUX_GPIO4_U);
+    REG_CLR_BIT(RTC_IO_TOUCH_PAD0_REG, RTC_IO_TOUCH_PAD0_RUE);
+    REG_SET_BIT(RTC_IO_TOUCH_PAD0_REG, RTC_IO_TOUCH_PAD0_RDE);
+    GPIO.func_in_sel_cfg[U2CTS_IN_IDX].val = 1u << 7 | 4u;       /* through the matrix, from GPIO4 */
+    uart_ll_set_hw_flow_ctrl(&UART2, UART_HW_FLOWCTRL_CTS, 0);
+}
+
 static espiq_err_t prepare_dma(void)
 {
     DPORT_SET_PERI_REG_MASK(DPORT_PERIP_CLK_EN_REG, DPORT_UHCI0_CLK_EN);
@@ -372,6 +385,7 @@ static espiq_err_t uart_prepare(void)
         REG_SET_BIT(PERIPHS_IO_MUX_GPIO16_U, FUN_PU);
         const espiq_err_t e = prepare_port(&ports[1]);
         if (e != ESPIQ_OK) return e;
+        listen_to_rts();
         other = &ports[1];
     }
     return prepare_port(&ports[0]);

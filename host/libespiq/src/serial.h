@@ -12,7 +12,7 @@
 #include "link.h"
 
 #define SERIAL_START_RATE 921600     /* of every device after a reset (PROTOCOL.md 2.2) */
-#define SERIAL_RATES      5
+#define SERIAL_RATES      6
 
 typedef struct {
     char path[256];                 /* without :baud */
@@ -38,8 +38,9 @@ void serial_link(link_t *l, int fd);
 /* Sets the rate. ESPIQ_E_BAUD: the port or its bridge cannot do it. */
 int serial_set_rate(int fd, uint32_t rate);
 
-/* For a port with an ESPIQ device on it: the bridge passes on what it received without collecting it first. */
-void serial_low_latency(const serial_port_t *p, int fd);
+/* For a port with an ESPIQ device on it: the bridge passes on what it received without collecting it first, and stops
+ * the device while its memory is full if it is wired for that. Then 12 Mbaud becomes the first rate to try. */
+void serial_tune(serial_port_t *p, int fd);
 
 /* Closes a port that has no ESPIQ device, with the settings it had before. */
 void serial_give_back(const serial_port_t *p, int fd);

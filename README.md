@@ -35,10 +35,10 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
 
 ¹ Depends on the USB bridge of the board: a CP2102 does 921,600 baud, a CH340 2 Mbaud (TX then up to 62.5 kSa/s), a
-CH9102 or an FT232R 3 Mbaud, an FT232H 8 Mbaud, or 12 for 250 kSa/s in 16 bit (`-p PORT:12000000`, needs a fast USB
-connection). The host tools pick the highest rate that works, up to 8 Mbaud. On a board with a slow bridge you can
-connect a faster one, at 3.3 V: its RX to GPIO17, its TX to GPIO16, and GND. The same firmware uses whichever one you
-open.
+CH9102 or an FT232R 3 Mbaud, an FT232H 8 Mbaud, with flow control 12. The host tools pick the highest rate that works.
+On a board with a slow bridge you can connect a faster one, at 3.3 V: its RX to GPIO17, its TX to GPIO16, and GND. For
+the flow control of an FT232H also connect its RTS (AD2) to GPIO4 and its CTS (AD3) to GND. The same firmware uses
+whichever one you open.
 
 ## Quick start
 

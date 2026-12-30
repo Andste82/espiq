@@ -373,7 +373,7 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 | UART0 through the CP2102, vendor request | 1.5 Mbaud, 150 kB/s in either direction | [HW] |
 | UART0 through a CH340C | 2 Mbaud. To the host 168 kB/s without loss; **to the chip at most 153 kB/s**, 84 kB/s at 921 600 baud: the bridge leaves gaps between the bytes | [HW] |
 | UART2 through an FT232R, ordinary driver | 3 Mbaud, 300 kB/s in both directions at once; the FT232R has no higher rate | [HW] |
-| **UART2 through an FT232H**, ordinary driver | **12 Mbaud**, 1 MB/s of samples in either direction; 8 Mbaud loses less (below). The bridge divides 12 Mbaud by 1, 1.5, 2 and more in steps of 1/8: it has no 10 Mbaud | [HW] |
+| **UART2 through an FT232H**, ordinary driver | **12 Mbaud**, 1 MB/s of samples in either direction, with flow control (below); without it 8 Mbaud loses less. The bridge divides 12 Mbaud by 1, 1.5, 2 and more in steps of 1/8: it has no 10 Mbaud | [HW] |
 | UART of the ESP32, internal loopback, polled | 10 Mbaud, 1000 kB/s. probe: `ULOOP` | [HW] |
 
 - **UART0 at 921 600 baud is the default link.** It needs nothing but the USB cable. A second bridge on UART2 is an
@@ -409,10 +409,14 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
   with PSRAM (WROVER) these pins are taken. [HW] **In packages with flash or PSRAM inside** (D2WD, U4WDH, PICO, D0WDR2)
   they belong to that memory: leave them alone unless the package code in eFuse is 0 or 1. [Ref] GPIO17 becomes an
   output only after a valid command at GPIO16, so nothing is driven against another circuit on these pins.
-- **An FT232H loses received data at 12 Mbaud when the PC fetches it late:** its memory of 1 KB is full after 0.9 ms,
-  and it reports overruns. Behind a USB tunnel (usbip, WSL) about 1 % of 1 MB/s is missing even with 1 MB of open reads,
-  with the Linux driver up to 9 %. At 6 Mbaud nothing was lost with 256 open reads, and mostly less than 1 % with the
-  Linux driver. The chip loses nothing. [HW]
+- **Flow control from the bridge to the chip makes reception through an FT232H gap-free at 12 Mbaud**, 1 MB/s behind a
+  USB tunnel (usbip, WSL) with the Linux driver: 30 s without a loss. Its memory of 1 KB is full after 0.9 ms; without
+  flow control it overruns, and up to 9 % is missing. RTS# goes to GPIO4 = CTS of UART2, whose pull-down lets the chip
+  send if there is no wire. The frames wait in the pool, up to 75 ms. [HW]
+- With flow control the FT232H also obeys its input CTS#, so that one has to be at GND. Not at an output of the chip:
+  GPIO17 shows why, nothing is driven before the first command, and without CTS# that command never comes.
+- **For TX only the credit helps against pauses of the host:** 15 360 samples are 61 ms at 250 kSa/s. The line itself is
+  clean: no CRC error in 58 000 frames, most at 12 Mbaud. [HW]
 
 ---
 
