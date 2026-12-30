@@ -146,6 +146,8 @@ assigned to blocks by these bases only. [IDF-Block]
   - `0xff000000`: **the ROM itself crashes**, its data is in group B; not even the download mode starts. Way out:
     write 0 over JTAG with the system bus of the debug module (OpenOCD, `riscv dmi_write` to `sbcs`, `sbaddress0`,
     `sbdata0`), which needs no CPU.
+- **Safety net: RTC watchdog with `WDT_STAGE_ACTION_RESET_RTC`.** It clears the gate, the chip starts normally after a
+  hang at `0xff000000`. `WDT_STAGE_ACTION_RESET_SYSTEM` does not clear it, the ROM crashes as described. [HW]
 - **While RF owns group B, no ROM function that uses ROM data may run**, not even `esp_rom_delay_us`, and interrupts
   stay masked until the gate is back at 0. [HW] Exception for the other core: 3.7.
 - Use whole bytes only. After the write, a barrier, then a short settling time (RX side of the reference: 16
@@ -320,11 +322,13 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
 - The internal SRAM is not cached, the CPU sees the samples at once. [HW]
 - Gives the full 10 bits, needs neither pins nor PARLIO.
 - **Live to the PC**: core 1 captures with masked interrupts and packs, core 0 runs FreeRTOS and USB. No block lost in
-  5 s at 20 MSa/s with 8 bits and at 16 MSa/s with 10 bits; phase of a carrier without a step at 10, 13.3 and 16 MSa/s. [HW]
+  5 s at 20 MSa/s with 8 bits and at 16 MSa/s with 10 bits; phase of a carrier without a step at 10, 13.3,
+  16 and 20 MSa/s. [HW]
   - Core 0 may only run code that needs no ROM data in group B. **The PHY library breaks this once per second** (timer
     of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
   - Packing a half on core 1: 8 bits 63 600 cycles, 10 bits (5 bytes for 2 samples) 42 100, of 131 000 at 20 MSa/s. [HW]
-  - Four blocks of 8192 samples in internal SRAM are enough as a buffer in front of USB; at most one was waiting. [HW]
+  - Four blocks of 8192 samples in internal SRAM (1.6 ms) carry the stream; at most one was waiting. They do not cover a
+    pause of the PC, once 25 ms: the PSRAM would. [HW], PSRAM [Open]
   - How far the PLL drifts without the tracking: [Open].
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
