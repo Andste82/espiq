@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
  * The receiver's loop on core 0: gap-free capture by exchanging the two groups of the RF-SRAM
- * (docs/HARDWARE-ACCESS-ESP32S31.md §3.7). It packs every half of the ring straight into a block of the transport.
+ * (docs/HARDWARE-ACCESS-ESP32S31.md §3.7). It packs or filters every half of the ring straight into a block of the
+ * transport.
  *
  * A half lasts 131 072 cycles at 20 MSa/s, packing it 95 000 to 108 000. Interrupts are masked, apart from a moment
  * behind each half: FreeRTOS counts its time on this core.
@@ -38,6 +39,64 @@ static void ESPIQ_HOT __attribute__((optimize("O3"))) pack_ci8(uint32_t *restric
     }
 }
 
+/* ---------- with a filter: samples gather in one block over several halves ---------- */
+
+static struct {
+    espiq_block_t *block;              /* the open one */
+    uint32_t index;                    /* of the next sample */
+} out;
+
+static void ESPIQ_HOT close_block(void)
+{
+    if (out.block) espiq_spsc_put(&s31_rx_full, out.block);
+    out.block = NULL;
+}
+
+static void ESPIQ_HOT store(uint32_t n, uint32_t number)
+{
+    for (uint32_t k = 0; k < n;) {
+        if (!out.block && (out.block = espiq_spsc_take(&s31_rx_empty))) {
+            out.block->index = out.index;
+            out.block->first = (uint16_t)number;
+            out.block->n = 0;
+        }
+        espiq_block_t *const b = out.block;
+        uint32_t part = n - k;
+        if (b) {
+            if (part > s31_rx_cfg.frame - b->n) part = s31_rx_cfg.frame - b->n;
+            espiq_rx_convert(&s31_rx_chain, k, part, (uint8_t *)(b + 1) + b->n * s31_rx_cfg.bytes);
+            b->n = (uint16_t)(b->n + part);
+            if (b->n == s31_rx_cfg.frame) close_block();
+        }                              /* without a block they are lost, the index runs on */
+        k += part;
+        out.index += part;
+    }
+}
+
+static void ESPIQ_HOT filter(const uint32_t *from, uint32_t n, uint32_t number)
+{
+    for (uint32_t k; n; n -= k, from += k) {
+        k = n < ESPIQ_RX_BLOCK ? n : ESPIQ_RX_BLOCK;
+        store(espiq_rx_push(&s31_rx_chain, from, k, false), number);
+    }
+}
+
+/* Raw samples are missing. Zeros keep the phase of the decimation, so a later sample lies where it would without the
+ * gap. */
+static void skip(uint32_t missing, uint32_t number)
+{
+    static const uint32_t zeros[256];
+    close_block();
+    for (uint32_t rest = missing % s31_rx_cfg.decimation, k; rest; rest -= k) {
+        k = rest < 256u ? rest : 256u;
+        filter(zeros, k, number);
+    }
+    close_block();
+    out.index += missing / s31_rx_cfg.decimation;
+}
+
+/* ---------- the loop ---------- */
+
 /* One capture: *index is that of its first sample, *at the time of it; both move on with every half. Ends when the
  * control task wants something, or if a half was not packed in time. Interrupts masked, the gate closed at the end. */
 static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, bool first)
@@ -52,7 +111,11 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
     set_gate(S31_GATE_A);
     reg_write(S31_DUMP_CTRL_REG, cfg.ctrl | S31_DUMP_RUN);
     const uint32_t begin = espiq_cycles();
-    if (!first) *index += (begin - *at) / cfg.cycles;      /* the index is time */
+    if (!first) {                                          /* the index is time */
+        const uint32_t missing = (begin - *at) / cfg.cycles;
+        *index += missing;
+        if (cfg.decimation > 1u) skip(missing, number);
+    }
     *at = begin;
     for (bool second = false;; second = !second) {
         const uint32_t near = (second ? 2u : 1u) * S31_HALF - OVERLAP;
@@ -68,10 +131,13 @@ static void ESPIQ_HOT rotate(uint32_t number, uint32_t *index, uint32_t *at, boo
         *at += half_cycles;
         for (const uint32_t t = espiq_cycles(); espiq_cycles() - t < GATE_CYCLES;) { }
 
-        espiq_block_t *b = espiq_spsc_take(&s31_rx_empty);
-        if (b) pack_ci8((uint32_t *)(void *)(b + 1), (const uint32_t *)(second ? S31_HALF_B : S31_HALF_A));
+        const uint32_t *const from = (const uint32_t *)(second ? S31_HALF_B : S31_HALF_A);
+        espiq_block_t *b = NULL;
+        if (cfg.decimation > 1u) filter(from, S31_HALF, number);
+        else if ((b = espiq_spsc_take(&s31_rx_empty))) pack_ci8((uint32_t *)(void *)(b + 1), from);
         const uint32_t busy = espiq_cycles() - *at;
         const bool late = busy > in_time;
+        if (late && out.block) out.block->n = 0;
         if (b) {
             b->index = *index;
             b->first = (uint16_t)number;
@@ -103,6 +169,8 @@ void ESPIQ_HOT s31_rx_loop(void)
 {
     uint32_t index = 0, at = 0;
     bool first = true;
+    out.block = NULL;
+    out.index = 0;
     while (!s31_rx_end && !s31_rx_failed) {
         const uint32_t number = s31_rx_holds;
         if (number & 1u) {
@@ -115,6 +183,7 @@ void ESPIQ_HOT s31_rx_loop(void)
             s31_rx_paused = number;
         }
         rotate(number, &index, &at, first);
+        close_block();
         first = false;
     }
 }

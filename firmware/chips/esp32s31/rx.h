@@ -6,6 +6,7 @@
 #ifndef ESPIQ_S31_RX_H
 #define ESPIQ_S31_RX_H
 
+#include "espiq/dsp.h"
 #include "espiq/hal.h"
 #include "espiq/spsc.h"
 
@@ -15,13 +16,17 @@
 typedef struct {
     uint32_t ctrl;                     /* of the dump engine, with the ring of the rotation */
     uint32_t mode;                     /* S31_DUMP_MODE_REG */
-    uint32_t cycles;                   /* CPU cycles per sample: exact, both clocks come from one crystal */
+    uint32_t cycles;                   /* CPU cycles per raw sample: exact, both clocks come from one crystal */
+    uint32_t decimation;               /* raw samples per sample; 1: no filter, ci8 */
+    uint32_t frame;                    /* samples per block with a filter */
+    uint32_t bytes;                    /* per sample */
 } s31_rx_cfg_t;
 extern s31_rx_cfg_t s31_rx_cfg;
 
 /* Empty blocks for the loop, 13 ms at 20 MSa/s, and full ones for the control task. */
 #define S31_RX_EMPTY  32u
 #define S31_RX_FULL   64u
+extern espiq_rx_chain_t s31_rx_chain; /* the filter; the loop's while it runs */
 extern espiq_spsc_t s31_rx_empty, s31_rx_full;
 
 extern volatile bool s31_rx_end;       /* the loop shall end */

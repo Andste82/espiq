@@ -4,9 +4,8 @@
  * given.
  */
 #include "s31.h"
+#include "espiq/lines.h"
 
-#define CI16 (1u << ESPIQ_FMT_CI16)
-#define CI8  (1u << ESPIQ_FMT_CI8)
 #define COUNT(a) (sizeof (a) / sizeof (a)[0])
 
 /* §6.3. The default avoids the crystal's harmonic at 2440 MHz. */
@@ -17,17 +16,29 @@ static const espiq_band_t bands[] = {
 /* §3.7, §6.5: without a digital filter. ci16 is more than USB carries. */
 #define RX_STREAM(id_, rate, usable)                                                                                   \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI8, .native_hz = rate}
+/* §3.9: 20 MSa/s -> CIC2 by 2 r1 -> CIC2 by 2^r2 -> one or two halfbands */
+#define RX_FILTERED(id_, num, den, usable, r1_, r2_, halfbands_)                                                       \
+    {.id = id_, .rate_num = num, .rate_den = den, .usable_bw_hz = usable, .formats = BOTH, .native_hz = 20000000,      \
+     .r1 = r1_, .r2_log2 = r2_, .halfbands = halfbands_}
 /* §3.6, §6.5: raw bursts without a digital filter */
 #define RX_SNAPSHOT(id_, rate, usable)                                                                                 \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
      .max_samples = 27300, .native_hz = rate}
 static const espiq_profile_t rx_profiles[] = {
-    RX_STREAM(0, 20000000, 13000000),
-    RX_STREAM(1, 16000000, 10000000),
-    RX_SNAPSHOT(2, 16000000, 10000000),
-    RX_SNAPSHOT(6, 20000000, 13000000),
-    RX_SNAPSHOT(7, 40000000, 30000000),
-    RX_SNAPSHOT(3, 80000000, 40000000),
+    RX_STREAM(20000, 20000000, 13000000),
+    RX_STREAM(16000, 16000000, 10000000),
+    RX_FILTERED(333, 1000000, 3, 200000, 15, 0, 1),
+    RX_FILTERED(250, 250000, 1, 150000, 20, 0, 1),
+    RX_FILTERED(167, 500000, 3, 133300, 15, 0, 2),
+    RX_FILTERED(125, 125000, 1, 100000, 20, 0, 2),
+    RX_FILTERED(83, 250000, 3, 66700, 15, 1, 2),
+    RX_FILTERED(63, 62500, 1, 50000, 20, 1, 2),
+    RX_FILTERED(42, 125000, 3, 33300, 15, 2, 2),
+    RX_FILTERED(21, 62500, 3, 16700, 15, 3, 2),
+    RX_SNAPSHOT(16, 16000000, 10000000),
+    RX_SNAPSHOT(20, 20000000, 13000000),
+    RX_SNAPSHOT(40, 40000000, 30000000),
+    RX_SNAPSHOT(80, 80000000, 40000000),
 };
 
 /* ci16 = raw x 32 (10-bit full scale +-512 -> +-16384); ci8 = ci16 >> 7 */
@@ -40,12 +51,12 @@ static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_C
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
      .max_samples = 16384, .native_hz = rate}
 static const espiq_profile_t tx_profiles[] = {
-    TX_STREAM(0, 20000000, 13000000),
-    TX_STREAM(1, 16000000, 10000000),
-    TX_LOOP(2, 16000000, 10000000),
-    TX_LOOP(6, 20000000, 13000000),
-    TX_LOOP(7, 40000000, 30000000),
-    TX_LOOP(3, 80000000, 40000000),
+    TX_STREAM(20000, 20000000, 13000000),
+    TX_STREAM(16000, 16000000, 10000000),
+    TX_LOOP(16, 16000000, 10000000),
+    TX_LOOP(20, 20000000, 13000000),
+    TX_LOOP(40, 40000000, 30000000),
+    TX_LOOP(80, 80000000, 40000000),
 };
 
 static const espiq_stream_caps_t streams[] = {{
