@@ -529,8 +529,8 @@ payload never moves. A frame that arrives otherwise goes through the ordinary re
 
 | Step | Content | Done when |
 |---|---|---|
-| 1 | `chips/esp32s31`: build, pinned IDF 6.1 and TinyUSB, memory reservations and guards, radio bring-up, caps without profiles | it builds from clean, boots, and the C5, C6 and ESP32 builds are unchanged |
-| 2 | USB link on chip and host, long frames | `espiq info` and `caps` answer; `PING` under load; plugging in and out; 40 MB/s in both directions |
+| 1 | `chips/esp32s31`: build, pinned IDF 6.1, memory reservations and guards, radio bring-up, caps without profiles | it builds from clean, boots, and the C5, C6 and ESP32 builds are unchanged |
+| 2 | USB link on chip and host, pinned TinyUSB, long frames | `espiq info` and `caps` answer; `PING` under load; plugging in and out; 40 MB/s in both directions |
 | 3 | tuning, gain, orientation, packet watchdog off after each tuning; snapshots | T1–T3, T5, T7 over 2180–2910 MHz; `espiq sweep` runs |
 | 4 | RX at 20 and 16 MSa/s in `ci8`, retuning during the stream | T4, T6, T9; SDR++ receives |
 | 5 | TX loop, TX at 20 and 16 MSa/s in `ci8`, dead-man rule, RTC watchdog | T8; carrier gone after stop, dead-man and reset |
