@@ -294,7 +294,8 @@ times the frequency. Use it below 2200 MHz. Change only this bit, switch it off 
 largest calibrated index; it must be below 80. [Ref]
 
 - **The front-end calls of 2.4 step 4 cancel a forced gain.** Set the gain after them, also after every retune. [HW]
-- 0.9 dB per step from index 53 to 79. [HW] A step at low indices was not measured: the source was too weak.
+- 0.9 dB per step from index 53 to 79, and about the same from 40 to 52. **Between 52 and 53 the level jumps**: by 8 to
+  9 dB at 2300 and 2500 MHz, by 3 dB at 2700 MHz, so no fixed table corrects it. Below 40 the source was too weak. [HW]
 - Without a forced gain the AGC uses 78 to 79. [HW]
 - The DC offset grows with the gain: 35 at index 60, 96 at 70, 244 at 79 (full scale 512). So 79 leaves only half of
   the range. It is steady within 0.1 s after a change of the gain. [HW]
@@ -613,7 +614,7 @@ Every radiating path runs under the RTC watchdog (2.5) and has a dead-man stop, 
 3. Rotation of the ring as on the C5: is every sample there? (3.3)
 4. Image of the transmitter: can it be corrected in the samples? (10.2)
 5. Linear range of the transmitter over the amplitude; absolute level. (10.2)
-6. Gain steps below index 53; how often a forced gain gets lost. (7.1)
+6. Gain steps below index 40; how often a forced gain gets lost. (7.1)
 7. Which watchdog reset stops the transmitter. (2.5)
 8. DMA errors caused by the Wi-Fi MAC clock, if the GDMA is used. (2.4)
 9. Who sets `phy_param[423]`, the unit of the offset. (6.2)

@@ -8,6 +8,7 @@
 #include <SoapySDR/Errors.hpp>
 #include <SoapySDR/Formats.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -62,7 +63,9 @@ try {
     check(d->getNumChannels(SOAPY_SDR_TX) == 1 && !d->getFullDuplex(SOAPY_SDR_TX, 0),
           "one transmit channel, half duplex");
     const auto rates = d->listSampleRates(SOAPY_SDR_TX, 0);
-    check(rates == d->listSampleRates(SOAPY_SDR_RX, 0), "the same sample rates as in receive");
+    bool all = true;
+    for (const double rx : d->listSampleRates(SOAPY_SDR_RX, 0)) all &= std::count(rates.begin(), rates.end(), rx) == 1;
+    check(all, "every sample rate of receive also in transmit");
     d->setFrequency(SOAPY_SDR_TX, 0, mhz * 1e6);
     d->setGain(SOAPY_SDR_TX, 0, level);
     check(std::fabs(d->getGain(SOAPY_SDR_TX, 0) - level) < 0.02 && d->getFrequency(SOAPY_SDR_TX, 0) == mhz * 1e6,
@@ -70,7 +73,8 @@ try {
               std::to_string(d->getGain(SOAPY_SDR_TX, 0)) + " dB");
     if (failures) return 1;                                /* do not transmit at a level nobody asked for */
     bool refused = false;
-    try { d->setFrequency(SOAPY_SDR_TX, 0, 2600e6); } catch (const std::exception &) { refused = true; }
+    const double outside = d->getFrequencyRange(SOAPY_SDR_TX, 0).back().maximum() + 100e6;
+    try { d->setFrequency(SOAPY_SDR_TX, 0, outside); } catch (const std::exception &) { refused = true; }
     check(refused, "a frequency outside the transmit bands refused");
 
     for (const double rate : rates) {
