@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+ *
+ * ESP32-S31 receive engine: snapshots with the dump engine into group B of the RF-SRAM
+ * (docs/HARDWARE-ACCESS-ESP32S31.md §3.6).
+ */
+#include "s31.h"
+#include "chip_regs.h"
+#include "esp_rom_sys.h"
+#include "espiq/platform.h"
+
+#define SETTLE_US     1000u     /* after a change of the filter, the gain or the frequency */
+#define SKIP          256u      /* words until the engine has settled (§3.6) */
+#define LIMIT_CYCLES  (10u * ESPIQ_CYCLES_PER_MS)      /* 27 300 words at 16 MSa/s take 1.7 ms */
+#define WATCHDOG_MS   1000u
+
+static uint32_t reset_ctrl;     /* bits of the control register that every write has to keep */
+
+/* §3.8, steps 2 to 14 */
+void s31_dump_init(void)
+{
+    reg_set(S31_FE_DUMP_MODE_REG, S31_FE_DUMP_MODE_MASK, 0);
+    reg_set(S31_AGC_DUMP_REG, S31_AGC_DUMP_MASK, 1);
+    reg_set(S31_FE_CTRL_REG, 0, S31_FE_CTRL_DUMP);
+    reg_write(S31_CLOCK_REG, 0xffffffffu);
+    reg_set(S31_PLAY_REG, S31_PLAY_RUN, 0);
+    reg_set(S31_TCM_POWER_REG, 0, S31_TCM_CLOCK_ON);
+    reg_set(S31_CLOCK_FORCE_REG, 0, S31_CLOCK_FORCE_DUMP);
+    reg_set(S31_CLOCK1_REG, 0, S31_CLOCK1_FE);
+    reg_set(S31_CLOCK_STATE_REG, S31_CLOCK_STATE_MASK, S31_CLOCK_STATE);
+    reg_set(S31_MODEM_RESET_REG, 0, S31_RESET_DUMP);
+    reg_set(S31_MODEM_RESET_REG, S31_RESET_DUMP, 0);
+    reg_set(S31_LANES_REG, S31_LANES_MASK, S31_LANES_IQ);
+    reset_ctrl = reg_read(S31_DUMP_CTRL_REG) & ~S31_DUMP_OURS;
+}
+
+/* §3.6: the dividers used here. */
+static bool set_rate(uint32_t hz)
+{
+    static const struct { uint32_t hz, clock, code; } rates[] = {
+        {80000000, S31_CLOCK_80M, 0}, {40000000, S31_CLOCK_80M, 1}, {20000000, S31_CLOCK_80M, 3}, {16000000, 0, 1}};
+    for (unsigned k = 0; k < sizeof rates / sizeof rates[0]; k++) {
+        if (rates[k].hz != hz) continue;
+        reg_set(S31_CLOCK_REG, S31_CLOCK_80M, rates[k].clock);
+        reg_set(S31_DUMP_MODE_REG, S31_DUMP_MODE_MASK, rates[k].code << S31_DUMP_DIVIDER_S | S31_DUMP_SOURCE_IQ);
+        return true;
+    }
+    return false;
+}
+
+static void ESPIQ_HOT set_gate(uint32_t owner)
+{
+    __asm__ volatile("fence rw,rw" ::: "memory");
+    reg_write(S31_GATE_REG, owner);
+    __asm__ volatile("fence rw,rw" ::: "memory");
+}
+
+/* While the radio has group B the ROM has no access to its data: no interrupts, no calls (§2.3). */
+static bool ESPIQ_HOT capture(uint32_t words)
+{
+    const uint32_t ctrl = reset_ctrl | S31_DUMP_RING | S31_GROUP_B_WORDS;
+    const uint32_t state = espiq_irq_mask(), t0 = espiq_cycles();
+    set_gate(S31_GATE_B);
+    reg_write(S31_DUMP_CTRL_REG, ctrl | S31_DUMP_RESET);
+    reg_write(S31_DUMP_CTRL_REG, ctrl);
+    reg_write(S31_DUMP_CTRL_REG, ctrl | S31_DUMP_RUN);
+    reg_write(S31_DUMP_CTRL_REG, ctrl | S31_DUMP_RUN | S31_DUMP_TRIGGER);
+    reg_write(S31_DUMP_CTRL_REG, ctrl | S31_DUMP_RUN);
+    bool done;
+    do done = (reg_read(S31_DUMP_MODE_REG) & S31_DUMP_POINTER) >= words;
+    while (!done && espiq_cycles() - t0 < LIMIT_CYCLES);
+    reg_write(S31_DUMP_CTRL_REG, ctrl);
+    set_gate(0);
+    espiq_irq_restore(state);
+    return done;
+}
+
+static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
+{
+    if (n < 1 || n > p->max_samples || !set_rate(p->native_hz)) return ESPIQ_ERR_ARG;
+    s31_filter(p->native_hz == 80000000u ? S31_FILTER_54MHZ : p->native_hz == 40000000u ? S31_FILTER_30MHZ
+                                                                                       : S31_FILTER_13MHZ);
+    esp_rom_delay_us(SETTLE_US);
+    /* A chip that hangs with an open gate cannot even start again, except after this reset (§2.3). */
+    espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_RTC);
+    const bool done = capture(n + SKIP);
+    espiq_watchdog_stop();
+    *words = (const uint32_t *)S31_GROUP_B + SKIP;
+    return done ? ESPIQ_OK : ESPIQ_ERR_HW;
+}
+
+const espiq_rx_engine_t s31_rx_engine = {
+    .mirrored = true,          /* Q lies in bits 9:0 (§4) */
+    .snapshot = s31_snapshot,
+};

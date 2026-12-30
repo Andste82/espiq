@@ -1,8 +1,41 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
  *
- * ESP32-S31 capabilities (PROTOCOL.md 5.2, 5.3): no streams yet (PLAN.md 10.1). */
+ * ESP32-S31 capabilities (PROTOCOL.md 5.2, 5.3). Every number comes from docs/HARDWARE-ACCESS-ESP32S31.md, section
+ * given.
+ */
 #include "s31.h"
 
-static const espiq_caps_t caps_usb = {0};
+#define CI16 (1u << ESPIQ_FMT_CI16)
+#define CI8  (1u << ESPIQ_FMT_CI8)
+#define COUNT(a) (sizeof (a) / sizeof (a)[0])
+
+/* §6.3. The default avoids the crystal's harmonic at 2440 MHz. */
+static const espiq_band_t bands[] = {
+    {.min_hz = 2180000000ull, .max_hz = 2910000000ull, .default_hz = 2450000000ull, .step_hz = 1000},
+};
+
+/* §3.6, §6.5: raw bursts without a digital filter */
+#define RX_SNAPSHOT(id_, rate, usable)                                                                                 \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
+     .max_samples = 27300, .native_hz = rate}
+static const espiq_profile_t rx_profiles[] = {
+    RX_SNAPSHOT(2, 16000000, 10000000),
+    RX_SNAPSHOT(6, 20000000, 13000000),
+    RX_SNAPSHOT(7, 40000000, 30000000),
+    RX_SNAPSHOT(3, 80000000, 40000000),
+};
+
+/* ci16 = raw x 32 (10-bit full scale +-512 -> +-16384); ci8 = ci16 >> 7 */
+static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
+
+static const espiq_stream_caps_t streams[] = {{
+    .bands = bands, .n_bands = COUNT(bands),
+    .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),
+    /* §6.5: absolute level unknown. AGC: samples are not normalised to the gain */
+    .gain = {.min_cdb = 0, .max_cdb = 7100, .step_cdb = 100, .default_cdb = 5500, .agc = true},
+    .levels = levels, .n_levels = COUNT(levels),
+}};
+
+static const espiq_caps_t caps_usb = {streams, COUNT(streams)};
 
 const espiq_caps_t *s31_caps(uint32_t baud) { return baud ? NULL : &caps_usb; }

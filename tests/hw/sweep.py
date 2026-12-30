@@ -37,7 +37,7 @@ levels = []
 for hz in (span[0] + 3.3e6, 2432.7e6, 2441.35e6, span[1] - 4.1e6):
     with hw.carrier(hz, args.amp, 14):
         for shift in (0, 1.1e6, 2.9e6):             # moves the steps under the carrier
-            low, width, on, _ = sweep(span[0] + shift, span[1], 5, "-g", args.gain)
+            low, width, on, _ = sweep(span[0] + shift, span[1], 25, "-g", args.gain)
             top = max(range(len(on)), key=lambda k: on[k])
             at = low + (top + 0.5) * width
             levels.append(on[top])
