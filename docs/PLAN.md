@@ -333,8 +333,8 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
 - **One raster of stream rates for all chips:** 1 MSa/s divided by 48, 24, 16, 12, 8, 6, 4 and 3. The id of a profile
   is its rate: kSa/s of a stream, MSa/s of a snapshot or loop, the same on every chip. The link decides how far up the
   raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
-  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6, 1 to
-  20 MSa/s on the S31.
+  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6, 1.25
+  to 20 MSa/s on the S31.
 - **UART0 is a link on every chip but the S31**, with the profiles of its baud rate: the same on all chips
   (`espiq/lines.h`), on the C6 up to 5 Mbaud (C6 §9.1). The second link of the S31 is its USB-Serial/JTAG, with the
   profiles that link carries. `two_links.c` switches between the two links of a chip while no stream runs.
@@ -509,7 +509,7 @@ copy into internal RAM is cheaper (S31 §7):
 
 ```
 RX, native rate   RF-SRAM ─ core 0 packs ─▶ block in PSRAM ─ core 1 copies ─▶ USB
-RX, 1 to 10 MSa/s RF-SRAM ─ core 0 unpacks ─▶ internal RAM ─ core 1 filters ─▶ block in PSRAM ─ core 1 copies ─▶ USB
+RX, 1.25 to 10    RF-SRAM ─ core 0 unpacks ─▶ internal RAM ─ core 1 filters ─▶ block in PSRAM ─ core 1 copies ─▶ USB
 RX, 333 kSa/s     RF-SRAM ─ core 0 filters (espiq_dsp) ─▶ block in PSRAM ─ core 1 copies ─▶ USB
 and less
 TX, native rate   USB ─▶ block in PSRAM ─ core 1 copies ─▶ internal RAM ─ core 0 unpacks ─▶ RF-SRAM
@@ -539,7 +539,7 @@ there until it is played; a short one would waste most of a slot and is copied i
 |---|---|---|
 | 20 and 16 MSa/s | `ci8` | native, unfiltered |
 | 16 MSa/s | `ci10` | native, unfiltered |
-| 10, 5, 2.5 and 1 MSa/s, and the raster of section 6 from 333 kSa/s down | `ci16`, `ci8` | filtered |
+| 10, 5, 2.5 and 1.25 MSa/s, and the raster of section 6 from 333 kSa/s down | `ci16`, `ci8` | filtered |
 | up to 80 MSa/s | `ci16`, `ci8` | snapshot, loop |
 
 **Steps.** Each ends with a firmware that works and its tests; the later ones build on the earlier ones.
