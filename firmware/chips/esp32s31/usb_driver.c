@@ -25,7 +25,9 @@
 #include "freertos/task.h"
 #include "preload.h"
 #include "rx.h"
+#include "s31.h"
 #include "soc/cache_reg.h"
+#include "usb_links.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 
@@ -39,7 +41,7 @@
 
 /* The host pauses for up to 25 ms now and then (§3.7): each direction holds 150 ms at 40 MB/s and more. From
  * the host with ci16 a slot has half as many samples, but the credit is the same (caps.c). */
-#define WAITING_BYTES (6u * 1024u * 1024u)
+#define WAITING_BYTES S31_FRAME_BYTES
 #define SLOTS_BYTES   (9u * 1024u * 1024u)
 #define FAST_BYTES    (16u * BLOC_BLOCK_STRIDE(16u + ESPIQ_BULK_BYTES + ESPIQ_PCRC_LEN))
 
@@ -50,6 +52,8 @@ static TaskHandle_t control_task;
 static uint8_t port;                      /* of TinyUSB */
 static volatile bool open;                /* the host has configured the device */
 static volatile bool changed;             /* it came or went: the control task starts afresh */
+static bool in_use;                       /* the other link is not */
+uint8_t *s31_frame_memory;
 static bloc_handle_t pending[2];          /* between begin() and commit(): [0] control, [1] DATA */
 static struct { uint32_t queue_max, refused, copied, direct, errors; } stats;
 
@@ -70,7 +74,8 @@ static uint32_t send_left;
  * fills it exactly, and a shorter one ends with a packet that is not full: so the next one starts a new slot either
  * way. */
 #define OUT_BYTES    16384u
-#define OUT_PAYLOAD  (OUT_BYTES - ESPIQ_HDR_LEN)
+#define OUT_PAYLOAD  S31_USB_PAYLOAD
+_Static_assert(OUT_PAYLOAD == OUT_BYTES - ESPIQ_HDR_LEN, "the longest frame fills a slot");
 #define OUT_STRIDE   (S31_CACHE_LINE + OUT_BYTES)
 #define OUT_LONG     SHORT_BYTES          /* from here on a frame may keep its slot: copying takes long */
 #define OUT_SPARE    32u                  /* slots only frames of full length may take: the credit counts on them */
@@ -83,6 +88,7 @@ static bloc_handle_t out_ring[OUT_READY];      /* given to the interrupt from gi
 static uint32_t out_len[OUT_READY];
 static volatile uint32_t out_given, out_done;
 static uint32_t out_taken;
+static uint32_t overheard;                /* bytes of slot out_taken */
 static volatile bool out_armed;
 static ESPIQ_COLD uint8_t rx_buf[ESPIQ_HDR_LEN + OUT_PAYLOAD + ESPIQ_PCRC_LEN + ESPIQ_HDR_LEN];
 static espiq_rx_t rx;
@@ -281,7 +287,7 @@ static bool block_send(espiq_block_t *b, uint8_t sid, uint32_t aux, uint16_t byt
     return send(b->owner, ESPIQ_KIND_DATA, sid, aux, bytes, pcrc);
 }
 
-static const espiq_out_t usb_out = {out_begin, out_commit, NULL};
+const espiq_out_t s31_usb_out = {out_begin, out_commit, NULL};
 
 /* ---------- from the host ---------- */
 
@@ -371,6 +377,13 @@ static void receive(void)
     give_slots();
 }
 
+static void init_receiver(void)
+{
+    espiq_rx_init(&rx, rx_buf, sizeof rx_buf, OUT_PAYLOAD);
+    rx.len_check = espiq_core_len_check;
+    rx.len_ctx = core;
+}
+
 /* The host came or went: what was on its way is lost, and nothing old may reach a new host. */
 static void start_afresh(void)
 {
@@ -382,14 +395,13 @@ static void start_afresh(void)
     out_armed = false;
     espiq_irq_restore(state);
     for (uint32_t k = 0; k < held; k++) bloc_release(out_ring[(from + k) % OUT_READY]);
-    in_fill = 0;
+    in_fill = overheard = 0;
     in_full_packet = false;
+    if (!in_use) return;                             /* the queue belongs to the other link */
     if (sending) bloc_release(sending);
     sending = NULL;
     espiq_fo_flush();
-    espiq_rx_init(&rx, rx_buf, sizeof rx_buf, OUT_PAYLOAD);
-    rx.len_check = espiq_core_len_check;
-    rx.len_ctx = core;
+    init_receiver();
 }
 
 static void poll(void)
@@ -401,20 +413,39 @@ static void poll(void)
 
 /* ---------- the transport ---------- */
 
+static espiq_err_t install(void);
+static void drop_slot(void)
+{
+    bloc_release(out_ring[out_taken % OUT_READY]);
+    out_taken++;
+    overheard = 0;
+}
+
 static espiq_err_t usb_start(espiq_core_t *c)
 {
     core = c;
-    control_task = xTaskGetCurrentTaskHandle();
-    uint8_t *waiting = heap_caps_aligned_alloc(8, WAITING_BYTES, MALLOC_CAP_SPIRAM);
-    uint8_t *slots = heap_caps_aligned_alloc(S31_CACHE_LINE, SLOTS_BYTES, MALLOC_CAP_SPIRAM);
-    if (!waiting || !slots) return ESPIQ_ERR_NO_RESOURCE;
-    if (!espiq_fo_init(waiting, FAST_BYTES, waiting + FAST_BYTES, WAITING_BYTES - FAST_BYTES, ESPIQ_BULK_BYTES))
-        return ESPIQ_ERR_ARG;
-    if (bloc_pool_init(&out_pool, slots, SLOTS_BYTES, SLOTS_BYTES / OUT_STRIDE, OUT_STRIDE - BLOC_HEADER_SIZE)
-        != BLOC_OK) return ESPIQ_ERR_ARG;
-    start_afresh();
+    in_use = true;
+    s31_on_jtag = false;
+    if (!s31_frame_memory) {
+        uint8_t *slots = heap_caps_aligned_alloc(S31_CACHE_LINE, SLOTS_BYTES, MALLOC_CAP_SPIRAM);
+        s31_frame_memory = heap_caps_aligned_alloc(8, WAITING_BYTES, MALLOC_CAP_SPIRAM);
+        if (!s31_frame_memory || !slots) return ESPIQ_ERR_NO_RESOURCE;
+        if (bloc_pool_init(&out_pool, slots, SLOTS_BYTES, SLOTS_BYTES / OUT_STRIDE, OUT_STRIDE - BLOC_HEADER_SIZE)
+            != BLOC_OK) return ESPIQ_ERR_ARG;
+    }
+    if (!espiq_fo_init(s31_frame_memory, FAST_BYTES, s31_frame_memory + FAST_BYTES, WAITING_BYTES - FAST_BYTES,
+                       ESPIQ_BULK_BYTES)) return ESPIQ_ERR_ARG;
+    if (!control_task) return install();
+    if (overheard) drop_slot();                      /* the command that led here; the host repeats it */
+    init_receiver();
+    return ESPIQ_OK;
+}
 
-    strings[3] = c->info.serial;
+static espiq_err_t install(void)
+{
+    control_task = xTaskGetCurrentTaskHandle();
+    start_afresh();
+    strings[3] = core->info.serial;
     tinyusb_config_t cfg = TINYUSB_DEFAULT_CONFIG();
     cfg.descriptor.device = &device_desc;
     cfg.descriptor.qualifier = &qualifier_desc;
@@ -436,8 +467,8 @@ static void enter(uint32_t data_payload) { (void)data_payload; }
 static void interrupts(bool on) { (void)on; }
 static void nothing(void) {}
 
-/* While transmitting the same memory takes the short frames. */
-static void cut_for(uint32_t payload)
+/* What still waits for the host gets some time. */
+static void release_waiting(void)
 {
     const uint32_t t0 = espiq_cycles();
     while (open && !changed && (sending || espiq_fo_waiting()) && espiq_cycles() - t0 < DRAIN_MS * ESPIQ_CYCLES_PER_MS)
@@ -446,10 +477,43 @@ static void cut_for(uint32_t payload)
     sending = NULL;
     if (pending[1]) bloc_release(pending[1]);
     pending[1] = NULL;
+}
+
+/* While transmitting the same memory takes the short frames. */
+static void cut_for(uint32_t payload)
+{
+    release_waiting();
     espiq_fo_carve(payload);
 }
 static void enter_tx(void) { cut_for(SHORT_BYTES); }
 static void leave_tx(void) { cut_for(ESPIQ_BULK_BYTES); }
+
+/* The port stays open and takes frames; only what waits for the host is given back. */
+static void usb_stop(void)
+{
+    release_waiting();
+    if (pending[0]) bloc_release(pending[0]);
+    pending[0] = NULL;
+    espiq_fo_flush();
+    in_fill = 0;
+    in_use = false;
+}
+
+static size_t usb_overhear(uint8_t *buf, size_t cap)
+{
+    if (changed) start_afresh();
+    give_slots();
+    for (; out_taken != out_done; drop_slot(), give_slots()) {
+        const uint8_t *data = slot_data(out_ring[out_taken % OUT_READY]);
+        const uint32_t n = out_len[out_taken % OUT_READY], left = n - overheard, k = left < cap ? left : (uint32_t)cap;
+        if (!overheard) invalidate(data, (n + S31_CACHE_LINE - 1) / S31_CACHE_LINE * S31_CACHE_LINE);
+        if (!k) continue;
+        memcpy(buf, data + overheard, k);
+        overheard += k;
+        return k;
+    }
+    return 0;
+}
 
 static void usb_hooks(espiq_hooks_t *h)
 {
@@ -480,12 +544,16 @@ static void usb_report(char *line, size_t cap)
              (unsigned long)stats.copied, (unsigned long)stats.errors);
 }
 
-const espiq_transport_t espiq_transport = {
-    .max_payload = OUT_PAYLOAD,
-    .rx_payload = ESPIQ_BULK_BYTES,
-    .start = usb_start,
-    .out = &usb_out,
-    .hooks = usb_hooks,
-    .wait = usb_wait,
-    .report = usb_report,
+const espiq_link_t s31_usb_link = {
+    .transport = {
+        .max_payload = S31_USB_PAYLOAD,
+        .rx_payload = ESPIQ_BULK_BYTES,
+        .start = usb_start,
+        .out = &s31_usb_out,
+        .hooks = usb_hooks,
+        .wait = usb_wait,
+        .report = usb_report,
+    },
+    .stop = usb_stop,
+    .overhear = usb_overhear,
 };

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "bloc/bloc.h"
+#include "esp_log.h"
 #include "esp_clk_tree.h"
 #include "esp_private/gdma.h"
 #include "esp_private/periph_ctrl.h"
@@ -227,7 +228,7 @@ static espiq_err_t open_channels(void)
            gdma_register_rx_event_callbacks(in_chan, &in_events, NULL) == ESP_OK ? ESPIQ_OK : ESPIQ_ERR_NO_RESOURCE;
 }
 
-espiq_err_t espiq_uart_open(void)
+static espiq_err_t open_link(void)
 {
     task = xTaskGetCurrentTaskHandle();
     wait_sent();                                             /* the last text of the console */
@@ -241,7 +242,9 @@ espiq_err_t espiq_uart_open(void)
     uart_ll_set_stop_bits(uart, UART_STOP_BITS_1);
     uart_ll_set_hw_flow_ctrl(uart, UART_HW_FLOWCTRL_DISABLE, 0);
     open_port(ESPIQ_UL_BAUD);
-    return open_channels();
+    const espiq_err_t e = open_channels();
+    if (e == ESPIQ_OK) esp_log_level_set("*", ESP_LOG_NONE);      /* the console was at this UART */
+    return e;
 }
 
 /* ---------- the transport ---------- */
@@ -334,7 +337,7 @@ static void uart_report(char *line, size_t cap)
     overflows = 0;
 }
 
-const espiq_link_t espiq_uart_link = {
+static const espiq_link_t uart_link = {
     .transport = {
         .baud = ESPIQ_UL_BAUD,
         .max_payload = ESPIQ_MIN_PAYLOAD,
@@ -344,6 +347,9 @@ const espiq_link_t espiq_uart_link = {
         .wait = uart_wait,
         .report = uart_report,
     },
+    .open = open_link,
     .stop = uart_stop,
     .overhear = uart_overhear,
 };
+
+ESPIQ_TWO_LINKS(espiq_usj_link, uart_link, ESPIQ_USJ_PAYLOAD, 0, espiq_usj_out);

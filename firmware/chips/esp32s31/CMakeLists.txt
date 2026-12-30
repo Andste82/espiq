@@ -5,7 +5,7 @@ if(ESPIQ_SELFTEST)
 endif()
 idf_component_register(SRCS "chip.c" "radio.c" "caps.c" "rx.c" "rx_loop.c" "rx_filter.c" "halfband.S"
                             "tx.c" "tx_loop.c" "tx_filter.c" "core0.c"
-                            "memory.c" "usb_driver.c" ${selftest}
+                            "memory.c" "usb_driver.c" "jtag_driver.c" ${selftest}
                        INCLUDE_DIRS "."
                        REQUIRES espiq_hal
                        PRIV_REQUIRES espiq_dsp espiq_transport espiq_platform bloc esp_tinyusb esp_phy
