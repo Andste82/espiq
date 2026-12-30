@@ -13,10 +13,9 @@
 #include "s31.h"
 
 #define RAW_FULL       300           /* linear up to here (§5.7) */
-#define RAW_LIMIT      400
+#define RAW_LIMIT      511           /* all the converter has */
 #define WATCHDOG_MS    1500u
-#define POWER_AMP      0u            /* §5.7: the lowest setting of both stages */
-#define BASEBAND       0u
+#define BASEBAND       0u            /* §5.7: more only distorts */
 
 #define LEAD           (S31_TX_BUFFERS * S31_HALF)
 #define RING           (2u * S31_HALF)
@@ -61,7 +60,7 @@ static espiq_err_t s31_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr
     reg_set(S31_TX_TONE_I_REG, S31_TX_TONE, 0);
     reg_set(S31_TX_TONE_Q_REG, S31_TX_TONE, 0);
     phy_pbus_debugmode();
-    phy_pbus_xpd_tx_on(POWER_AMP, BASEBAND);
+    phy_pbus_xpd_tx_on(0, BASEBAND);
     const uint8_t *dco = phy_param + S31_PHY_TX_DCO + 8u * phy_txbbgain_to_index(BASEBAND);
     phy_pbus_set_dco((const uint16_t *)(const void *)dco);
     phy_dac_rate_set(0);
@@ -74,6 +73,21 @@ static espiq_err_t s31_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr
     s31_tx.end = false;
     s31_tx.cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz;
     return s31_set_rate(p->native_hz) ? ESPIQ_OK : ESPIQ_ERR_ARG;
+}
+
+/* §5.7: the settings of the output stage that are of use, and their level over the lowest one. */
+static const struct { uint8_t setting; uint16_t cdb; } stages[] = {
+    {0, 0}, {1, 570}, {2, 930}, {3, 1190}, {4, 1420}, {6, 1680}, {12, 1980}, {20, 2270}, {28, 2530},
+    {30, 2780}, {31, 2900}};
+
+/* The lowest stage that reaches the level: it distorts least. Above the last one the samples go past the
+ * linear range. The samples follow about 1 ms later. */
+static int32_t s31_tx_power(int32_t cdb)
+{
+    uint32_t k = 0;
+    while (k < sizeof stages / sizeof stages[0] - 1u && stages[k].cdb < cdb) k++;
+    phy_pbus_force_test(S31_PBUS_PA, S31_PBUS_PA_ON + stages[k].setting);
+    return cdb - stages[k].cdb;
 }
 
 /* ---------- loop (§5.3) ---------- */
@@ -181,6 +195,7 @@ const espiq_tx_engine_t s31_tx_engine = {
     .raw_full = RAW_FULL,
     .raw_limit = RAW_LIMIT,
     .prebuf_min = LEAD + 2u * RING,
+    .power = s31_tx_power,
     .on = s31_tx_on,
     .off = s31_tx_off,
     .feed = s31_tx_feed,

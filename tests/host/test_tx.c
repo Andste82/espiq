@@ -38,6 +38,7 @@ static struct {
     espiq_tx_source_t src;
     uint32_t loop[4000], loop_n, repeats;
     bool loop_over;
+    int32_t stage;           /* cdB that the output stage takes over */
 } chip;
 static int32_t pulled[ESPIQ_TX_UP * MAXS];
 static uint32_t n_pulled;
@@ -58,6 +59,7 @@ static espiq_err_t t_on(const espiq_profile_t *p, uint64_t hz, int32_t corr, uin
     return ESPIQ_OK;
 }
 static void t_off(void) { chip.offs++; chip.on = chip.playing = false; }
+static int32_t t_power(int32_t cdb) { CHECK(chip.on); return cdb - chip.stage; }
 static void t_feed(void) { CHECK(chip.on); chip.feeds++; }
 static uint32_t *t_buffer(void) { return chip.loop; }
 static espiq_err_t t_play(const espiq_profile_t *p, uint32_t n, uint32_t repeats)
@@ -73,7 +75,7 @@ static espiq_err_t t_start(const espiq_profile_t *p, const espiq_tx_source_t *s,
     return ESPIQ_OK;
 }
 static const espiq_tx_engine_t engine = {.raw_full = 150, .raw_limit = 200, .prebuf_min = 300,
-    .on = t_on, .off = t_off, .feed = t_feed,
+    .on = t_on, .off = t_off, .power = t_power, .feed = t_feed,
     .loop_buffer = t_buffer, .loop_play = t_play, .loop_done = t_done, .stream_start = t_start};
 static const espiq_chip_t fake = {.name = "fake", .caps = f_caps, .tune = f_tune, .tx = &engine};
 
@@ -275,6 +277,7 @@ static void test_stream(void)
     for (int v = 0; v < 6; v++) {
         setup();
         chunk = v == 5 ? 1 : 64;
+        chip.stage = v == 4 ? 570 : 0;
         host.bytes = v & 1 ? 2 : 4; host.crc = v != 2; host.frame = v == 3 ? 1000 : v == 4 ? 100 : 256;
         host.target = v == 5 ? 5000 : 50000;
         if (v & 1) { set(ESPIQ_KEY_FORMAT, 1, 1); CHECK_EQ(run_cmd(), ESPIQ_ST_OK); }
@@ -286,7 +289,7 @@ static void test_stream(void)
         CHECK_EQ(st.state, ESPIQ_STATE_ENDED); CHECK_EQ(st.play, host.target); CHECK_EQ(st.tag, tag);
         CHECK_EQ(st.underrun, 0); CHECK_EQ(st.lost, 0);
         CHECK(n_pulled >= host.target + 30);
-        CHECK_EQ(compare(wave, (uint32_t)host.target, 0), 0);
+        CHECK_EQ(compare(wave, (uint32_t)host.target, -chip.stage), 0);
         CHECK(!chip.on); CHECK_EQ(chip.ons, 1); CHECK(chip.tunes == 2);
         CHECK(!espiq_core_tx_bytes(&core, 1));
     }

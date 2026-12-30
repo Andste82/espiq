@@ -639,6 +639,14 @@ and the clock; the RX start ends the playback. [HW] Both at once is not possible
 - The library's own value for `pa` is 31 (`phy_param[18]`). The level in dBm is not measured.
 - **Linear up to ±300** of ±511: two tones of the same level have their third-order products below −50 dBc up to there,
   −42 dBc at ±400, −28 dBc at ±500. `pa` and `bb` 0.
+- Third-order products at ±300 with more `pa`, `bb` 0: up to 12 below −50 dBc, 20 −43, 28 −41, 30 −26, 31 −12 dBc. At
+  half the amplitude `pa` 30 has −38 dBc.
+- **`bb` stays 0.** With `pa` 31 it adds distortion (−34 to −37 dBc already at ±60), and from `bb` 2 at ±300 the chip
+  resets.
+- → capability: TX level from `pa` 0 to `pa` 31 with ±511: nominally 33.6 dB over `pa` 0 with ±300. The output stage
+  saturates before that.
+- **`pa` while it transmits**: `phy_pbus_force_test(5, 1, 0x1c0 + pa)`, no gap in the stream. The samples in the ring
+  still have the old level, so for about 1 ms the output is off by up to the distance of two settings.
 - The analog filter of the transmitter has registers of its own (6.5).
 - Carrier at the LO: −50 dBc at an amplitude of 100, −36 dBc at 30, `pa` and `bb` 0.
 - **Mirror image: −30 dBc, −52 dBc with the PHY's own correction**, which its calibration leaves without effect.

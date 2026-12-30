@@ -273,7 +273,9 @@ static const void *tx_span(void *ctx, uint32_t most, uint32_t *n)
 
 static int32_t gain_of(const espiq_core_t *c)
 {
-    return espiq_tx_gain(c->chip->tx->raw_full, c->set[ESPIQ_SID_TX].gain_cdb);
+    const espiq_tx_engine_t *tx = c->chip->tx;
+    const int32_t cdb = c->set[ESPIQ_SID_TX].gain_cdb;
+    return espiq_tx_gain(tx->raw_full, tx->power ? tx->power(cdb) : cdb);
 }
 
 /* The loop's samples from their blocks into the engine's free buffer, at the gain of now. */
