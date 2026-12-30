@@ -9,16 +9,10 @@
 #define CI8  (1u << ESPIQ_FMT_CI8)
 #define COUNT(a) (sizeof (a) / sizeof (a)[0])
 
-/* §6.1, for RX: within the range the PLL reaches */
-static const espiq_band_t rx_bands[] = {
+/* §6.1, §10.6, RX and TX: within the range the PLL reaches */
+static const espiq_band_t bands[] = {
     {.min_hz = 2120000000ull, .max_hz = 2680000000ull, .default_hz = 2440000000ull, .step_hz = 1000},
     {.min_hz = 4760000000ull, .max_hz = 6280000000ull, .default_hz = 5240000000ull, .step_hz = 1000},
-};
-
-/* §10.6, for TX */
-static const espiq_band_t tx_bands[] = {
-    {.min_hz = 2400000000ull, .max_hz = 2500000000ull, .default_hz = 2440000000ull, .step_hz = 1000},
-    {.min_hz = 5150000000ull, .max_hz = 5895000000ull, .default_hz = 5240000000ull, .step_hz = 1000},
 };
 
 /* §8.5, §8.8, §8.9: 20 MSa/s -> pairs + CIC2 by r1 -> CIC2 by 2^r2 -> one or two halfbands */
@@ -69,13 +63,13 @@ static const espiq_profile_t tx_profiles[] = {
 static const espiq_level_cap_t tx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_CI8, 128}};
 
 static const espiq_stream_caps_t streams[] = {{
-    .bands = rx_bands, .n_bands = COUNT(rx_bands),
+    .bands = bands, .n_bands = COUNT(bands),
     .profiles = rx_profiles, .n_profiles = COUNT(rx_profiles),
     /* §7.1: index ≈ 1 dB/step, 0..81 calibrated; absolute level unknown. AGC: samples are not normalised to the gain */
     .gain = {.min_cdb = 0, .max_cdb = 8100, .step_cdb = 100, .default_cdb = 7600, .agc = true},
     .levels = rx_levels, .n_levels = COUNT(rx_levels),
 }, {
-    .bands = tx_bands, .n_bands = COUNT(tx_bands),
+    .bands = bands, .n_bands = COUNT(bands),
     .profiles = tx_profiles, .n_profiles = COUNT(tx_profiles),
     .gain = {.min_cdb = -4000, .max_cdb = 0, .step_cdb = 1, .default_cdb = 0},
     .tx_ring = 65536, .tx_reserve = 2048,
