@@ -26,6 +26,7 @@ static const espiq_band_t bands[] = {
 static const espiq_profile_t rx_profiles[] = {
     RX_STREAM(0, 78125, 1, CI16 | CI8, 62500, 2),
     RX_STREAM(1, 156250, 1, CI16 | CI8, 93750, 1),
+    RX_STREAM(8, 625000, 3, CI16 | CI8, 125000, 1),
     RX_STREAM(4, 312500, 1, CI8, 187500, 1),               /* ci16: more than USB carries */
     RX_STREAM(5, 400000, 1, CI8, 240000, 1),
     RX_SNAPSHOT(2, 16000000, 8000000),
@@ -46,6 +47,7 @@ static const espiq_level_cap_t levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FMT_C
 static const espiq_profile_t tx_profiles[] = {
     TX_STREAM(0, 78125, 1, CI16 | CI8, 62500),
     TX_STREAM(1, 156250, 1, CI16 | CI8, 125000),
+    TX_STREAM(8, 625000, 3, CI16 | CI8, 166667),
     TX_STREAM(4, 312500, 1, CI8, 250000),
     TX_STREAM(5, 400000, 1, CI8, 320000),
     TX_STREAM(6, 1250000, 3, CI8, 333333),

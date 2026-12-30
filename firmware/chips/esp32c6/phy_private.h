@@ -23,6 +23,10 @@ void rom_pbus_xpd_tx_off(void);
 void ram_pbus_xpd_rx_on(int v);
 void set_rxclk_en(int v);
 
+/* §10.1 calibration results of the transmitter [HW] */
+extern const uint8_t phy_param[];
+#define C6_PHY_TX_IQ 0xd0u            /* uint16_t: [6:0] and [12:7] of the correction */
+
 /* §7.1 gain [HW] */
 void force_rx_gain(int force, int index, int zero);
 

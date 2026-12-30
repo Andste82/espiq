@@ -18,8 +18,10 @@ static const int16_t hb_wide[] = {4755, -694};                              /* 0
 static const int16_t hb_sharp[] = {5161, -1580, 796, -431, 223, -118};      /* 0.2, 0.3 */
 static const int16_t hb_middle[] = {4999, -1169, 311};                      /* 0.15, 0.35 */
 static const int16_t hb_middle_39[] = {4095, -958, 255};                    /* the same x 32 / 39.06, see group() */
+static const int16_t hb_middle_36[] = {4444, -1039, 276};                   /* the same x 32 / 36 */
 #define CENTRE    8192
 #define CENTRE_39 6711
+#define CENTRE_36 7282
 #define SIDE(h) (sizeof (h) / sizeof (h)[0])
 _Static_assert(C6_WIDE_TAPS == 4 * SIDE(hb_wide) - 1, "hb_wide length");
 _Static_assert(C6_SHARP_TAPS == 4 * SIDE(hb_sharp) - 1, "hb_sharp length");
@@ -30,14 +32,15 @@ void c6_filter_reset(c6_filter_t *f, uint32_t period, uint32_t halfbands, uint32
     f->period = period / UNIT;
     f->halfbands = halfbands;
     f->next = first / UNIT;
-    f->shift = f->period > 64u ? 16 : f->period > 50u ? 14 : 13;
+    f->shift = f->period > 96u ? 16 : f->period > 64u ? 15 : f->period > 50u ? 14 : 13;
 }
 
 /* The CIC. With S the sum of all inputs up to a time, linear between two readings, and I the integral of S, its output
  * is the second difference of I at times one period apart. So S is interpolated only there; the readings in between
  * are just added. All values are modulo 2^32.
  *
- * The gain is 128 * period^2. The shift makes it raw x 32 for periods of 128 and 64, raw x 39.06 for 50. */
+ * The gain is 128 * period^2. The shift makes it raw x 32 for periods of 128 and 64, raw x 36 for 96,
+ * raw x 39.06 for 50. */
 typedef struct { uint32_t i, q; } pair_t;
 
 static void ESPIQ_HOT group(c6_filter_t *f, const c6_group_t *here, const c6_group_t *behind, uint32_t length,
@@ -188,6 +191,8 @@ uint32_t ESPIQ_HOT c6_filter_run(c6_filter_t *f, uint32_t first, uint32_t *cycle
         return halfband(hb_sharp, SIDE(hb_sharp), CENTRE, f->sharp, &f->sharp_start, n, f->out);
     }
     const uint32_t n = to_periods(f, first, f->sharp + 2 * (4 * SIDE(hb_middle) - 2), cycles);
+    if (f->period == 96u)
+        return halfband(hb_middle_36, SIDE(hb_middle_36), CENTRE_36, f->sharp, &f->sharp_start, n, f->out);
     if (f->period == 50u)
         return halfband(hb_middle_39, SIDE(hb_middle_39), CENTRE_39, f->sharp, &f->sharp_start, n, f->out);
     return halfband(hb_middle, SIDE(hb_middle), CENTRE, f->sharp, &f->sharp_start, n, f->out);
