@@ -186,8 +186,8 @@ def level_and_death(args):
         p = sender(args, 0, path, level)
         time.sleep(1.2 if not hwlib.caps().uart else 2.5)
         lo_rx = args.freq * 1e6 - 300e3
-        s = spectrum(receive(lo_rx, 2 * N)[0])
-        levels[level] = max(s[100:N - 100])
+        # the weakest of three: packets of others are short
+        levels[level] = min(max(spectrum(receive(lo_rx, 2 * N)[0])[100:N - 100]) for _ in range(3))
         if level != args.level - 12:
             p.send_signal(signal.SIGINT)
             p.communicate(timeout=10)

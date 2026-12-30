@@ -329,6 +329,7 @@ The fastest rates that a line carries, without a gap in the chip [HW]:
 | 2 Mbaud | 83.333 kSa/s | 41.667 kSa/s |
 | 3 Mbaud | 142.857 kSa/s | 71.429 kSa/s |
 | 6 Mbaud | 250 kSa/s | 142.857 kSa/s |
+| 12 Mbaud | 250 kSa/s | 250 kSa/s |
 
 142.857 and 71.429 kSa/s at 3 Mbaud, and 142.857 kSa/s in ci16 at 6 Mbaud, use 97 % of the line, so a clock difference
 of 2 % between bridge and chip is not covered.
@@ -372,7 +373,7 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 | UART0 through the CP2102, vendor request | 1.5 Mbaud, 150 kB/s in either direction | [HW] |
 | UART0 through a CH340C | 2 Mbaud. To the host 168 kB/s without loss; **to the chip at most 153 kB/s**, 84 kB/s at 921 600 baud: the bridge leaves gaps between the bytes | [HW] |
 | UART2 through an FT232R, ordinary driver | 3 Mbaud, 300 kB/s in both directions at once; the FT232R has no higher rate | [HW] |
-| **UART2 through an FT232H**, ordinary driver | **8 Mbaud**; the fastest streams need 6. They also ran at 12 Mbaud. The bridge divides 12 Mbaud by 1, 1.5, 2 and more in steps of 1/8: it has no 10 Mbaud | [HW] |
+| **UART2 through an FT232H**, ordinary driver | **12 Mbaud**, 1 MB/s of samples in either direction; 8 Mbaud loses less (below). The bridge divides 12 Mbaud by 1, 1.5, 2 and more in steps of 1/8: it has no 10 Mbaud | [HW] |
 | UART of the ESP32, internal loopback, polled | 10 Mbaud, 1000 kB/s. probe: `ULOOP` | [HW] |
 
 - **UART0 at 921 600 baud is the default link.** It needs nothing but the USB cable. A second bridge on UART2 is an
@@ -386,24 +387,32 @@ QPSK at 2482 MHz, filter code 127, gain 60. script: `rxe2.py`, `rxtone.py`, `fli
 - **A CH340 behind a USB tunnel (usbip, WSL) loses bytes from 921 600 baud** with the Linux driver, about 0.15 % of the
   samples: the bridge has packets of 32 bytes and little memory, and the driver keeps too few reads open for the delay
   of the tunnel. With 256 open reads nothing is lost at 2 Mbaud. [HW]
-- **One interrupt of level 3 on core 0 moves all bytes**, without DMA. It takes 0.5 to 0.6 % of the core at 921 600 baud
-  and 0.7 to 2.4 % at 3 Mbaud, where the FIFO never overflows, also with a full line and a tune every 15 ms. At 6 and
-  8 Mbaud it takes 4 to 5 % for a stream to the host and 16 to 20 % for one to the chip. [HW]
-- **Above 3 Mbaud fetch received bytes from 24 bytes on:** the CRC of a frame runs in the same interrupt. The FIFO then
-  overflowed once in 170 MB, which costs one frame. [HW]
-- Take the fill level from `uart_ll_get_rxfifo_len()`: the count register is not reliable [RE]. Never use
-  `uart_ll_txfifo_rst()`: UART1 and UART2 share it.
-- Keep 8 bytes of the 128-byte transmit FIFO free. Filling it completely loses two bytes. [HW]
-- The receive FIFO overflows after 1.4 ms at 921 600 baud, after 0.4 ms at 3 Mbaud and after 0.16 ms at 8 Mbaud. Core 0
-  has to empty it more often than that, also during a tuning call: nothing may mask its interrupts for longer.
-  [HW-derived]
+- **DMA (UHCI0) moves the bytes** as they are: `conf1`, `escape_conf` and the packet bits of `conf0` are 0. It runs
+  beside the capture engine and the PHY. What is left for core 0 is nearly all the CRC of received frames: [HW]
+
+  | Stream | Load with DMA | Load with an interrupt that reads and writes the FIFO |
+  |---|---|---|
+  | RX, 1 MB/s | 0.1 % | 8 % |
+  | TX, 571 kB/s | 6 % | 16 to 20 % |
+  | TX, 1 MB/s | 10 % | 30 %, and 8 % of the points of core 1 come late |
+
+- Received bytes go round a ring of 16 pieces of 128 bytes. A piece ends when it is full, or after 32 bit times of
+  silence (`uart_idle_eof_en`, `rx_idle_thrhd`), so a single command does not wait. Nothing may mask the interrupts of
+  core 0 for longer than the ring lasts, 1.7 ms at 12 Mbaud.
+- A frame to send is one descriptor straight on its buffer. With `out_eof_mode` = 1 it has ended when its last byte is
+  in the FIFO: time enough to start the next one. [HW]
+- The core has only two free interrupts of level 3: the two UARTs share one. [HW]
+- To listen at a UART without DMA, take the fill level from `uart_ll_get_rxfifo_len()`: the count register is not
+  reliable [RE]. Never use `uart_ll_txfifo_rst()`: UART1 and UART2 share it.
 - Flash at 460 800 baud; 921 600 is not reliable. [HW]
 - **Pins for a second bridge:** UART2 with GPIO17 = TX and GPIO16 = RX, directly on the UART (IO_MUX), 3.3 V. On modules
   with PSRAM (WROVER) these pins are taken. [HW] **In packages with flash or PSRAM inside** (D2WD, U4WDH, PICO, D0WDR2)
   they belong to that memory: leave them alone unless the package code in eFuse is 0 or 1. [Ref] GPIO17 becomes an
   output only after a valid command at GPIO16, so nothing is driven against another circuit on these pins.
-- **An FT232H behind a USB tunnel (usbip, WSL) loses single frames of received streams** at 6 and 8 Mbaud with the Linux
-  driver, up to 0.6 %. With 256 open reads 21 MB came without a loss. The chip loses nothing, up to 12 Mbaud. [HW]
+- **An FT232H loses received data at 12 Mbaud when the PC fetches it late:** its memory of 1 KB is full after 0.9 ms,
+  and it reports overruns. Behind a USB tunnel (usbip, WSL) about 1 % of 1 MB/s is missing even with 1 MB of open reads,
+  with the Linux driver up to 9 %. At 6 Mbaud nothing was lost with 256 open reads, and mostly less than 1 % with the
+  Linux driver. The chip loses nothing. [HW]
 
 ---
 
@@ -475,7 +484,7 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 | 83.333 kSa/s | 8 | 12 | ≤ −50 dB | 29 % |
 | 125 kSa/s | 8 | 8 | −45 dB, at 8 MHz | 45 % |
 | 142.857 kSa/s | 8 | 7 | −44 dB, at 8 MHz | 53 % |
-| 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 79 % |
+| 250 kSa/s | 4 | 8 | −35 dB, at 1 MHz (computed) | 74 % |
 
 - Images are those of a tone at 0.47 of the rate, the worst case; "≤ −50" is the limit of the measurement. The band is
   flat within 0.12 dB over 0.95 of the rate.
@@ -493,7 +502,6 @@ points and writes the register every 30 cycles, 8 MSa/s at every input rate. [HW
 - **A stream that fills 97 % of the line (8.3) cannot make up for a pause of the host:** its samples come late from then
   on. ci16 at 142.857 kSa/s lost 9 % of 50 MB at 6 Mbaud that way; at 8 Mbaud only the pause itself is missing. So take
   a faster line than the stream needs. [HW]
-- **250 kSa/s only in ci8:** in ci16 at 12 Mbaud core 0 is busy for 89 %, and 8 % of the points come late. [HW]
 
 → capability: the TX streams have the rates and formats of the RX streams, with 0.95 of the rate as usable band.
 
@@ -583,7 +591,6 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 | A third integrator in the CIC, for more alias rejection at 1 MHz | about 12 % more load, 93 % at 125 kSa/s | [HW-derived] |
 | CIC2 with boxes of 8 and 9 pairs instead of twice 8 | worse alias rejection | [HW-derived] |
 | 43.478 kSa/s for 921 600 baud | decimation 23 is a prime, so one long FIR; 95.5 % of the line for 4 % more rate | [HW-derived] |
-| UART with DMA (UHCI) | the interrupt takes at most 2.4 % of core 0 and loses nothing | [HW] |
 | Moving buffers to other SRAM banks for RX | no conflict between the cores can be measured | [HW] |
 | CP2102 at 1.6, 1.8432, 2 and 3 Mbaud | no usable data, also with the vendor request | [HW] |
 | TX with a timing check for every sample | too slow for core 1, and the receive FIFO overflows | [HW] |
@@ -610,7 +617,7 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 | RX gain | ≈ 0.9 dB per step, manual only | §7.1 [HW] |
 | Signal quality, QPSK at ≈ 25 kBd | RX 2.8 % EVM, TX 2.7 % EVM | §8.5, §10.4 [HW] |
 | TX loop | ≤ 8192 samples at 1 or 4 MSa/s, written by core 1 | §10.3 [HW] |
-| Host link | 92 kB/s (UART0), 300 kB/s (FT232R on UART2), 800 kB/s (FT232H) | §9 [HW] |
+| Host link | 92 kB/s (UART0), 300 kB/s (FT232R on UART2), 1.2 MB/s (FT232H) | §9 [HW] |
 
 ---
 
