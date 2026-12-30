@@ -22,7 +22,8 @@ entries:
 [mapping:espiq_esp32_core1]
 archive: libesp32.a
 entries:
-    uart_driver:interrupt (noflash)
+    uart_driver:dma_interrupt (noflash)
+    uart_driver:dma_send (noflash)
     core1 (noflash)
     rx_loop (noflash)
     rx_kernels (noflash)
