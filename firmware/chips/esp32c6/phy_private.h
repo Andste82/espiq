@@ -19,6 +19,7 @@ void phy_set_freq(uint32_t mhz, int32_t offset_khz);
 /* §2.4 step 4: receive path on [HW] */
 void ram_stop_tx_tone(int v);
 void pbus_workmode(void);
+void rom_pbus_force_test(uint32_t block, uint32_t mode, uint32_t value);    /* registers only [RE] */
 void rom_pbus_xpd_tx_off(void);
 void ram_pbus_xpd_rx_on(int v);
 void set_rxclk_en(int v);

@@ -104,6 +104,20 @@ static espiq_err_t c6_tx_on(const espiq_profile_t *p, uint64_t hz, int32_t corr_
     return ESPIQ_OK;
 }
 
+/* §10.2: the settings of the output stage that are of use, and their level over 0 dB. */
+static const struct { uint8_t setting; uint16_t cdb; } stages[] = {
+    {0, 0}, {1, 590}, {2, 1010}, {3, 1240}, {4, 1390}, {6, 1750}, {12, 1930}, {14, 2200}, {22, 2490}, {30, 2770},
+    {31, 2850}, {39, 3030}, {47, 3240}, {55, 3340}, {63, C6_TX_MOST_CDB}};
+
+/* The lowest stage that reaches the level: it distorts least. The samples follow when the ring has played. */
+static int32_t c6_tx_power(int32_t cdb)
+{
+    uint32_t k = 0;
+    while (k < sizeof stages / sizeof stages[0] - 1u && stages[k].cdb < cdb) k++;
+    rom_pbus_force_test(C6_PBUS_PA, 1, C6_PBUS_PA_ON + stages[k].setting);
+    return cdb - stages[k].cdb;
+}
+
 static void c6_tx_feed(void) { espiq_watchdog_feed(); }
 
 /* ---------- the playback engine ---------- */
@@ -284,6 +298,7 @@ const espiq_tx_engine_t c6_tx_engine = {
     .raw_full = RAW_FULL,
     .raw_limit = RAW_LIMIT,
     .prebuf_min = 512,
+    .power = c6_tx_power,
     .on = c6_tx_on,
     .off = c6_tx_off,
     .feed = c6_tx_feed,

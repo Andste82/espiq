@@ -13,13 +13,11 @@ RATE, N, SECONDS = 2300000, 2048, 18
 ap = argparse.ArgumentParser()
 hw.options(ap)
 ap.add_argument("--mhz", type=float, default=2440)
-ap.add_argument("--level", type=float)
+ap.add_argument("--level", type=float, default=0)
 ap.add_argument("--rate", type=float, default=1e9)
 ap.add_argument("--vga", type=int, default=20)
 args = ap.parse_args()
 hw.use(args)
-if args.level is None:
-    args.level = hw.quiet()
 path, center = os.path.join(hw.TMP, "live.cs8"), args.mhz * 1e6 - 350e3
 hw.hackrf_reset()
 ears = subprocess.Popen(["hackrf_transfer", "-r", path, "-f", "%.0f" % center, "-s", str(RATE), "-l", "8",

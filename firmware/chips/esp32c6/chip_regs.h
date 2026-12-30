@@ -51,6 +51,9 @@
 #define C6_TX_IQ_REG          0x600a0450
 #define C6_TX_IQ_MASK         0x00007fff
 #define C6_TX_IQ_ON           0x00002000   /* values [5:0] and [12:6]; bit 14 would switch to others */
+/* §10.2 the output stage in rom_pbus_force_test(): block, and the value for mode 1 with the setting in bits 5:0 [HW] */
+#define C6_PBUS_PA            5u
+#define C6_PBUS_PA_ON         0x1c0u
 #define C6_TX_BACKOFF         84           /* of the vendor's tone while the chain goes on, quarter dB */
 #define C6_SETUP_CHANNEL_MHZ  2412         /* §6.2: any Wi-Fi channel; the PLL is moved afterwards */
 
