@@ -382,13 +382,14 @@ public:
         if (flags & SOAPY_SDR_HAS_TIME) return SOAPY_SDR_NOT_SUPPORTED;
         if (failed_ || !running_) return SOAPY_SDR_STREAM_ERROR;
         const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(timeout_us);
-        const size_t n = std::min(count, TX_MTU);
+        size_t n = std::min(count, TX_MTU);
         uint8_t raw[4 * TX_MTU];
         size_t done = 0, converted = 0;             /* bytes per sample in raw: a new rate can change them */
         for (;;) {
             Lock lock(*this);
             const espiq_tx_status_t *s = espiq_tx_status(dev_);
-            const size_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4;
+            const size_t bytes = s->format == ESPIQ_FMT_CI8 ? 2 : 4, frame = espiq_tx_frame_bytes(dev_) / bytes;
+            if (!done && n > frame) n -= n % frame;          /* the application comes back with the rest */
             if (bytes != converted) to_device(d, buffs[0], n, converted = bytes, raw);
             const long k = espiq_tx_write(dev_, raw + done * bytes, static_cast<uint32_t>(n - done), 2);
             if (k < 0) return SOAPY_SDR_STREAM_ERROR;

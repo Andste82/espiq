@@ -125,6 +125,9 @@ int espiq_tx_start(espiq_dev_t *dev, const espiq_tx_start_t *start, uint16_t *st
  * underrun sent jumps ahead: the samples go on after a gap of silence. Calls with 16 KiB or more use USB best;
  * the fastest profiles need that. */
 long espiq_tx_write(espiq_dev_t *dev, const void *samples, uint32_t n, int timeout_ms);
+/* Bytes of samples in the longest frame. Writes of a multiple of it leave no short frames, which a fast stream cannot
+ * afford. */
+uint32_t espiq_tx_frame_bytes(const espiq_dev_t *dev);
 
 /* Receives reports for up to timeout_ms, or until the stream has ended. This also keeps the stream alive: the device
  * switches off when it hears nothing for 500 ms. */

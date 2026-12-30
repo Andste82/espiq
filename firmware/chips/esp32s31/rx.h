@@ -24,7 +24,6 @@ extern s31_rx_cfg_t s31_rx_cfg;
 #define S31_RX_FULL   64u
 extern espiq_spsc_t s31_rx_empty, s31_rx_full;
 
-extern volatile bool s31_rx_running;   /* the control task sets it, the loop clears it when it has ended */
 extern volatile bool s31_rx_end;       /* the loop shall end */
 extern volatile uint32_t s31_rx_holds; /* number of hold(), odd: the receiver is being tuned. The control task writes */
 extern volatile uint32_t s31_rx_paused;      /* the loop: last odd number for which the RF-SRAM belongs to the CPU */

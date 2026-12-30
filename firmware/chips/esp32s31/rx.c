@@ -9,8 +9,6 @@
 #include "rx.h"
 #include "esp_rom_sys.h"
 #include "espiq/platform.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 #define SKIP          256u      /* words until the engine has settled (§3.6) */
 #define LIMIT_CYCLES  (10u * ESPIQ_CYCLES_PER_MS)      /* 27 300 words at 16 MSa/s take 1.7 ms */
@@ -37,13 +35,13 @@ void s31_dump_init(void)
 }
 
 /* §3.6: the dividers used here. */
-static bool set_rate(uint32_t hz)
+bool s31_set_rate(uint32_t hz)
 {
     static const struct { uint32_t hz, clock, code; } rates[] = {
         {80000000, S31_CLOCK_80M, 0}, {40000000, S31_CLOCK_80M, 1}, {20000000, S31_CLOCK_80M, 3}, {16000000, 0, 1}};
     for (unsigned k = 0; k < sizeof rates / sizeof rates[0]; k++) {
         if (rates[k].hz != hz) continue;
-        reg_set(S31_CLOCK_REG, S31_CLOCK_80M, rates[k].clock);
+        reg_set(S31_CLOCK_REG, S31_CLOCK_80M, rates[k].clock | S31_CLOCK_KEEP);
         reg_set(S31_DUMP_MODE_REG, S31_DUMP_MODE_MASK, rates[k].code << S31_DUMP_DIVIDER_S | S31_DUMP_SOURCE_IQ);
         return true;
     }
@@ -79,9 +77,8 @@ static bool ESPIQ_HOT capture(uint32_t words)
 
 static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint32_t **words)
 {
-    if (n < 1 || n > p->max_samples || !set_rate(p->native_hz)) return ESPIQ_ERR_ARG;
-    s31_filter(p->native_hz == 80000000u ? S31_FILTER_54MHZ : p->native_hz == 40000000u ? S31_FILTER_30MHZ
-                                                                                       : S31_FILTER_13MHZ);
+    if (n < 1 || n > p->max_samples || !s31_set_rate(p->native_hz)) return ESPIQ_ERR_ARG;
+    s31_filter_for(p->native_hz);
     esp_rom_delay_us(S31_SETTLE_US);
     /* A chip that hangs with an open gate cannot even start again, except after this reset (§2.3). */
     espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_RTC);
@@ -97,32 +94,17 @@ static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint
 
 s31_rx_cfg_t s31_rx_cfg;
 espiq_spsc_t s31_rx_empty, s31_rx_full;
-volatile bool s31_rx_running, s31_rx_end, s31_rx_failed;
+volatile bool s31_rx_end, s31_rx_failed;
 volatile uint32_t s31_rx_holds, s31_rx_paused, s31_rx_overruns;
 espiq_rx_stats_t s31_rx_stats;
 static void *empty_slots[S31_RX_EMPTY], *full_slots[S31_RX_FULL];
-static TaskHandle_t loop_task;
-
-static void loop_main(void *arg)
-{
-    (void)arg;
-    for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        s31_rx_loop();
-        s31_rx_running = false;
-    }
-}
 
 static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_t *cfg)
 {
-    /* The highest priority: otherwise the tick gives the core to another task (§3.7). */
-    if (!loop_task && xTaskCreatePinnedToCore(loop_main, "rotation", 3072, NULL, configMAX_PRIORITIES - 1, &loop_task,
-                                              0) != pdPASS)
-        return ESPIQ_ERR_NO_RESOURCE;
-    if (s31_rx_running) return ESPIQ_ERR_STATE;
-    if (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF || !set_rate(p->native_hz))
+    if (s31_core0_busy()) return ESPIQ_ERR_STATE;
+    if (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF || !s31_set_rate(p->native_hz))
         return ESPIQ_ERR_NOT_SUPPORTED;
-    s31_filter(S31_FILTER_13MHZ);
+    s31_filter_for(p->native_hz);
     esp_rom_delay_us(S31_SETTLE_US);
     s31_rx_cfg = (s31_rx_cfg_t){.ctrl = reset_ctrl | S31_DUMP_RING | 2u * S31_HALF, .mode = reg_read(S31_DUMP_MODE_REG),
                                 .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz};
@@ -131,10 +113,10 @@ static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_
     s31_rx_holds = s31_rx_paused = s31_rx_overruns = 0;
     s31_rx_failed = s31_rx_end = false;
     s31_rx_stats = (espiq_rx_stats_t){0};
-    s31_rx_running = true;
     espiq_watchdog_start(WATCHDOG_MS, ESPIQ_RESET_RTC);
-    xTaskNotifyGive(loop_task);
-    return ESPIQ_OK;
+    if (s31_core0_run(s31_rx_loop)) return ESPIQ_OK;
+    espiq_watchdog_stop();
+    return ESPIQ_ERR_NO_RESOURCE;
 }
 
 static bool rx_give(espiq_block_t *b) { return espiq_spsc_put(&s31_rx_empty, b); }
@@ -143,7 +125,7 @@ static espiq_block_t *rx_take(void) { return espiq_spsc_take(&s31_rx_full); }
 static bool wait_loop(uint32_t number)
 {
     const uint32_t t0 = espiq_cycles();
-    while (s31_rx_running && s31_rx_paused != number)
+    while (s31_core0_busy() && s31_rx_paused != number)
         if (espiq_cycles() - t0 > LOOP_LIMIT_CYCLES) return false;
     return true;
 }
@@ -170,7 +152,7 @@ static espiq_err_t rx_status(uint32_t *overruns)
 static void rx_stop(void)
 {
     s31_rx_end = true;
-    while (s31_rx_running) { }
+    while (s31_core0_busy()) { }
     espiq_watchdog_stop();
 }
 

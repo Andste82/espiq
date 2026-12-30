@@ -497,16 +497,16 @@ copy into internal RAM is cheaper (S31 §7):
 ```
 RX, native rate   RF-SRAM ─ core 0 packs ─▶ block in PSRAM ─ core 1 copies ─▶ USB
 RX, filtered      RF-SRAM ─ core 0 packs or decimates ─▶ PSRAM ─ core 1 filters ─▶ block ─▶ USB
-TX, native rate   USB ─▶ block in PSRAM ─ core 0 unpacks ─▶ RF-SRAM
-TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ PSRAM ─ core 0 unpacks ─▶ RF-SRAM
+TX, native rate   USB ─▶ block in PSRAM ─ core 1 copies ─▶ internal RAM ─ core 0 unpacks ─▶ RF-SRAM
+TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ internal RAM ─ core 0 unpacks ─▶ RF-SRAM
 ```
 
 **Fits the interfaces that exist.** RX is an `espiq_rx_frames_t` (3.1): `give()` and `take()` pass the blocks between
 the cores, a filter runs in `take()`. TX reads the blocks with `span()` from `feed()`. Loops and snapshots use the
 functions for them.
 
-**A TX frame is one USB transfer** (`PROTOCOL.md` 2.1), so every frame starts in a new slot. One of full length stays
-there until it is played; a shorter one would waste most of a slot and is copied into blocks of 1 KiB.
+**A TX frame is one USB transfer** (`PROTOCOL.md` 2.1), so every frame starts in a new slot. A long one stays
+there until it is played; a short one would waste most of a slot and is copied into blocks of 1 KiB.
 
 **Changes in shared code**, each neutral for the other chips and covered by the host tests:
 
@@ -514,7 +514,6 @@ there until it is played; a shorter one would waste most of a slot and is copied
 |---|---|---|
 | `espiq_transport` | transport `usb`: only its queue (`frame_out`); the driver is `chips/esp32s31/usb_driver.c`, because it handles the cache of the chip | new link |
 | `espiq_core`, `PROTOCOL.md` 3.4 | payload of `DATA` to the host as a property of the transport: 1024 bytes, on this link 16 384 | 39 000 frames per second otherwise, one USB transfer each |
-| `espiq_core/src/tx.c` | a block is released only when `latency` samples have been played behind it | core 0 still reads it after `span()` |
 | `PROTOCOL.md` 2.1, 2.2 | USB bulk as third transport, how a host finds it | new link |
 | `libespiq` | the port behind an interface: serial as before, USB bulk through libusb; `espiq` and SoapySDR do not notice | not a serial port |
 
@@ -567,6 +566,9 @@ Ideas without a phase. None of them is needed for the phases above.
     filter within the time core 1 has.
   - `LINK_BAUD` already carries any rate; the capabilities and the list of rates in libespiq have to grow.
   - Not worth it where the USB of the chip is faster than its UART, as on the C5 (C5 §11.2).
+- **S31: analog steps of the transmit level.** The output stage has a range of 29 dB (S31 §5.7), the firmware uses its
+  lowest setting. The level of a stream would choose the step, the samples the rest. To be shown: a change during a
+  stream, while no function of the ROM may run.
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
 - **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees core 0 as well, for computing on the
   chip beyond what core 1 can do. Costs: only 8 bits, 17 unconnected pins (a setting per board, checked at the start),

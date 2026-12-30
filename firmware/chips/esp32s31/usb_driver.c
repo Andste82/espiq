@@ -4,9 +4,9 @@
  *
  * To the host: frames wait in PSRAM in the buffers they were written into. The control task copies them one behind the
  * other into packets of a small ring in internal RAM, from where the DMA sends them (reading PSRAM costs more, §7).
- * From the host: the DMA writes straight into slots in PSRAM. A DATA frame of the full length stays there until its
- * samples have been played. Everything else goes through the ordinary receiver, shorter ones into blocks of their size:
- * they would waste most of a slot.
+ * From the host: the DMA writes straight into slots in PSRAM. A long DATA frame stays there until its samples have been
+ * played. Everything else goes through the ordinary receiver, short ones into blocks of their size: they would waste
+ * most of a slot. That way is too slow for all samples of a fast stream.
  *
  * Contexts, all on core 1: the control task, and the USB interrupt, which only passes finished transfers on and starts
  * the next ones. Interrupts are off for a moment where both use the same variable.
@@ -67,12 +67,15 @@ static uint32_t send_left;
 #define OUT_BYTES    16384u
 #define OUT_PAYLOAD  (OUT_BYTES - ESPIQ_HDR_LEN)
 #define OUT_STRIDE   (S31_CACHE_LINE + OUT_BYTES)
+#define OUT_LONG     (OUT_PAYLOAD / 4u)   /* from here on a frame may keep its slot */
+#define OUT_SPARE    32u                  /* slots only frames of full length may take: the credit counts on them */
 #define OUT_READY    16u                  /* slots the interrupt can use by itself: 6 ms at 40 MB/s */
 _Static_assert(OUT_STRIDE % S31_CACHE_LINE == 0 && OUT_BYTES % PACKET == 0, "whole lines and packets");
 _Static_assert(sizeof(espiq_block_t) <= S31_CACHE_LINE, "the head must fit");
 static uint8_t *out_mem;
 static uint32_t out_count;
 static espiq_block_t *out_free;
+static uint32_t out_free_count;
 static uint8_t *out_ring[OUT_READY];      /* given to the interrupt from give on, filled from done on */
 static uint32_t out_len[OUT_READY];
 static volatile uint32_t out_given, out_done;
@@ -286,6 +289,7 @@ static void block_release(espiq_block_t *b)
     if (!is_out_slot(b)) { bloc_release(b->owner); return; }
     b->next = out_free;
     out_free = b;
+    out_free_count++;
 }
 
 static espiq_block_t *block_alloc(uint32_t *cap)
@@ -305,6 +309,7 @@ static void give_slots(void)
     while (out_free && out_given - out_taken < OUT_READY) {
         espiq_block_t *b = out_free;
         out_free = b->next;
+        out_free_count--;
         uint8_t *slot = b->owner;
         invalidate(slot + S31_CACHE_LINE, OUT_BYTES);
         out_ring[out_given % OUT_READY] = slot;
@@ -315,8 +320,9 @@ static void give_slots(void)
     }
 }
 
-/* The slot holds one full DATA frame for the running stream and nothing else. */
-static bool whole_frame(const uint8_t *p, uint32_t n, espiq_frame_t *f)
+/* The slot holds one long DATA frame for the running stream and nothing else, apart from the byte that ends a transfer
+ * (PROTOCOL.md 2.1). */
+static bool long_frame(const uint8_t *p, uint32_t n, espiq_frame_t *f)
 {
     if (n < ESPIQ_HDR_LEN || p[0] != ESPIQ_SYNC || espiq_crc8(p, 7) != p[7]) return false;
     f->kind = p[1] >> 4;
@@ -326,7 +332,9 @@ static bool whole_frame(const uint8_t *p, uint32_t n, espiq_frame_t *f)
     f->aux = p[4] | (uint32_t)p[5] << 8 | (uint32_t)p[6] << 16;
     f->payload = NULL;
     const uint32_t bytes = f->kind == ESPIQ_KIND_DATA ? espiq_core_tx_bytes(core, f->sid) : 0;
-    return bytes && !f->pcrc && f->len == OUT_PAYLOAD && n == ESPIQ_HDR_LEN + f->len;
+    const uint32_t behind = n - ESPIQ_HDR_LEN - f->len;
+    if (!bytes || f->pcrc || f->len % bytes || behind > 1u) return false;
+    return f->len == OUT_PAYLOAD || (f->len >= OUT_LONG && out_free_count > OUT_SPARE);
 }
 
 /* All finished transfers. */
@@ -339,7 +347,7 @@ static void receive(void)
         invalidate(data, (n + S31_CACHE_LINE - 1) / S31_CACHE_LINE * S31_CACHE_LINE);
         espiq_block_t *b = block_of(slot);
         espiq_frame_t f;
-        if (whole_frame(data, n, &f)) {
+        if (long_frame(data, n, &f)) {
             *b = (espiq_block_t){.owner = slot, .n = (uint16_t)(f.len / espiq_core_tx_bytes(core, f.sid))};
             rx.frames++;
             stats.direct++;

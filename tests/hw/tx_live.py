@@ -19,6 +19,7 @@ ap.add_argument("--vga", type=int, default=20)
 args = ap.parse_args()
 hw.use(args)
 path, center = os.path.join(hw.TMP, "live.cs8"), args.mhz * 1e6 - 350e3
+hw.hackrf_reset()
 ears = subprocess.Popen(["hackrf_transfer", "-r", path, "-f", "%.0f" % center, "-s", str(RATE), "-l", "8",
                          "-g", str(args.vga), "-a", "0", "-n", str(SECONDS * RATE)],
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -402,6 +402,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
         if (it.key == ESPIQ_KEY_FORMAT && it.scope == scope) format = it.value[0];
     const size_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;
 
+    const size_t most = sizeof buf / 4, piece = most - most % espiq_tx_frame_bytes(d);
     size_t have = 0;
     if (loop) {                                      /* its length is needed at the start */
         have = fread(buf, bytes, sizeof buf / bytes, f);
@@ -412,7 +413,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
             start.count = (uint64_t)end / bytes;     /* the device ends the stream by itself */
             lseek(fileno(f), 0, SEEK_SET);
         }
-        have = read_samples(d, fileno(f), buf, sizeof buf / 4, bytes);     /* the source may need a while */
+        have = read_samples(d, fileno(f), buf, piece, bytes);     /* the source may need a while */
     }
     r = espiq_tx_start(d, &start, &st);
     if (r || st) { fprintf(stderr, "START failed: %d, %s\n", r, espiq_status_name(st)); return 1; }
@@ -425,7 +426,7 @@ static int cmd_tx(espiq_dev_t *d, int argc, char **argv)
     while (!r && espiq_tx_active(d) && !interrupted) {
         if (at == have && !eof) {
             at = 0;
-            have = read_samples(d, fileno(f), buf, sizeof buf / 4, bytes);
+            have = read_samples(d, fileno(f), buf, piece, bytes);
             eof = have == 0;
         }
         if (at < have) {

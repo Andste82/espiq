@@ -517,6 +517,10 @@ The table of 3.6 holds for playback too. [HW] for 16, 20, 32, 40 and 80 MSa/s.
 End: back to reception (5.1). Clearing the start bit alone does not silence the carrier. [Ref]
 
 - Loop length: a multiple of 256 samples is the conservative rule. [Ref]
+- **New content without a break**: write it into group B, gate `= 0xff000000`, 64 cycles, write it into group A as well,
+  gate `= 0x00ff0000`. The source has to lie elsewhere: while the engine has group B the CPU cannot read it.
+- **A number of rounds**: the engine does not count, the CPU cycle counter stops it, exact to 0.1 µs over 70 ms. If all
+  rounds fit into the memory with silence behind them, let the stop fall into the silence.
 - → capability: TX profile `PF_LOOP`, `max_samples` 16 384; longer signals by 5.5.
 
 ### 5.4 Periodic playback (Timer → ETM → REGDMA) [Ref]
@@ -595,15 +599,15 @@ while the engine runs, the CPU refills the released group.
    at 20 MSa/s, counted from the start. CPU and engine clock do not drift apart.
 4. Half the overlap after each boundary: change the gate, refill the released group.
 
-- **Live from the PC**: USB writes into PSRAM (section 7), core 0 unpacks from there and plays. No
-  underrun, no phase step at the changes. Cycles per half with 64 samples of overlap, worst case:
-
-  | Format | Rate | Unpacking | Time of a half |
-  |---|---|---:|---:|
-  | 10 bits (5 bytes for 2 samples, packed as in 3.7) | 16 MSa/s | 134 000 | 163 840 |
-  | 8 bits | 16 MSa/s | 108 000 | 163 840 |
-  | 8 bits | 20 MSa/s | 108 000 | 131 072 |
-
+- **Live from the PC**: USB writes into PSRAM (section 7), core 1 copies from there into internal RAM, core 0 converts
+  and plays. Cycles core 0 needs per half with 64 samples of overlap, 8 bits with the level set by two tables of 256
+  words: 91 200, always the same, of 131 072 at 20 MSa/s and 163 840 at 16 MSa/s. 1.6 ms of samples in internal RAM
+  are enough. Copying takes core 1 52 800 cycles per half on average, 40 % at 20 MSa/s. No underrun, no phase step at
+  the changes.
+- **Core 0 must not read from PSRAM at 20 MSa/s.** With the level it needs all of the time on average, and with the
+  next block fetched ahead by the cache (`CACHE_L1_DCACHE_PRELOAD_CTRL_REG`) 75 to 80 %, but 120 000 to 200 000 cycles
+  now and then. Without the level (a fixed shift): 108 000 at most. 10 bits (5 bytes for 2 samples, packed as in 3.7)
+  from PSRAM at 16 MSa/s: 134 000.
 - **10 bits pay off for weak signals**: a tone 32 dB below full scale has its strongest spurious line at −43 dBc with 10
   bits, at −25 dBc with 8.
 - A pause of the PC of 60 ms passes with 390 blocks (8 MB) filled before the start. At 16 MSa/s with 10 bits USB
@@ -633,6 +637,9 @@ and the clock; the RX start ends the playback. [HW] Both at once is not possible
 | dB over `bb` 0 | 0 | 0 | 6 | 10 | 6 | 3 | 6 | 1 | 2 | 8 | 4 |
 
 - The library's own value for `pa` is 31 (`phy_param[18]`). The level in dBm is not measured.
+- **Linear up to ±300** of ±511: two tones of the same level have their third-order products below −50 dBc up to there,
+  −42 dBc at ±400, −28 dBc at ±500. `pa` and `bb` 0.
+- The analog filter of the transmitter has registers of its own (6.5).
 - Carrier at the LO: −50 dBc at an amplitude of 100, −36 dBc at 30, `pa` and `bb` 0.
 - **Mirror image: −30 dBc, −52 dBc with the PHY's own correction**, which its calibration leaves without effect.
   `0x20100c0c`: bit 13 = 1 (on), bit 14 = 0, `[12:6]` = `phy_param[208]`, `[5:0]` = `phy_param[209]`. Bytes swapped or
@@ -761,6 +768,7 @@ Analog registers used:
 
 | Block | Reg | Bits | Function | Tag |
 |---|---|---|---|---|
+| `0x67` | 12 and 13 | `[5:0]` | the same for the TX filter, I and Q (6.5) | [HW] |
 | `0x67` | 4 and 5 | `[5:0]` | RX filter capacitor DAC (analog bandwidth); write both alike, keep other bits | [Ref] |
 | `0x67` | 3 | bit 2 | cleared during DC calibration (`mode != 0`), set afterwards | [RE] |
 | `0x62` | 0 | bits 6, 5 | PLL calibration restart | [RE] |
@@ -923,6 +931,9 @@ Attenuation at a distance from the LO, measured with a carrier at 2700 MHz, alik
 | 16 | ±4 MHz | 10: 1.2, 14: 1.8, 16: 3, 18: 7, 21: 16, 24: 23, 28: 32 |
 | 0 | ±8 MHz | 20: 2.3, 32: 3, 36: 4, 42: 6, 50: 14, 55: 19, 60: 25 |
 
+- **The transmitter has its own filter**: `0x67` registers 12 (I) and 13 (Q), `[5:0]`, the same codes. The registers 4
+  and 5 have no effect on it. Level against 1 MHz from the LO, at 80 MSa/s: code 60: −3 dB at 6.5 MHz, −14 at 8, −34 at
+  10; code 16: −3 at 15, −14 at 20; code 0: −2 at 20, −5 at 30, −11 at 38. The PHY leaves about 30.
 - The rate has no influence on it. So what folds into the band is: at 16 MSa/s −32 dB into ±5 MHz, at 20 MSa/s −42 dB
   into ±6.5 MHz, at 40 MSa/s −25 dB into ±15 MHz, at 80 MSa/s −25 dB into ±20 MHz.
 - Mirror image −41 to −46 dBc, spurious line of the LO at 20 MHz −45 dBc.

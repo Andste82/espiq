@@ -647,8 +647,7 @@ static void tx_catch_up(espiq_dev_t *d)
     s->sent = d->tx_resume;
 }
 
-/* Payload bytes of a TX frame, and frames per write. */
-static uint32_t tx_frame_bytes(const espiq_dev_t *d)
+uint32_t espiq_tx_frame_bytes(const espiq_dev_t *d)
 {
     if (d->max_payload < ESPIQ_MIN_PAYLOAD) return ESPIQ_MIN_PAYLOAD;
     if (d->bulk) return d->max_payload < TX_FRAME_MAX ? d->max_payload / 4u * 4u : TX_FRAME_MAX;
@@ -659,13 +658,14 @@ static int tx_batch(const espiq_dev_t *d)
 {
     if (d->bulk) return 1;
     if (!d->baud) return TX_BATCH;
-    const uint32_t n = d->baud / 10u * UART_BATCH_MS / 1000u / (ESPIQ_HDR_LEN + tx_frame_bytes(d) + ESPIQ_PCRC_LEN);
+    const uint32_t frame = ESPIQ_HDR_LEN + espiq_tx_frame_bytes(d) + ESPIQ_PCRC_LEN;
+    const uint32_t n = d->baud / 10u * UART_BATCH_MS / 1000u / frame;
     return n < 1 ? 1 : n > TX_BATCH ? TX_BATCH : (int)n;
 }
 
 long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout_ms)
 {
-    const uint32_t bytes = d->tx_st.format == ESPIQ_FMT_CI8 ? 2 : 4, frame = tx_frame_bytes(d);
+    const uint32_t bytes = d->tx_st.format == ESPIQ_FMT_CI8 ? 2 : 4, frame = espiq_tx_frame_bytes(d) / bytes;
     const int batch = tx_batch(d);
     const long long end = now_ms() + timeout_ms;
     uint32_t done = 0;
@@ -680,7 +680,7 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
         _Static_assert(sizeof fr >= sizeof d->tx_last, "one frame over USB bulk");
         size_t m = 0, last = 0;
         for (int i = 0; i < batch && done < n && tx_free(d); i++) {
-            uint32_t k = frame / bytes;
+            uint32_t k = frame;
             if (k > n - done) k = n - done;
             if (k > tx_free(d)) k = (uint32_t)tx_free(d);
             last = m;
