@@ -4,6 +4,8 @@
  * above S31_RF_SRAM_END holds data of the ROM; the SDK reserves it.
  */
 #include "chip_regs.h"
+#include "esp_attr.h"
+#include "esp_cpu.h"
 #include "esp_private/startup_internal.h"
 #include "heap_memory_layout.h"
 
@@ -14,4 +16,15 @@ ESP_SYSTEM_INIT_FN(espiq_s31_close_gate, CORE, BIT(0), 2)
 {
     reg_write(S31_GATE_REG, 0);
     return ESP_OK;
+}
+
+/* Every restart of the software ends here, a crash too, also in the middle of a stream. */
+void __real_esp_restart_noos(void) __attribute__((noreturn));
+void __wrap_esp_restart_noos(void) __attribute__((noreturn));
+void IRAM_ATTR __wrap_esp_restart_noos(void)
+{
+    esp_cpu_stall(!esp_cpu_get_core_id());         /* the rotation would open it again */
+    reg_write(S31_DUMP_CTRL_REG, reg_read(S31_DUMP_CTRL_REG) & ~S31_DUMP_RUN);
+    reg_write(S31_GATE_REG, 0);
+    __real_esp_restart_noos();
 }

@@ -342,6 +342,13 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
   are switched on by their first instruction through an exception: use them once before masking the interrupts. [HW]
 - **During a stream neither core may run code that needs ROM data in group B.** The PHY library breaks this once per
   second (timer of the PLL tracking, crash): call `phy_track_pll_deinit()` once after `esp_phy_enable()`. [HW]
+- **Tuning during a stream**: end the capture and close the gate, tune on core 1, wait 1 ms, start again. 1.7 ms are
+  lost, 2.6 ms below 2340 MHz (6.4). The time that passed gives the index of the next sample: 16 CPU cycles per
+  sample at 20 MSa/s, exactly, as both clocks come from one crystal. The gain can change without a break, by
+  register. [HW]
+- **Before every restart of the software the writer has to stop and the gate to close**, also behind a crash: otherwise
+  the ROM crashes (2.3). Every way ends in `esp_restart_noos()`, wrapped with `--wrap`; for a hang the RTC watchdog.
+  Checked with crash, restart, hang and reset by USB in the middle of a stream. [HW]
 - **The PLL holds without the tracking**: over 14 s and 4 °C the frequency stayed within 1 kHz. The capacitor has room
   from −10 to +15 codes around the one the PHY chooses. [HW] Over larger changes of temperature: [Open].
 - **The cache functions of ROM and IDF (`esp_cache_msync`) crash during a stream**: they find their table through

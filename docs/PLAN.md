@@ -541,8 +541,6 @@ there until it is played; a shorter one would waste most of a slot and is copied
 
 **To be measured before the step that needs it:**
 
-- Step 4: tuning from core 1 while a stream pauses. The PHY library uses ROM data that lies in the RF-SRAM, so the
-  rotation has to stand still and the gate be 0 meanwhile (S31 §3.7).
 - Step 6: who filters. Either the generic chain of `espiq_dsp` on core 0, which leaves the vector unit to applications,
   or a FIR with the vector unit on core 1. The first one is preferred if it fits into 16 cycles per word at 20 MSa/s.
   And the lowest native rate that the analog filter protects.

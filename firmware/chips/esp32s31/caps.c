@@ -14,11 +14,16 @@ static const espiq_band_t bands[] = {
     {.min_hz = 2180000000ull, .max_hz = 2910000000ull, .default_hz = 2450000000ull, .step_hz = 1000},
 };
 
+/* §3.7, §6.5: without a digital filter. ci16 is more than USB carries. */
+#define RX_STREAM(id_, rate, usable)                                                                                   \
+    {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI8, .native_hz = rate}
 /* §3.6, §6.5: raw bursts without a digital filter */
 #define RX_SNAPSHOT(id_, rate, usable)                                                                                 \
     {.id = id_, .rate_num = rate, .rate_den = 1, .usable_bw_hz = usable, .formats = CI16 | CI8,                        \
      .max_samples = 27300, .native_hz = rate}
 static const espiq_profile_t rx_profiles[] = {
+    RX_STREAM(0, 20000000, 13000000),
+    RX_STREAM(1, 16000000, 10000000),
     RX_SNAPSHOT(2, 16000000, 10000000),
     RX_SNAPSHOT(6, 20000000, 13000000),
     RX_SNAPSHOT(7, 40000000, 30000000),
