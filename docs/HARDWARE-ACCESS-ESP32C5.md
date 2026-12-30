@@ -942,7 +942,9 @@ Purity at small amplitudes (dBc relative to the main line, ±15 kHz windows): [H
 | 50 | −35…−36 | −33…−35 | −38…−40 | −61…−63 |
 | 100 | −42 | −35…−36 | −43…−44 | −68…−69 |
 
-- LO leakage falls with amplitude: a fixed absolute residue (DC offset), independent of amplitude [Hyp].
+- LO leakage falls with amplitude: it is a constant offset, 0.9 DAC steps at 2447 and 1.6 at 5240 MHz. **No fixed
+  value removes it**: every start of the chip gives another one, at 2447 MHz I between −0.9 and +0.7 in three starts.
+  [HW]
 - **Use amplitude 50 to 100:** ≈ 40 dBc LO suppression. [HW]
 - Absolute power is unknown (no calibrated receiver) [Open].
 
@@ -964,6 +966,7 @@ The pairs lie in `phy_param`: at 164 for 2.4 GHz, from 194 on for 5240, 5320, 55
 | 2447 MHz, amplitude 75 | −31 dBc | −50…−52 dBc |
 | 5240 MHz, amplitude 75 | −36 dBc | −55…−56 dBc |
 | 5320, 5560, 5640, 5755, 5835, 5885 MHz, amplitude 73 | −35…−36 dBc | −46…−58 dBc |
+| Second board: 2447, 5240, 5755 MHz, amplitude 73 | −45, −37, −40 dBc | −56, −53, −48 dBc |
 | 2447 MHz, amplitude 5 | −31 dBc | −31 dBc: the correction rounds to whole DAC steps |
 
 All [HW]. The table of purity above and those of 10.6 and 10.9 are without it.
@@ -978,7 +981,8 @@ dBc at 2.4 GHz and −23 dBc at 5 GHz. [HW]
 
 → capability: tx on the same bands as rx. A tone at −30 dB arrived at its place and on its side at 9 frequencies from
 2120 to 2680 MHz and at 11 from 4760 to 5990 MHz, off the Wi-Fi grid too; the image was at −28 to −39 dBc. [HW] Above
-6000 MHz the HackRF does not receive, so up to 6280 MHz only the PLL is checked, with the receiver (6.1).
+6000 MHz the HackRF does not receive. A second C5 received the tone at the right place at nine frequencies from 6010 to
+6279 MHz, at 6279 MHz 12 dB weaker than at 5990 MHz (transmitter, receiver and antennas together). [HW]
 
 ### 10.7 CPU-paced TX through `0x600a0c08`
 
