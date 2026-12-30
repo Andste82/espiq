@@ -207,14 +207,25 @@ int serial_set_rate(int fd, uint32_t rate)
     return off > rate / 50 ? ESPIQ_E_BAUD : ESPIQ_E_OK;
 }
 
-/* An FTDI collects received bytes for 16 ms by default: too long for commands and for TX credit. */
-void serial_low_latency(const serial_port_t *p, int fd)
+/* An FTDI collects received bytes for 16 ms by default: too long for commands and for TX credit. And its memory is
+ * small: with flow control it stops the device by RTS# instead of losing bytes. Then it also obeys its input CTS#,
+ * which is active only if somebody wired it. */
+void serial_tune(serial_port_t *p, int fd)
 {
 #ifdef __linux__
     struct serial_struct s;
-    if (p->vid != VID_FTDI || ioctl(fd, TIOCGSERIAL, &s) != 0) return;
-    s.flags |= ASYNC_LOW_LATENCY;
-    ioctl(fd, TIOCSSERIAL, &s);
+    struct termios t;
+    int lines;
+    if (p->vid != VID_FTDI) return;
+    if (ioctl(fd, TIOCGSERIAL, &s) == 0) {
+        s.flags |= ASYNC_LOW_LATENCY;
+        ioctl(fd, TIOCSSERIAL, &s);
+    }
+    if (ioctl(fd, TIOCMGET, &lines) != 0 || !(lines & TIOCM_CTS) || tcgetattr(fd, &t) != 0) return;
+    t.c_cflag |= CRTSCTS;
+    if (tcsetattr(fd, TCSANOW, &t) != 0 || p->fixed || p->pid != PID_FT232H || p->nwanted == SERIAL_RATES) return;
+    memmove(p->wanted + 1, p->wanted, (size_t)p->nwanted++ * sizeof p->wanted[0]);
+    p->wanted[0] = 12000000;
 #else
     (void)p;
     (void)fd;

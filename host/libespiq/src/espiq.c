@@ -392,7 +392,7 @@ static int try_port(espiq_dev_t *d, const char *name, bool search)
     uint16_t st;
     if (!r) r = espiq_stop(d, &st);            /* whatever an earlier program left running (2.3) */
     if (!r && !p.usb) {
-        serial_low_latency(&p, fd);
+        serial_tune(&p, fd);
         r = raise_rate(d, &p);
     }
     if (r) {

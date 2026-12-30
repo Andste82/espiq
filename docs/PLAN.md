@@ -560,8 +560,10 @@ Ideas without a phase. None of them is needed for the phases above.
   the C5 (750 kB/s) or 83.3 kSa/s on the ESP32 at 3 Mbaud (250 kB/s). Costs: packing time on the chip, unpacking in
   libespiq and SoapySDR.
 - **Automatic detection of the baud rate**, for chips on a UART. A host that dies leaves the device at the fast rate,
-  and the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. The UART of the ESP32 can measure the
-  lengths of the pulses it receives. To be shown: that this finds the rate from a `HELLO`, up to the fastest rates.
+  and the next one asks at 921 600 baud (PROTOCOL 2.4): until then a reset helps. After a receive stream the other
+  UART does not help either: the stream goes on without a host, and meanwhile nobody listens there. The UART of the
+  ESP32 can measure the lengths of the pulses it receives. To be shown: that this finds the rate from a `HELLO`, up to
+  the fastest rates.
 - **S31: Ethernet/UDP transport**, on boards that have the socket (the chip has the MAC).
 - **S31: reception over PARLIO** (S31 §3.8) as an additional RX profile. It frees core 0 as well, for computing on the
   chip beyond what core 1 can do. Costs: only 8 bits, 17 unconnected pins (a setting per board, checked at the start),
