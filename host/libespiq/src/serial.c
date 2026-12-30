@@ -122,8 +122,8 @@ int serial_describe(serial_port_t *p, const char *name)
     if (!p->fixed) {
         /* A CH340 is good for 2 Mbaud. A bridge that cannot do more says so (cp210x, ftdi_sio), or the change of the
          * rate fails. */
-        static const uint32_t rates[] = {6000000, 3000000, 2000000, SERIAL_START_RATE};
-        const int skip = p->vid == VID_WCH && (p->pid == PID_CH340 || p->pid == PID_CH341) ? 2 : 0;
+        static const uint32_t rates[] = {8000000, 6000000, 3000000, 2000000, SERIAL_START_RATE};
+        const int skip = p->vid == VID_WCH && (p->pid == PID_CH340 || p->pid == PID_CH341) ? 3 : 0;
         p->nwanted = (int)(sizeof rates / sizeof rates[0]) - skip;
         memcpy(p->wanted, rates + skip, (size_t)p->nwanted * sizeof rates[0]);
     }

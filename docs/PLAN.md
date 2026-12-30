@@ -396,7 +396,7 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
 - **libespiq** (C11): discovery (`PROTOCOL.md` 2.2), session, settings, RX/TX streams with index extension, gap
   accounting, TX credit pacing. Uses the firmware's `espiq_proto` unchanged.
 - **Serial ports** are named `path` or `path:baud`. libespiq looks for the device at 921 600 baud and then raises the
-  rate (`PROTOCOL.md` 2.4): the best of 6, 3 and 2 Mbaud that the bridge and the line can do; a CH340 starts with 2
+  rate (`PROTOCOL.md` 2.4): the best of 8, 6, 3 and 2 Mbaud that the bridge and the line can do; a CH340 starts with 2
   Mbaud. A named rate is the one to use. Closing the port takes the device back to 921 600 baud. On the chip's own USB
   the rate has no meaning. The search takes the chip's own USB (`303a`) first, then CP210x (`10c4:ea60`), WCH (`1a86`)
   and FTDI (`0403:6001`, `6014`). A port that stays silent for 0.6 s is given back with its old settings; one that
