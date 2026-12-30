@@ -73,6 +73,7 @@ struct espiq_dev {
     uint32_t tx_fill;
     uint64_t tx_ahead;           /* samples of reserve to build after an underrun */
     bool tx_late;                /* jump before the next sample */
+    uint32_t tx_want;            /* samples of the next frame */
     uint64_t tx_resume;          /* first index sent after the last jump */
     long long tx_spoke;          /* time of the last frame to the device */
     uint8_t tx_last[ESPIQ_HDR_LEN + TX_FRAME_MAX + ESPIQ_PCRC_LEN];    /* the last frame of samples */
@@ -582,7 +583,12 @@ static uint64_t tx_free(const espiq_dev_t *d)
     return d->tx_open && end > s->sent ? end - s->sent : 0;
 }
 
-static bool tx_room(const espiq_dev_t *d) { return !d->tx_open || tx_free(d) > 0; }
+/* Room for a whole frame: in the device every frame takes at least one block, however short it is, so frames cut to the
+ * room left would use up its blocks. While it collects samples the room does not grow. */
+static bool tx_room(const espiq_dev_t *d)
+{
+    return !d->tx_open || tx_free(d) >= (d->tx_st.state == ESPIQ_STATE_PREBUF ? 1u : d->tx_want);
+}
 
 int espiq_tx_start(espiq_dev_t *d, const espiq_tx_start_t *start, uint16_t *status)
 {
@@ -671,6 +677,7 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
     uint32_t done = 0;
     receive(d, 0, tx_ended);                   /* reports that have already arrived */
     while (done < n) {
+        d->tx_want = n - done < frame ? n - done : frame;
         const int r = tx_wait(d, end, tx_room);
         if (r == ESPIQ_E_TIMEOUT) break;
         if (r) return r;
@@ -679,7 +686,7 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
         uint8_t fr[TX_BATCH * (ESPIQ_HDR_LEN + TX_FRAME_BYTES + ESPIQ_PCRC_LEN)];
         _Static_assert(sizeof fr >= sizeof d->tx_last, "one frame over USB bulk");
         size_t m = 0, last = 0;
-        for (int i = 0; i < batch && done < n && tx_free(d); i++) {
+        for (int i = 0; i < batch && done < n && tx_room(d); i++) {
             uint32_t k = frame;
             if (k > n - done) k = n - done;
             if (k > tx_free(d)) k = (uint32_t)tx_free(d);
