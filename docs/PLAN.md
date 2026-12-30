@@ -489,19 +489,22 @@ then profiles one by one as their tests pass.
 
 `app_main` moves with `CONFIG_ESP_MAIN_TASK_AFFINITY_CPU1`; `main.c` stays as it is.
 
-**The way of a sample.** One copy in each direction, because USB needs internal RAM and the reserve for the pauses of
-the host lies in PSRAM:
+**The way of a sample.** The reserve for the pauses of the host lies in PSRAM. USB writes there directly; for reading a
+copy into internal RAM is cheaper (S31 §7):
 
 ```
 RX, native rate   RF-SRAM ─ core 0 packs ─▶ block in PSRAM ─ core 1 copies ─▶ USB
 RX, filtered      RF-SRAM ─ core 0 packs or decimates ─▶ PSRAM ─ core 1 filters ─▶ block ─▶ USB
-TX, native rate   USB ─ core 1 copies ─▶ block in PSRAM ─ core 0 unpacks ─▶ RF-SRAM
+TX, native rate   USB ─▶ block in PSRAM ─ core 0 unpacks ─▶ RF-SRAM
 TX, filtered      USB ─▶ block ─ core 1 interpolates ─▶ PSRAM ─ core 0 unpacks ─▶ RF-SRAM
 ```
 
 **Fits the interfaces that exist.** RX is an `espiq_rx_frames_t` (3.1): `give()` and `take()` pass the blocks between
 the cores, a filter runs in `take()`. TX reads the blocks with `span()` from `feed()`. Loops and snapshots use the
 functions for them.
+
+**A TX frame is one USB transfer.** Its header makes the last packet short, so every frame starts in a new block and its
+payload never moves. A frame that arrives otherwise goes through the ordinary receiver, with a copy.
 
 **Changes in shared code**, each neutral for the other chips and covered by the host tests:
 
@@ -538,8 +541,6 @@ functions for them.
 
 - Step 3: tuning from core 1 while a stream pauses. The PHY library uses ROM data that lies in the RF-SRAM, so the
   rotation has to stand still and the gate be 0 meanwhile (S31 §3.7).
-- Step 4: whether the USB DMA can read PSRAM directly. Then the copy goes, which matters most for TX (40 to 60 % of
-  core 1).
 - Step 6: who filters. Either the generic chain of `espiq_dsp` on core 0, which leaves the vector unit to applications,
   or a FIR with the vector unit on core 1. The first one is preferred if it fits into 16 cycles per word at 20 MSa/s.
   And the lowest native rate that the analog filter protects.

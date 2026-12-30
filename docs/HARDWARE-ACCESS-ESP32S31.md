@@ -352,7 +352,10 @@ serves one half of the ring: A the words 0 to 8191, B 8192 to 16 383. [HW]
     that takes 2000 cycles at most, and `vTaskDelay(1)` on core 1 returns within 2.5 ms.
   - The capture task needs the highest priority, or the tick hands core 0 to another task. USB, its interrupts and
     `esp_timer` (`CONFIG_ESP_TIMER_TASK_AFFINITY_CPU1`, `…_ISR_AFFINITY_CPU1`) belong on core 1.
-  - Load of core 1 at 20 MSa/s: copying for USB 9 %, FM demodulation 55 %. In TX the copying takes 40 to 60 %.
+  - Load of core 1 at 20 MSa/s: copying for USB 9 %, FM demodulation 55 %. In TX nothing is copied (section 7).
+- **The cache functions of ROM and IDF (`esp_cache_msync`) crash during a stream**: they find their table through
+  `0x2f07ffbc` in group B. Use the registers: `CACHE_SYNC_MAP_REG` = 16, `CACHE_SYNC_ADDR_REG`, `CACHE_SYNC_SIZE_REG`,
+  then `CACHE_SYNC_CTRL_REG` = 1 (invalidate) or 4 (write back, twice: erratum), and wait for `CACHE_SYNC_DONE`. [HW]
 - → capability: RX profile `PF_CONTINUOUS` via bank ring, rates as 3.6.
 
 ### 3.8 Path 3: continuous stream (diagnostic bus → GPIO matrix → PARLIO → GDMA)
@@ -595,14 +598,14 @@ while the engine runs, the CPU refills the released group.
    at 20 MSa/s, counted from the start. CPU and engine clock do not drift apart.
 4. Half the overlap after each boundary: change the gate, refill the released group.
 
-- **Live from the PC**: core 0 receives over USB and copies into PSRAM, core 1 unpacks from there and plays. No
+- **Live from the PC**: USB writes into PSRAM (section 7), the other core unpacks from there and plays. No
   underrun, no phase step at the changes. Cycles per half with 64 samples of overlap, worst case:
 
-  | Format | Rate | Unpacking | Time of a half | Copying on core 0 |
-  |---|---|---:|---:|---:|
-  | 10 bits (5 bytes for 2 samples, packed as in 3.7) | 16 MSa/s | 134 000 | 163 840 | 52 % |
-  | 8 bits | 16 MSa/s | 108 000 | 163 840 | 42 % |
-  | 8 bits | 20 MSa/s | 108 000 | 131 072 | 57 % |
+  | Format | Rate | Unpacking | Time of a half |
+  |---|---|---:|---:|
+  | 10 bits (5 bytes for 2 samples, packed as in 3.7) | 16 MSa/s | 134 000 | 163 840 |
+  | 8 bits | 16 MSa/s | 108 000 | 163 840 |
+  | 8 bits | 20 MSa/s | 108 000 | 131 072 |
 
 - **10 bits pay off for weak signals**: a tone 32 dB below full scale has its strongest spurious line at −43 dBc with 10
   bits, at −25 dBc with 8.
@@ -1042,7 +1045,10 @@ on. No recalibration during capture. [Ref]
 | The USB event task must run at a higher priority than the Wi-Fi task, or the ring starves | [Ref] |
 | Calibration and control work (up to ~100 ms) must not run in a USB callback | [Ref] |
 | Over USB the reference concatenates packets; transfer boundaries need not match packet boundaries | [Ref] |
-| Controller DWC2 at `0x20300000`, FIFO 1024 words, buffer DMA works from internal SRAM | [HW] |
+| Controller DWC2 at `0x20300000`, FIFO 1024 words, buffer DMA works from internal SRAM and PSRAM | [HW] |
+| **PC → chip: let the DMA write straight into PSRAM.** 44.4 MB/s, all checksums right; invalidating a block of 16 to 20 KiB takes 1700 to 6900 cycles. Core 1 needs 0.3 % instead of 57 % for copying | [HW] |
+| **Chip → PC: copy into internal SRAM.** The data from PSRAM are right too, but writing back the cache takes 43 000 to 50 000 cycles per block (20 to 30 % of core 1, the copy 10 %) and slows the packing on core 0 down: blocks lost at 20 MSa/s | [HW] |
+| TinyUSB does nothing for the cache on this chip: blocks aligned to 64 bytes, no changed cache lines in them before the transfer, invalidate after it | [HW] |
 
 Budget consequences: 44.8 MB/s carries 20 MSa/s ci8 (2 B/sample) or 16 MSa/s 10-bit packed (2.5 B/sample); 16 MSa/s
 4-byte words (64 MB/s) and 20 MSa/s 10-bit packed (50 MB/s) do not fit.
