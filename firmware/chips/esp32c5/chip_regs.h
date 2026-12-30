@@ -53,6 +53,14 @@
 #define C5_DUMP_MODE_SOURCE_MASK 0x01fe0000u
 #define C5_DUMP_SOURCE_PLAY      (3u << 17)
 #define C5_TX_SCALE_REG          0x600a0c04u
+/* §7.2 analog filter: capacitor codes, 0 is the widest */
+#define C5_ANALOG_HOST           1u
+#define C5_FILTER_BLOCK          0x67u
+#define C5_FILTER_REG_I          6u
+#define C5_FILTER_REG_Q          7u
+#define C5_FILTER_MASK           0x3fu
+#define C5_FILTER_40MHZ          0u
+#define C5_FILTER_24MHZ          40u
 #define C5_TX_IQ_REG             0x600a0c0cu
 #define C5_TX_IQ_MASK            0x00007fffu
 #define C5_TX_IQ_ON              0x00002000u    /* values [5:0] and [12:6]; with bit 14 they have no effect */

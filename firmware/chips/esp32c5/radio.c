@@ -19,10 +19,10 @@ int cmd_parse(char *cmd, char *name, int *argc, char **argv)
     return -1;
 }
 
-/* §6.1: channel plus RX path; ≈ 0.7-1.1 ms. */
-static void prepare_rx(uint32_t mhz)
+/* §6.1: channel plus RX path; ≈ 0.7-1.1 ms. wide: the PHY's 40 MHz mode (§7.2). */
+static void prepare_rx(uint32_t mhz, bool wide)
 {
-    phy_set_chanfreq(mhz, 0);
+    phy_set_chanfreq(mhz, wide);
     phy_stop_tx_tone(1);
     phy_pbus_workmode();
     phy_pbus_xpd_tx_off();
@@ -44,7 +44,7 @@ espiq_err_t c5_init(void)
     esp_phy_test_start_stop(0);
     /* Without the BT modem clock every access to the dump engine waits for a bus timeout (§2.5 step 6). */
     modem_clock_module_enable(PERIPH_BT_MODULE);
-    prepare_rx(2440);
+    prepare_rx(2440, false);
     /* ESPIQ does not use the Wi-Fi MAC, and from esp_phy_rftest_init() on, while its clock runs, single DMA accesses
      * fail: reads return zero, writes are lost (§2.5 step 8). */
     reg_write(C5_MODEM_CLK_CONF1_REG, reg_read(C5_MODEM_CLK_CONF1_REG) & ~C5_MODEM_CLK_WIFIMAC);
@@ -64,6 +64,8 @@ uint32_t c5_set_lo(uint64_t hz, int32_t corr_ppb, uint64_t *actual_hz)
     return mhz;
 }
 
+static uint32_t rx_mhz = 2440;
+static uint8_t normal_i, normal_q;     /* filter codes the PHY has calibrated */
 static int gain_index = C5_GAIN_AGC_INDEX;
 static bool gain_forced;
 
@@ -74,10 +76,35 @@ espiq_err_t c5_tune(uint8_t sid, uint64_t hz, int32_t corr_ppb, uint64_t *actual
     (void)sid;
     const uint32_t mhz = c5_set_lo(hz, corr_ppb, actual_hz);
     const bool streaming = c5_ring_pause();
-    prepare_rx(mhz);
+    rx_mhz = mhz;
+    prepare_rx(mhz, false);
     apply_gain();     /* tuning gives the gain back to the AGC (§7.1) */
     if (streaming) c5_ring_resume();
     return ESPIQ_OK;
+}
+
+/* §7.2 */
+static uint8_t filter_code(uint32_t reg, uint8_t code)
+{
+    const uint8_t old = phy_chip_i2c_readReg(C5_FILTER_BLOCK, C5_ANALOG_HOST, reg);
+    phy_chip_i2c_writeReg(C5_FILTER_BLOCK, C5_ANALOG_HOST, reg, (old & ~C5_FILTER_MASK) | (code & C5_FILTER_MASK));
+    return old;
+}
+
+void c5_filter_wide(uint8_t code)
+{
+    prepare_rx(rx_mhz, true);
+    normal_i = filter_code(C5_FILTER_REG_I, code);
+    normal_q = filter_code(C5_FILTER_REG_Q, code);
+    apply_gain();
+}
+
+void c5_filter_normal(void)
+{
+    prepare_rx(rx_mhz, false);
+    filter_code(C5_FILTER_REG_I, normal_i);
+    filter_code(C5_FILTER_REG_Q, normal_q);
+    apply_gain();
 }
 
 /* §7.1: gain index ≈ 1 dB per step; reported as relative cdB = index × 100. */

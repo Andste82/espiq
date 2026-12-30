@@ -10,6 +10,7 @@
 #include "pack.h"
 #include "phy_private.h"
 
+#define FILTER_SETTLE_US 3000u
 #define SENTINEL 0xa5a0055au   /* bits [31:28] = 10 with this exact I/Q: not a plausible sample */
 
 /* §5.1: the rate code of a native rate, or -1. */
@@ -31,9 +32,15 @@ static espiq_err_t c5_snapshot(const espiq_profile_t *p, uint32_t n, const uint3
      * its end: adctrig itself gives up silently after a timeout. The engine needs a count of at least 2. */
     reg_write(C5_SRAM_OWNER_REG, 0);
     const uint32_t count = n < 2 ? 2 : n;
+    const bool wide = p->native_hz > 20000000u;
+    if (wide) {
+        c5_filter_wide(p->native_hz == 80000000u ? C5_FILTER_40MHZ : C5_FILTER_24MHZ);
+        esp_rom_delay_us(FILTER_SETTLE_US);
+    }
     buf[count - 1] = SENTINEL;
     adctrig(count - 1, 0, 0, (uint32_t)code * 2, 0, 0, 0, 0, 0);
     reg_write(C5_SRAM_OWNER_REG, 0);
+    if (wide) c5_filter_normal();
     __asm__ volatile("fence rw,rw" ::: "memory");
     if (buf[count - 1] == SENTINEL) return ESPIQ_ERR_HW;
     *words = (const uint32_t *)C5_BANK1_UPPER;

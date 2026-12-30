@@ -246,8 +246,8 @@ write. [HW] Ring use of the lower halves (all 128 KiB per bank) is untested [Ope
 - Duration = n / rate + 35…180 µs overhead. All six codes deliver 16 380 words without guard errors. [HW]
 - `adctrig(255, 0, 0, code × 2, …)` is also the cheap way to set clocks, lanes and the rate divider before starting a
   ring by hand. [HW]
-- **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots for profiles 2 and 3 (20 and 80 MSa/s). The level is equal within 0.3
-  dB between the two rates and between ci16 and ci8, in both bands. 16 380 ci16 samples reach the host in ≈ 90 ms
+- **ESPIQ** (`chips/esp32c5/rx.c`) uses snapshots for profiles 2, 8 and 3 (20, 40 and 80 MSa/s). The level is equal within
+  0.6 dB between the rates and between ci16 and ci8, in both bands. 16 380 ci16 samples reach the host in ≈ 90 ms
   including the settings. Wi-Fi bursts can saturate a snapshot at 2440 MHz and gain 76. [HW]
 
 ### 3.4 Starting a ring
@@ -374,9 +374,12 @@ phy_pbus_xpd_rx_on(1);
 phy_set_rxclk_en(1);
 ```
 
-- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. Tested RX frequencies: 2437, 2440, 5240, 5500 MHz. [HW]
-- Lock range: 2140/2150–2716 and 4734–5900 MHz according to `zsdr`, reception at 2200–2650 and 5180–5800 MHz according
-  to `esp-sdr` [Ref]. Not verified on the board [Open].
+- `phy_set_chanfreq` takes MHz and retunes on 2.4 and 5 GHz. [HW]
+- **The PLL reaches 2095 to 2690 and 4740 to 6330 MHz**, other chips a bit more or less (2140/2150–2716 MHz according to
+  `zsdr` [Ref]). ESPIQ offers 2120–2680 and 4760–6280 MHz for RX. Checked every 40 or 80 MHz with the harmonics of the
+  crystal, which are received at every multiple of 40 MHz: each arrived within 0.4 kHz of its place. [HW]
+- The analog register `0x63:11` (host 1) holds the capacitor code of the PLL: `0xff` at the lower end of its range, 0 at
+  the upper one. [HW]
 - `phy_set_chanfreq` sets the band flag (`phy_param[42]`) and runs the calibration of the band (`phy_band_change`) [RE].
 - Retune time on the chip: ≈ 0.7–1.1 ms per `prepare_rx`, the first call 1.3 ms, 0.9 ms after TX playback. [HW]
 - After any TX command, run `prepare_rx` again before receiving. [HW]
@@ -450,12 +453,35 @@ fixed gain. → capability: rx gain index, ≈ 1 dB steps, manual or AGC.
 
 ### 7.2 Bandwidth
 
-Analog channel filter: adjustable according to the reference [Ref]: two PHY channel modes (`phy_set_chanfreq(mhz,
-mode)`: mode 0 ≈ 11–23 MHz, mode 1 ≈ 24–48 MHz; changing the mode needs a full RX preparation) and a 6-bit capacitor
-code in analog I²C block `0x67`, host 1, registers 6 and 7 bits `[5:0]` (both written alike). Not verified on the board:
-ESPIQ uses mode 0 with the PHY's default code. With that default the filter dampens ±10 MHz by ≈ 4 dB and ±20 MHz by ≥
-29 dB (section 5.2). The curve of the default setting, measured with 80 MSa/s snapshots, so without folding (worst value
-of both signs and of 2440 and 5500 MHz): [HW]
+Two settings decide: the mode of `phy_set_chanfreq(mhz, mode)`, 0 for 20 MHz and 1 for 40 MHz channels, and a 6-bit
+capacitor code in the analog block `0x67`, host 1, registers 6 (I) and 7 (Q), bits `[5:0]`. [HW]
+
+- The PHY writes the codes once at its start, here `0x0e` and `0x0f`. A retune leaves them alone, so read them before
+  a change and write them back. [HW]
+- In mode 0 the code can only make the filter narrower: with code 0 it is still 4 dB down at ±12 MHz and 12 dB at ±15.
+  [HW]
+- Changing the mode needs the whole sequence of 6.1. ESPIQ switches to mode 1 only for a snapshot, waits 3 ms, and
+  switches back. [HW]
+
+Mode 1, level against ±1.5 MHz, from the noise at 2590 and 5410 MHz (the better of both, since the noise floor hides
+the rest): [HW]
+
+| Code | ±10 MHz | ±12 | ±15 | ±18 | ±20 | ±22 | ±25 | ±30 |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 0 dB | −1 | −1 | −2 | −2 | −3 | −6 | −14 |
+| 8 | 0 | −1 | −1 | −2 | −4 | −6 | −11 | −20 |
+| 16 | 0 | −1 | −1 | −5 | −8 | −11 | −16 | −24 |
+| 24 | 0 | −1 | −3 | −9 | −12 | −15 | −20 | −26 |
+| 40 | 0 | −3 | −8 | −15 | −19 | −21 | −24 | −28 |
+
+| Snapshot | Mode, code | Usable, level at its edge | Folds into it |
+|---|---|---|---|
+| 80 MSa/s | 1, 0 | ±20 MHz, −2.5 dB | ≤ −24 dB, limited by the noise |
+| 40 MSa/s | 1, 40 | ±12 MHz, −2 dB | ≤ −24 dB, limited by the noise |
+| 20 MSa/s | 0, default | ±8 MHz, −1.3 dB | ≤ −10 dB |
+
+All [HW]. Streams use mode 0 with the default code, measured with 80 MSa/s snapshots, so without folding (worst value of
+both signs and of 2440 and 5500 MHz): [HW]
 
 | Offset (MHz) | ±4 | ±6 | ±8 | ±10 | ±12 | ±14 | ±16 | ±18 | ±20 | ≥ ±24 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -1020,8 +1046,8 @@ then receives up to 928 kB/s.
 | 6: 416.7 kSa/s ci8 | 91 % |
 | 7: 208.3 kSa/s ci16 | 72 % |
 
-Profiles 2 (20 MSa/s) and 3 (80 MSa/s) are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played at
-40 MSa/s, because the engine has no lower rate.
+Profiles 2, 8 and 3 (20, 40 and 80 MSa/s) are loops (10.4). The 20 MSa/s loop is doubled once by a halfband and played
+at 40 MSa/s, because the engine has no lower rate.
 
 | Relative to a tone at −14 dB | 2440 MHz | 5240 MHz |
 |---|---|---|
@@ -1135,7 +1161,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 
 | Capability | C5 value | Basis |
 |---|---|---|
-| RX frequency range | 2.4 GHz and 5 GHz bands; verified 2437, 2440, 5240, 5500 MHz; full lock range [Open] | §6.1 [HW] |
+| RX frequency range | 2120 to 2680 and 4760 to 6280 MHz | §6.1 [HW] |
 | TX frequency range | the bands of RX; verified 2402–2482 and 5155–5240, 5745, 5865 MHz | §10.6 [HW] |
 | Tuning step | 1 kHz (int16 kHz offset, ±32 767 kHz), RX and TX | §6.2 [HW] |
 | Retune time | ≈ 0.7–1.3 ms; during a stream ≤ 3.3 ms of samples lost | §6.1, §8.9 [HW] |
@@ -1146,7 +1172,7 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 | RX output to host | 78.1 kSa/s ci16 with halfbands (default, alias rejection 38.5 dB, 62.5 kHz usable) or 156 kSa/s ci8 with `hbf23` (≈ 30 dB, 96 kHz usable); up to 416.7 kSa/s ci8 (≈ 30 dB, 250 kHz usable) or 208.3 kSa/s ci16 (≈ 30 dB, 128 kHz usable); 125 kSa/s ci16 from 4 MSa/s (aliasing) | §8.6, §8.9 [HW] |
 | RX output bit depth | ci16 (raw × 32) or ci8 (shift 7, ≤ 0.1 dB loss) | §7.4 [HW] |
 | RX gain | index ≈ 1 dB/step, manual (`phy_force_rx_gain`) or AGC; per-sample gain bits | §7.1 [HW] |
-| RX analog bandwidth | default (mode 0): −4 dB at ±10 MHz, ≤ −29 dB at ±20 MHz [HW]; adjustable 11–48 MHz per reference, untested [Ref] | §5.2, §7.2 |
+| RX analog bandwidth | ±10 MHz at −4 dB by default, up to ±20 MHz at −2.5 dB [HW] | §5.2, §7.2 |
 | TX loop buffer | ≤ 16 383 samples (15 678 in bank 2), 80 or 40 MSa/s | §10.4 [HW] |
 | TX continuous stream | from the host ≤ 208.3 kSa/s ci16 / ≤ 416.7 kSa/s ci8, output at 40 MSa/s | §10.9 [HW] |
 | TX level control | digital amplitude only; linear below ≈ 150/511; backoff ineffective; absolute power unknown | §10.5 [HW] |
@@ -1181,10 +1207,10 @@ Measured or worked out, and not worth another try unless the reason changes. Bud
 
 1. Meaning of sample bits `[31:28]`. (4.1)
 2. Ring and playback in the lower 64 KiB halves; use of the full 128 KiB per bank for RX. (3.2)
-3. PLL lock range on both bands; sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
+3. Sub-kHz tuning by writing SDM values; settling time after a retune; DC and gain
    calibration validity at large offsets. (6)
 4. Sensitivity and absolute RX level; absolute TX power in dBm. (7.3, 10.5)
-5. Narrower analog filter settings, which could make lower input rates usable. (7.2)
+5. Lower input rates for streams with a narrower analog filter. (7.2)
 6. Whether `malloc` is safe while the dump engine runs. (2.6)
 7. Why the Wi-Fi MAC clock disturbs DMA. (2.5)
 8. TX: meaning of bits 14 and 16 of `0x600a900c`; whether `0x10600` really sums both banks (and whether the level tables
