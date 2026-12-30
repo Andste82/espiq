@@ -90,9 +90,11 @@ static espiq_err_t s31_snapshot(const espiq_profile_t *p, uint32_t n, const uint
 
 /* ---------- continuous streams (§3.7) ---------- */
 
+#define FRAMES_PER_S  100u     /* at least: a full block would take up to 0.4 s with a filter */
 #define LOOP_LIMIT_CYCLES (3u * ESPIQ_CYCLES_PER_MS)       /* the loop reacts within one half, 0.5 ms, plus settling */
 
 s31_rx_cfg_t s31_rx_cfg;
+espiq_rx_chain_t s31_rx_chain;
 espiq_spsc_t s31_rx_empty, s31_rx_full;
 volatile bool s31_rx_end, s31_rx_failed;
 volatile uint32_t s31_rx_holds, s31_rx_paused, s31_rx_overruns;
@@ -102,12 +104,19 @@ static void *empty_slots[S31_RX_EMPTY], *full_slots[S31_RX_FULL];
 static espiq_err_t rx_start(const espiq_profile_t *p, const espiq_rx_frames_cfg_t *cfg)
 {
     if (s31_core0_busy()) return ESPIQ_ERR_STATE;
-    if (cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF || !s31_set_rate(p->native_hz))
-        return ESPIQ_ERR_NOT_SUPPORTED;
+    const espiq_rx_chain_cfg_t chain = {.r1 = p->r1, .r2_log2 = p->r2_log2, .halfbands = p->halfbands, .mirrored = true,
+                                        .format = cfg->format};
+    const uint32_t soon = p->rate_num / p->rate_den / FRAMES_PER_S;
+    if (p->r1 ? !espiq_rx_chain_init(&s31_rx_chain, &chain)
+              : cfg->format != ESPIQ_FMT_CI8 || cfg->frame_samples != S31_HALF) return ESPIQ_ERR_NOT_SUPPORTED;
+    if (!s31_set_rate(p->native_hz)) return ESPIQ_ERR_NOT_SUPPORTED;
     s31_filter_for(p->native_hz);
     esp_rom_delay_us(S31_SETTLE_US);
     s31_rx_cfg = (s31_rx_cfg_t){.ctrl = reset_ctrl | S31_DUMP_RING | 2u * S31_HALF, .mode = reg_read(S31_DUMP_MODE_REG),
-                                .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz};
+                                .cycles = ESPIQ_CYCLES_PER_MS * 1000u / p->native_hz,
+                                .decimation = p->r1 ? espiq_rx_decimation(&chain) : 1u,
+                                .frame = soon < cfg->frame_samples ? soon : cfg->frame_samples,
+                                .bytes = cfg->format == ESPIQ_FMT_CI8 ? 2u : 4u};
     espiq_spsc_init(&s31_rx_empty, empty_slots, S31_RX_EMPTY);
     espiq_spsc_init(&s31_rx_full, full_slots, S31_RX_FULL);
     s31_rx_holds = s31_rx_paused = s31_rx_overruns = 0;
