@@ -49,7 +49,7 @@ The chip documents are the specification; this table only decides the order.
 | Chip | Basis | RX continuous | TX | Tier |
 |---|---|---|---|---|
 | **ESP32-C5** | [HW], `HARDWARE-ACCESS-ESP32C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
-| ESP32-S3 | [Ref], document to be written | ring + FIR on core 1 [Ref] | playback reported working by two references, as not radiating by a third (`ESP32SDR`: the engine signals "done", nothing is sent); to verify | A (TX conditional) |
+| ESP32-S3 | [Ref+M], `HARDWARE-ACCESS-ESP32S3.md`; nothing measured on our own board yet | ring over three banks + filter on core 1 (S3 §3.3, §8) | loop, and stream by changing the bank (S3 §10); to verify first (S3 §13.2) | A |
 | ESP32-S31 | [HW], `HARDWARE-ACCESS-ESP32S31.md` | bank ring (S31 §3.7), PARLIO in the backlog (10.2) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [HW] (S31 §5.5) | A (performance) |
 | ESP32-C6 | [HW], `HARDWARE-ACCESS-ESP32C6.md` | IQ estimator as the first filter stage (C6 §8); the ring is too fast for the CPU | loop; stream through the DC register or by playback with rotation (C6 §10) | B |
 | ESP32-C61 | [Ref], document to be written | ring [Ref] | [Open] | B |

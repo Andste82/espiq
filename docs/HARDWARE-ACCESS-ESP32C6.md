@@ -3,7 +3,8 @@
 How the radio of the ESP32-C6 has to be used for IQ receive and transmit, and why. This file covers registers, bring-up,
 limits and measured performance. It does not cover the host protocol (`PROTOCOL.md`) or how the firmware is built
 (`PLAN.md`). Where a fact sets a device capability, it says so in one phrase (→ capability: …). "C5 §n" points to
-`HARDWARE-ACCESS-ESP32C5.md`, whose dump engine is closely related. ESPIQ does not support this chip yet.
+`HARDWARE-ACCESS-ESP32C5.md`, whose dump engine is closely related. The code is in
+`firmware/chips/esp32c6/`.
 
 | Tag | Meaning |
 |---|---|
