@@ -24,7 +24,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 | **Bandwidth** | to 250 kHz | to 240 kHz | to 13 MHz | to 293 kHz |
 | **Snapshots, loops** | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s, loops to 4 MSa/s |
 | **Connection** | USB or UART | USB or UART | USB High-Speed or Full-Speed | UART |
-| **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 16 MB flash, PSRAM | 4 MB flash |
+| **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 4 MB flash, PSRAM | 4 MB flash |
 | **Details** | [C5](docs/HARDWARE-ACCESS-ESP32C5.md) | [C6](docs/HARDWARE-ACCESS-ESP32C6.md) | [S31](docs/HARDWARE-ACCESS-ESP32S31.md) | [ESP32](docs/HARDWARE-ACCESS-ESP32.md) |
 
 Every chip receives and transmits, one at a time, and tunes in steps of 1 kHz. A stream runs without gaps for as long as
