@@ -8,7 +8,7 @@ endif()
 if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_pre.cmake")
   message(FATAL_ERROR "no chip directory for ${IDF_TARGET}")
 endif()
-set(PROJECT_VER "0.2.0")
+set(PROJECT_VER "0.3.0")
 include("${CMAKE_CURRENT_LIST_DIR}/chips/${IDF_TARGET}/chip_pre.cmake")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(ESPIQ_TRANSPORT "${ESPIQ_TRANSPORT}")   # from chip_pre.cmake, for components/espiq_transport
