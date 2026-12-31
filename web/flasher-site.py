@@ -38,6 +38,21 @@ def add_esptool(site: Path) -> None:
             (site / target).write_bytes(archive.extractfile(source).read())
 
 
+def add_versions(site: Path) -> None:
+    """Gives every version of a script its own address, so browsers never mix
+    a new page with old scripts from their cache."""
+    # The address of esptool.js has to be in flasher.js before that gets its own.
+    for script, user in [
+        ("esptool.js", "flasher.js"),
+        ("flasher.js", "index.html"),
+    ]:
+        version = hashlib.sha256((site / script).read_bytes()).hexdigest()[:12]
+        text = (site / user).read_text()
+        if text.count(f'{script}"') != 1:
+            raise SystemExit(f"{user} has to load {script} exactly once")
+        (site / user).write_text(text.replace(f'{script}"', f'{script}?v={version}"'))
+
+
 def describe(image: Path) -> dict:
     """What the page has to know about an image. Flash size and PSRAM are options of the build."""
     chip = image.stem.rpartition("-")[2]
@@ -84,6 +99,7 @@ def main() -> None:
         shutil.rmtree(site)
     shutil.copytree(ROOT / "web/flasher", site)
     add_esptool(site)
+    add_versions(site)
     channels = {
         channel: add_firmware(site, channel, Path(given[0]), given[1])
         for channel in ["release", "nightly"]
