@@ -52,6 +52,18 @@ struct Reach {
 }
 
 impl Reach {
+    /// What one tuning sees on each side, and the hole. The grid moves a
+    /// tuning by half a step at most: so much less.
+    fn sides(&self) -> (f64, f64) {
+        (self.half - GRID, self.hole + GRID)
+    }
+
+    /// Whether two tunings can see the holes of each other.
+    fn is_wide(&self) -> bool {
+        let (half, hole) = self.sides();
+        half - hole > 2.0 * hole
+    }
+
     fn on_grid(&self, hz: f64) -> f64 {
         let (lowest, highest) = self.band;
         ((hz / GRID).round() * GRID).max(lowest).min(highest)
@@ -60,11 +72,10 @@ impl Reach {
     /// The tunings, so that everything in the span is outside the hole of
     /// one; `None` if a part cannot be reached.
     fn plan(&self, (start, stop): (f64, f64)) -> Option<Vec<f64>> {
-        // The grid moves a tuning by half a step at most: so much less.
-        let (half, hole) = (self.half - GRID, self.hole + GRID);
+        let (half, hole) = self.sides();
         let (lowest, highest) = self.band;
         let apart = half - hole;
-        if apart <= 2.0 * hole {
+        if !self.is_wide() {
             return None;
         }
         let mut out = Vec::new();
@@ -149,6 +160,18 @@ impl Sweep {
         };
         let most = profile.max_samples.unwrap_or(0);
         let rate = profile.rate.hz();
+        // The band with the middle of the span, or the nearest one.
+        let middle = config.span.map_or(0.0, |(a, b)| f64::midpoint(a, b));
+        let bands = caps.bands.iter().map(|(lo, hi)| (*lo as f64, *hi as f64));
+        let off = |b: &(f64, f64)| (b.0 - middle).max(middle - b.1).max(0.0);
+        let Some(band) = bands.min_by(|a, b| off(a).total_cmp(&off(b))) else {
+            return Err(Error::Unsupported("the device has no band".to_owned()));
+        };
+        let reach = |size: u32| Reach {
+            half: f64::from(profile.bandwidth) / 2.0,
+            hole: HOLE_HZ.max(HOLE_VALUES * rate / f64::from(size)),
+            band,
+        };
         let mut size = SHORTEST;
         while size <= most && rate / f64::from(size) > config.resolution * 1.0001 {
             size *= 2;
@@ -159,19 +182,12 @@ impl Sweep {
                 profile.id, config.resolution
             ));
         }
+        // Wide values make a wide hole.
+        while !reach(size).is_wide() && size * 2 <= most {
+            size *= 2;
+        }
         let width = rate / f64::from(size);
-        // The band with the middle of the span, or the nearest one.
-        let middle = config.span.map_or(0.0, |(a, b)| f64::midpoint(a, b));
-        let bands = caps.bands.iter().map(|(lo, hi)| (*lo as f64, *hi as f64));
-        let off = |b: &(f64, f64)| (b.0 - middle).max(middle - b.1).max(0.0);
-        let Some(band) = bands.min_by(|a, b| off(a).total_cmp(&off(b))) else {
-            return Err(Error::Unsupported("the device has no band".to_owned()));
-        };
-        let reach = Reach {
-            half: f64::from(profile.bandwidth) / 2.0,
-            hole: HOLE_HZ.max(HOLE_VALUES * width),
-            band,
-        };
+        let reach = reach(size);
         let edge = reach.half - 2.0 * GRID;
         let all = (band.0 - edge, band.1 + edge);
         let (start, stop) = config.span.unwrap_or(all);

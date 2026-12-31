@@ -238,6 +238,25 @@ impl Device {
         Ok(())
     }
 
+    /// Sends the settings of a direction again: a device that has restarted
+    /// lost them.
+    fn restore(&mut self, dir: Direction) -> Result<()> {
+        let now = self.settings(dir);
+        let gain = self.capabilities(dir).gain;
+        let mut items = Vec::new();
+        Change {
+            frequency: Some(now.frequency),
+            profile: Some(now.profile),
+            format: Some(now.format),
+            gain: gain.filter(|_| !now.agc).map(|_| now.gain),
+            agc: gain.map(|_| now.agc),
+        }
+        .items(dir, &mut items);
+        let ppb = self.correction.to_le_bytes();
+        put_item(&mut items, key::FREQ_CORR, wire::SCOPE_DEVICE, &ppb);
+        self.send(&items)
+    }
+
     /// What the device says about itself.
     pub fn info(&self) -> &DeviceInfo {
         &self.info
@@ -433,7 +452,8 @@ impl Device {
     }
 
     /// Takes `samples` samples at once with a snapshot profile and waits for
-    /// them. If the line loses some, it takes new ones, a few times.
+    /// them. If the line loses some, or the device restarts, it takes new
+    /// ones, a few times.
     ///
     /// # Errors
     /// `InvalidState` if a stream runs, `InvalidArgument` for a continuous
@@ -443,7 +463,11 @@ impl Device {
         let (p, format) = self.mode(Direction::Rx, false)?;
         self.check_length(&p, format, samples)?;
         let count = u64::from(samples);
-        for _ in 0..TRIES {
+        let frequency = self.settings(Direction::Rx).frequency;
+        for again in 0..TRIES {
+            if again > 0 {
+                self.restore(Direction::Rx)?;
+            }
             let generation = self.begin_rx(&p, format, count)?;
             let started = Instant::now();
             let ended = self.conn.pump_while(|st| {
@@ -459,7 +483,9 @@ impl Device {
                     st.clear();
                     return Err(Error::Device("the receiver failed".to_owned()));
                 }
-                let data = st.rx.as_mut().and_then(|r| r.whole(count));
+                // Another frequency: the device restarted before `START`.
+                let own = |r: &&mut RxRun| r.index.freq == Some(frequency);
+                let data = st.rx.as_mut().filter(own).and_then(|r| r.whole(count));
                 if data.is_some() {
                     st.clear();
                 }
@@ -470,14 +496,14 @@ impl Device {
                     data,
                     format,
                     rate: p.rate,
-                    frequency: self.settings(Direction::Rx).frequency,
+                    frequency,
                 });
             }
             ended?;
             end_stream(&self.conn, generation);
         }
         Err(Error::Io(format!(
-            "no complete snapshot in {TRIES} tries: the line loses too much"
+            "no complete snapshot in {TRIES} tries: the line loses too much, or the device restarts"
         )))
     }
 
@@ -562,7 +588,10 @@ impl Device {
                 "the length of a loop is a multiple of 4 samples".to_owned(),
             ));
         }
-        for _ in 0..TRIES {
+        for again in 0..TRIES {
+            if again > 0 {
+                self.restore(Direction::Tx)?;
+            }
             let tag = self.prepare()?;
             let (longest, checked, _) = self.tx_link()?;
             let generation = {
