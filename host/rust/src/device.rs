@@ -463,11 +463,11 @@ impl Device {
         let (p, format) = self.mode(Direction::Rx, false)?;
         self.check_length(&p, format, samples)?;
         let count = u64::from(samples);
-        let frequency = self.settings(Direction::Rx).frequency;
         for again in 0..TRIES {
             if again > 0 {
                 self.restore(Direction::Rx)?;
             }
+            let frequency = self.settings(Direction::Rx).frequency;
             let generation = self.begin_rx(&p, format, count)?;
             let started = Instant::now();
             let ended = self.conn.pump_while(|st| {

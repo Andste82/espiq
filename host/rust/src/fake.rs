@@ -206,7 +206,11 @@ impl Fake {
                     }
                 }
                 for i in wire::items(args) {
-                    if matches!(i.key, key::GAIN | key::FREQ | key::FREQ_CORR) {
+                    if i.key == key::FREQ && i.scope == 0 {
+                        // It rounds, each time a little.
+                        self.freq -= 2;
+                        put_item(&mut result, i.key, 0, &self.freq.to_le_bytes());
+                    } else if matches!(i.key, key::GAIN | key::FREQ | key::FREQ_CORR) {
                         put_item(&mut result, i.key, i.scope, i.value);
                     }
                 }
