@@ -10,6 +10,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 - **Firmware** for the ESP32, with filtering and decimation on the chip
 - **`espiq`**, a command line tool to receive into and transmit from files
 - **`libespiq`**, a small C library
+- **[Rust driver](host/rust)** with everything the protocol offers
 - **SoapySDR driver** for existing SDR software
 - **One protocol for all chips.** The device tells the host what it can do, so host software doesn't need to know the
   chip. See [`PROTOCOL.md`](docs/PROTOCOL.md).
@@ -134,7 +135,8 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 ## License
 
 GPL-3.0-or-later, with an [exception](LICENSE-EXCEPTION.md) for Espressif's binary radio libraries. The protocol
-test vectors in [`tests/vectors`](tests/vectors) are free of any conditions (CC0-1.0).
+test vectors in [`tests/vectors`](tests/vectors) are free of any conditions (CC0-1.0), and the Rust driver in
+[`host/rust`](host/rust) is MIT or Apache-2.0, at your choice.
 
 ## Thanks
 

@@ -31,6 +31,7 @@ host/
   libespiq/           C library
   cli/                the espiq tool
   soapy/              SoapySDR driver
+  rust/               Rust driver, on its own (no libespiq), MIT or Apache-2.0
 tests/
   host/               unit tests, no hardware needed
   link/               libespiq with a simulated device, no hardware needed
@@ -89,7 +90,15 @@ ninja -C build/host
 ctest --test-dir build/host
 ```
 
-The test of the host library is part of the host build: `ctest --test-dir build/hostside`.
+The test of the host library is part of the host build: `ctest --test-dir build/hostside`. The Rust driver, in
+`host/rust`:
+
+```bash
+cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings && cargo test
+```
+
+A change of the protocol or a new feature goes into `libespiq` and the Rust driver together. Don't copy GPL code into
+`host/rust`.
 
 The scripts in `tests/hw` need a device, and most of them a HackRF. How to run each one is written at its top. Some of
 them transmit: use the lowest level that works, over a short distance or into a load.

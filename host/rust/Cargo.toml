@@ -1,0 +1,32 @@
+[package]
+name = "espiq"
+description = "Driver for ESP32 boards with the ESPIQ firmware: receive and transmit IQ samples over USB or a serial port."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Andste82/espiq"
+readme = "README.md"
+
+[features]
+default = ["usb"]
+# Devices on USB bulk (High-Speed), over nusb (pure Rust; no libusb).
+usb = ["dep:nusb"]
+# Tests that need a device (tests/hardware.rs)
+hw-tests = []
+
+[dependencies]
+nusb = { version = "0.2", optional = true }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+indexing_slicing = "deny"
+
+[workspace]
