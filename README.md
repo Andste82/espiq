@@ -16,27 +16,53 @@ Espressif doesn't document this part of the chip. How it works is written down i
 
 ## Supported chips
 
-| | ESP32-C5 | ESP32-C6 | ESP32 |
-|---|---|---|---|
-| **Bands** | 2.4 GHz (2.12–2.68 GHz), 5 GHz (4.76–6.28 GHz) | 2.4 GHz (1.84–2.88 GHz) | 2.4 GHz |
-| **Receive** | stream, snapshot | stream, snapshot | stream, snapshot |
-| **Transmit** | stream, loop | stream, loop | stream, loop |
-| **Stream rate** | 21 / 42 / 63 / 83 / 125 / 167 / 208 / 250 / 333 / 417 kSa/s | 21 / 42 / 63 / 83 / 125 / 167 / 208 / 250 / 333 / 400 kSa/s; TX also 417 kSa/s | 21 / 42 kSa/s; at 2 Mbaud¹ also 63 / 83 kSa/s, at 3 Mbaud¹ 125 kSa/s, at 4 Mbaud¹ 167 kSa/s, at 6 Mbaud¹ 250 kSa/s, at 8 Mbaud¹ 333 kSa/s |
-| **Stream bandwidth** | RX 17–250 kHz, TX 17–333 kHz | RX 17–240 kHz, TX 17–333 kHz | RX 18–38 kHz, TX 20–40 kHz; at 2 Mbaud¹ up to 78 and 79 kHz, at 3 Mbaud¹ 116 and 119 kHz, at 8 Mbaud¹ 293 and 307 kHz |
-| **Snapshot, loop** | 20 / 40 / 80 MSa/s, snapshot 16–40 MHz bandwidth | snapshot 16 / 40 / 80 MSa/s, 8–40 MHz bandwidth; loop 40 / 80 MSa/s | snapshot 16 / 40 / 80 MSa/s, 10–32 MHz bandwidth; loop 1 / 4 MSa/s |
-| **Snapshot length** | 16,380 samples | 16,380 samples | 16,380 samples |
-| **Loop length** | 7,680 samples at 20 MSa/s, 15,360 at 40 and 80 MSa/s | 16,383 samples | 8,192 samples |
-| **Format** | 8 or 16 bit IQ (10 bit ADC), from 250 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), from 250 kSa/s 8 bit only | 8 or 16 bit IQ (10 bit ADC), the fastest rates 8 bit only |
-| **Tuning step** | 1 kHz | 1 kHz | 1 kHz |
-| **Duplex** | half | half | half |
-| **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 4 MB flash |
-| **Interface** | USB (Full Speed, built into the chip), or UART¹ to 6 Mbaud | USB (Full Speed, built into the chip), or UART¹ to 4 Mbaud | UART through the USB bridge of the board |
-| **Throughput** | about 0.8 MB/s each way | about 0.8 MB/s each way | 0.09 MB/s each way, 0.2 MB/s at 2 Mbaud¹, 0.3 MB/s at 3 Mbaud¹, 0.6 MB/s at 8 Mbaud¹, 1 MB/s at 12 Mbaud¹ |
-| **Details** | [`HARDWARE-ACCESS-ESP32C5.md`](docs/HARDWARE-ACCESS-ESP32C5.md) | [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) |
+| | ESP32-C5 | ESP32-C6 | ESP32-S31 | ESP32 |
+|---|---|---|---|---|
+| **Bands** | 2.12–2.68 GHz, 4.76–6.28 GHz | 1.84–2.88 GHz | 2.18–2.91 GHz | 2.4 GHz |
+| **Streams** | to 417 kSa/s | to 400 kSa/s | to 20 MSa/s | to 333 kSa/s |
+| **Bandwidth** | to 250 kHz | to 240 kHz | to 13 MHz | to 293 kHz |
+| **Snapshots, loops** | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s, loops to 4 MSa/s |
+| **Connection** | USB or UART | USB or UART | USB High-Speed or Full-Speed | UART |
+| **Board needs** | 4 MB flash, PSRAM | 4 MB flash | 16 MB flash, PSRAM | 4 MB flash |
+| **Details** | [C5](docs/HARDWARE-ACCESS-ESP32C5.md) | [C6](docs/HARDWARE-ACCESS-ESP32C6.md) | [S31](docs/HARDWARE-ACCESS-ESP32S31.md) | [ESP32](docs/HARDWARE-ACCESS-ESP32.md) |
 
-¹ Depends on the USB bridge of the board: a CP2102 does 921,600 baud, a CH340 2 Mbaud (TX then up to 62.5 kSa/s), a
-CH9102 4 Mbaud, an FT232R 3 Mbaud, an FT232H 8 Mbaud, with flow control 12. The host tools pick the highest rate that
-works. On a board with a slow bridge you can connect a faster one, at 3.3 V: its RX to GPIO17, its TX to GPIO16, and
+Every chip receives and transmits, one at a time, and tunes in steps of 1 kHz. A stream runs without gaps for as long as
+you like, a snapshot is a short recording, and a loop repeats a short signal. Samples have 8 or 16 bits, from a 10-bit
+converter. `espiq caps` lists exactly what your device can do.
+
+### Stream rates
+
+All chips share these rates. How far up they go depends on the connection:
+
+| Connection | kSa/s |
+|---|---|
+| UART, 921,600 baud | 21, 42 |
+| 2 Mbaud | also 63, 83 |
+| 3 Mbaud | also 125 |
+| 4 Mbaud | also 167 |
+| 6 Mbaud | also 250 |
+| 8 Mbaud, USB Full-Speed | also 333 |
+
+The fastest rates of a connection have 8 bits only. Over USB the C5 and C6 also have 208 kSa/s and 417 or 400 kSa/s.
+
+**The ESP32-S31 on USB High-Speed** has all of them with 16 bits, and 1.25, 2.5, 5 and 10 MSa/s as well. Beyond that
+there are 16 MSa/s with 8 or 10 bits and 20 MSa/s with 8 bits. At 16 MSa/s a signal 4 MHz
+from the centre leaves images 18 dB below it in the received spectrum; 10 and 20 MSa/s are free of them.
+
+### UART
+
+The host tools pick the highest rate that works. It depends on the USB bridge of the board, and the
+ESP32-C5 goes up to 6 Mbaud, the ESP32-C6 up to 4:
+
+| Bridge | Highest rate |
+|---|---|
+| CP2102 | 921,600 baud |
+| CH340 | 2 Mbaud |
+| FT232R | 3 Mbaud |
+| CH9102 | 4 Mbaud |
+| FT232H | 8 Mbaud, 12 with flow control |
+
+On an ESP32 board with a slow bridge you can connect a faster one, at 3.3 V: its RX to GPIO17, its TX to GPIO16, and
 GND. For the flow control of an FT232H also connect its RTS (AD2) to GPIO4 and its CTS (AD3) to GND. The same firmware
 uses whichever one you open.
 
@@ -53,6 +79,9 @@ esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.2.0-esp32c6.bin
 esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.2.0-esp32.bin
 ```
 
+The ESP32-S31 is not in release 0.2.0, which also has other stream rates than listed above. For both, build the firmware
+yourself (see below).
+
 **2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, `libsoapysdr-dev` if you want the
 SoapySDR driver, and `libusb-1.0-0-dev` for devices on USB High-Speed (ESP32-S31).
 
@@ -62,8 +91,8 @@ cd espiq
 cmake -S host -B build/hostside -G Ninja
 ninja -C build/hostside
 
-# one second at 2440 MHz
-build/hostside/espiq info
+# what the device can do, then one recording at 2440 MHz
+build/hostside/espiq caps
 build/hostside/espiq rx -f 2440e6 -n 83333 -o capture.iq
 
 # spectrum of 2400 to 2483.5 MHz, one line per sweep in the format of hackrf_sweep
@@ -78,7 +107,8 @@ SOAPY_SDR_PLUGIN_PATH=$PWD/build/hostside/soapy SoapySDRUtil --find="driver=espi
 
 ## Building the firmware
 
-You need ESP-IDF 6.1. For the other chips use the preset `esp32c6` or `esp32`.
+You need ESP-IDF 6.1. For the other chips use the preset `esp32c6`, `esp32s31` or `esp32`. The ESP32-S31 board has two
+USB sockets: flash it through the one for USB-Serial/JTAG, use the High-Speed one for the fast streams.
 
 ```sh
 . $IDF_PATH/export.sh
