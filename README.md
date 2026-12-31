@@ -18,7 +18,7 @@ Espressif doesn't document this part of the chip. How it works is written down i
 
 | | ESP32-C5 | ESP32-C6 | ESP32-S31 | ESP32 |
 |---|---|---|---|---|
-| **Bands** | 2.12–2.68 GHz, 4.76–6.28 GHz | 1.84–2.88 GHz | 2.18–2.91 GHz | 2.402–2.484 GHz, TX to 2.480 GHz |
+| **Bands** | 2.12–2.68 GHz, 4.76–6.28 GHz | 1.84–2.88 GHz | 2.18–2.91 GHz | 2.18–2.88 GHz |
 | **Streams** | to 417 kSa/s | to 400 kSa/s | to 20 MSa/s | to 333 kSa/s |
 | **Bandwidth** | to 250 kHz | to 240 kHz | to 13 MHz | to 293 kHz |
 | **Snapshots, loops** | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s | to 80 MSa/s, loops to 4 MSa/s |

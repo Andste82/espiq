@@ -15,8 +15,9 @@
 /* ---------- RX ---------- */
 
 /* §6. The receiver has a spur at 2440 MHz. */
+/* §6: what the PLL reaches, with a margin */
 static const espiq_band_t rx_bands[] = {
-    {.min_hz = 2402000000ull, .max_hz = 2484000000ull, .default_hz = 2441000000ull, .step_hz = 1000},
+    {.min_hz = 2180000000ull, .max_hz = 2880000000ull, .default_hz = 2441000000ull, .step_hz = 1000},
 };
 
 /* usable: gen_filters.py, flat within 0.04 dB */
@@ -46,7 +47,7 @@ static const espiq_level_cap_t rx_levels[] = {{ESPIQ_FMT_CI16, 16384}, {ESPIQ_FM
 
 /* §10.1 */
 static const espiq_band_t tx_bands[] = {
-    {.min_hz = 2402000000ull, .max_hz = 2480000000ull, .default_hz = 2442000000ull, .step_hz = 1000},
+    {.min_hz = 2180000000ull, .max_hz = 2880000000ull, .default_hz = 2442000000ull, .step_hz = 1000},
 };
 
 /* The converter always gets 8 MSa/s. usable: 0.95 of the rate, 0.92 from 250 kSa/s on, flat within 0.12 dB, so at least

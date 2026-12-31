@@ -221,7 +221,13 @@ Noise density at gain 50: −113.2, −112.8 and −112.2 dBFS/Hz at 80, 40 and 
 - **Only after the PHY start and after transmitting:** `rom_pbus_workmode()`, `rom_pbus_xpd_tx_off()`,
   `rom_pbus_xpd_rx_on(1)`, `rom_set_rxclk_en(1)`, bits 9 and 8 of `0x3ff460a0`, then the gain as in 7.1. The receive
   path stays on while tuning. [HW]
-- Range: RX from 2402 to 2484 MHz, TX on channels 1 to 13 with the same level within 1.5 dB. script: `tune.py` [HW]
+- **The PLL reaches 2155 to 2911 MHz** on this board, for RX and TX, with the sequence above and no other setting.
+  Beyond that it stays at its end, and nothing reports it. ESPIQ offers 2180 to 2880 MHz, because the ends differ from
+  chip to chip. [HW]
+- The level falls towards the upper end. TX at the lowest power, seen by a HackRF: the same from 2180 to 2500 MHz,
+  7 dB less at 2600, 22 dB at 2700, 36 dB at 2880 MHz (part of it is the HackRF). RX, a tone from an ESP32-S31: −12 dBFS
+  at 2184 and 2604 MHz, −25 at 2704, −32 to −37 from 2754 to 2904 MHz, there still 40 dB over the noise. [HW]
+- On the Wi-Fi channels 1 to 13 the TX level is the same within 1.5 dB. script: `tune.py` [HW]
 - **During a stream** core 0 can retune while core 1 captures. The call takes 0.25 ms for a Wi-Fi channel and 0.55 ms
   for any other frequency; the receiver has settled within one turn (0.5 ms). With the turns dropped for that and the
   memory of the filters the stream is silent for 3.0 ms, 3.5 ms at 62.5 kSa/s, at most 4.0 ms. No turn is
@@ -441,8 +447,8 @@ Switching on takes 0.27 to 0.36 ms, off 0.04 ms. The receive level is the same a
 no carrier is left. [HW]
 
 **Frequencies between the channels:** switch on at the nearest channel, then set the frequency as in section 6. It works
-from 2402 to 2480 MHz. At 2480 MHz, a multiple of the 40 MHz clock, the leftover carrier is 10 dB stronger (−26 dBc) and
-the phase noise four times as high (0.10 rad) as at 2478 MHz. [HW]
+over the whole range of the PLL. At 2480 MHz, a multiple of the 40 MHz clock, the leftover carrier is 10 dB stronger
+(−26 dBc) and the phase noise four times as high (0.10 rad) as at 2478 MHz. [HW]
 
 **Backoff:** ≈ 0.24 dB per step, 0 is the loudest. **Limit it to 84.** The vendor function computes backoff + 43 − (low
 byte of `0x3ff46004`) in 8 bits with sign, and a negative result means full power [RE]. That register reads 22 on this
@@ -616,7 +622,7 @@ No USB, no 5 GHz, no native rate below 16 MSa/s, no 16 MSa/s for playback.
 
 | Capability | ESP32 value | Basis |
 |---|---|---|
-| Frequency range | 2.4 GHz, verified RX 2402–2484 MHz, TX 2402–2480 MHz; limits of the PLL [Open] | §6, §10.1 [HW] |
+| Frequency range | RX and TX 2180–2880 MHz | §6 [HW] |
 | Tuning step | ≈ 977 Hz | §6 [HW] |
 | Frequency accuracy | ≈ 20 ppm against the HackRF: needs calibration | §6 [HW] |
 | RX snapshot | ≤ 16 380 samples at 80/40/16 MSa/s | §3, §7.2 [HW] |
