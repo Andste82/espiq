@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+name: Web page
+
+# Runs after CI, because it needs the finished firmware: the newest one from
+# main and the one of the newest release.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  deploy:
+    # Pull requests never reach the page.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Put the page together
+        run: |
+          read -r run commit date < <(gh run list --workflow ci.yml --branch main --event push \
+            --status success --limit 1 --json databaseId,headSha,createdAt \
+            --jq '.[] | "\(.databaseId) \(.headSha[:7]) \(.createdAt[:10])"')
+          gh run download "$run" --pattern 'firmware-*' --dir nightly
+          channels=(--nightly nightly "$commit, $date")
+
+          # Pre-releases count as well. Empty as long as there is no release.
+          tag="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')"
+          if [[ -n "$tag" ]]; then
+            gh release download "$tag" --pattern 'espiq-*.bin' --dir release
+            channels+=(--release release "$tag")
+          fi
+
+          python3 web/flasher-site.py site "${channels[@]}"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5

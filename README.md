@@ -69,9 +69,12 @@ uses whichever one you open.
 
 ## Quick start
 
-**1. Firmware.** Download the file for your chip from the [releases](https://github.com/Andste82/espiq/releases) and
-write it to the board. It replaces everything on the board. The port is often `/dev/ttyACM0` for the ESP32-C5 and
-the ESP32-C6, and `/dev/ttyUSB0` for the ESP32.
+**1. Firmware.** The easiest way is **[andste82.github.io/espiq](https://andste82.github.io/espiq/)**: it flashes the
+board from the browser, without any tools. It needs a browser with Web Serial, for example Chrome or Edge on a computer.
+
+Or download the file for your chip from the [releases](https://github.com/Andste82/espiq/releases) and write it with
+esptool. The port is often `/dev/ttyACM0` for the ESP32-C5 and the ESP32-C6, and `/dev/ttyUSB0` for the ESP32. Both ways
+replace everything on the board.
 
 ```sh
 pip install esptool
@@ -80,8 +83,8 @@ esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.2.0-esp32c6.bin
 esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.2.0-esp32.bin
 ```
 
-The ESP32-S31 is not in release 0.2.0, which also has other stream rates than listed above. For both, build the firmware
-yourself (see below).
+The ESP32-S31 is not in release 0.2.0, which also has other stream rates than listed above. For both, choose "Nightly"
+on the page, or build the firmware yourself (see below).
 
 **2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, `libsoapysdr-dev` if you want the
 SoapySDR driver, and `libusb-1.0-0-dev` for devices on USB High-Speed (ESP32-S31).

@@ -37,6 +37,10 @@ tests/
   link/               libespiq with a simulated device, no hardware needed
   vectors/            reference data for the protocol
   hw/                 tests with a device, most of them with a HackRF
+web/
+  flasher/            the page that flashes a board from the browser
+  flasher-site.py     puts the page and the firmware together
+.github/workflows/    CI, releases and the page
 ```
 
 Code in `components/` never touches a register and never asks which chip it runs on: no code for one chip, no `#ifdef`
@@ -103,6 +107,26 @@ A change of the protocol or a new feature goes into `libespiq` and the Rust driv
 The scripts in `tests/hw` need a device, and most of them a HackRF. How to run each one is written at its top. Some of
 them transmit: use the lowest level that works, over a short distance or into a load.
 
+### The page for flashing
+
+[andste82.github.io/espiq](https://andste82.github.io/espiq/) offers the newest release, pre-releases included, and as
+"Nightly" the newest build of `main`. CI updates it after every push to `main` and after every release. To try it with
+your own build:
+
+```sh
+cmake --build --preset esp32 --target merge-bin    # in firmware/, after the configure step
+mkdir -p build/images                              # from here on in the root of the repository
+cp build/esp32/merged-binary.bin build/images/espiq-test-esp32.bin
+web/flasher-site.py build/site --nightly build/images "my build"
+python3 -m http.server --directory build/site      # then open http://localhost:8000
+```
+
+## Releases
+
+Set `PROJECT_VER` in `firmware/CMakeLists.txt`, push it to `main`, then push the tag:
+`git tag v0.3.0 && git push origin v0.3.0`. CI builds the firmware of all chips, creates the release on GitHub with
+`espiq-<version>-<chip>.bin` and `SHA256SUMS`, and puts it on the page. Versions 0.x become pre-releases.
+
 ## Code
 
 The rules are in [`PLAN.md`, section 7](docs/PLAN.md#7-rules-for-code). The short version:
@@ -119,7 +143,8 @@ The rules are in [`PLAN.md`, section 7](docs/PLAN.md#7-rules-for-code). The shor
 2. Copy the closest directory in `firmware/chips/` and adapt it.
 3. Add a preset to `firmware/CMakePresets.json`.
 4. Run the hardware tests from [`PLAN.md`, section 9](docs/PLAN.md#9-testing-and-verification).
-5. Add the chip to the table in the README.
+5. Add the chip to the table in the README and to the `matrix` in `.github/workflows/ci.yml`. Check that the esptool-js
+   version in `web/flasher-site.py` supports it.
 
 ## Pull requests
 
