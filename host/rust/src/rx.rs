@@ -50,7 +50,7 @@ pub(crate) struct RxIndex {
     /// Samples are missing before the next frame.
     gap: bool,
     /// Centre frequency in Hz of the last report.
-    freq: Option<u64>,
+    pub freq: Option<u64>,
     /// The frequency changed: the next frame has the new one.
     retuned: bool,
     /// The state of the final report.
