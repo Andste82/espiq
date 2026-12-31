@@ -19,6 +19,7 @@ mod error;
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod fake;
 mod rx;
+mod sweep;
 pub mod transport;
 mod tx;
 mod tx_loop;
@@ -30,6 +31,7 @@ pub use connection::LogLine;
 pub use device::{Device, DeviceInfo, Snapshot};
 pub use error::{Error, Result};
 pub use rx::{Block, Marks, RxStream};
+pub use sweep::{Sweep, SweepConfig};
 pub use transport::ports;
 pub use tx::{TxEvent, TxStream};
 pub use tx_loop::TxLoop;

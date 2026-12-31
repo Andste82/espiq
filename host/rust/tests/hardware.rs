@@ -3,7 +3,7 @@
 #![cfg(feature = "hw-tests")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use espiq::{Device, Direction, Format, Profile, TxEvent, ci16_to_ci10};
+use espiq::{Device, Direction, Format, Profile, Sweep, SweepConfig, TxEvent, ci16_to_ci10};
 use std::time::{Duration, Instant};
 
 const TIME: Duration = Duration::from_millis(400);
@@ -130,6 +130,27 @@ fn transmit(d: &mut Device, bad: &mut Vec<String>) {
     }
 }
 
+/// Every band as a whole.
+fn sweep(d: &mut Device) {
+    for (lo, hi) in d.capabilities(Direction::Rx).bands.clone() {
+        let config = SweepConfig {
+            span: Some((lo as f64, hi as f64)),
+            ..SweepConfig::default()
+        };
+        let sweep = Sweep::new(d, &config).unwrap();
+        let started = Instant::now();
+        let mut levels = sweep.run(d).unwrap();
+        assert!(levels.iter().all(|l| l.is_finite()));
+        let time = started.elapsed();
+        levels.sort_by(f32::total_cmp);
+        let middle = levels[levels.len() / 2];
+        println!(
+            "sweep of {lo} to {hi} Hz: {} steps in {time:?}, median {middle:.1} dB",
+            sweep.steps()
+        );
+    }
+}
+
 /// Receives and transmits at both ends of every band.
 fn every_band(d: &mut Device) {
     for dir in [Direction::Rx, Direction::Tx] {
@@ -176,6 +197,7 @@ fn every_profile_and_format_works_both_ways() {
     receive(&mut d, &mut bad);
     transmit(&mut d, &mut bad);
     every_band(&mut d);
+    sweep(&mut d);
     // Back to receiving after a transmission.
     let (p, f) = modes(&d, Direction::Rx, true)[0];
     d.set_profile(Direction::Rx, p.id, Some(f)).unwrap();

@@ -34,6 +34,17 @@ impl Profile {
         Format::ALL.into_iter().filter(move |f| p.has(*f))
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u16, rate: Rate) -> Profile {
+        Profile {
+            id,
+            rate,
+            bandwidth: 0,
+            max_samples: Some(1),
+            formats: 1,
+        }
+    }
+
     /// `true`: the samples flow without an end.
     pub fn is_continuous(&self) -> bool {
         self.max_samples.is_none()

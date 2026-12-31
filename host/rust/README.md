@@ -30,6 +30,7 @@ while let Some(block) = rx.read(&mut buffer)? {
 | change one or several settings | `Device::set_frequency`, `set_profile`, `set_gain`, `set_correction`, `set` |
 | receive or transmit without an end | `Device::start_rx`, `Device::start_tx` with a continuous profile |
 | receive a short time at a rate above that of the link | `Device::snapshot` with a snapshot profile |
+| see the levels over a wide span | `Sweep`: tunes step by step and leaves out the noise around each centre |
 | repeat a signal at a rate above that of the link | `Device::start_loop` with a loop profile |
 | convert the packed 10-bit format | `ci10_to_ci16`, `ci16_to_ci10` |
 

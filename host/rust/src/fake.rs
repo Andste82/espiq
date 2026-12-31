@@ -520,6 +520,31 @@ fn a_snapshot_is_whole_or_taken_again() {
 }
 
 #[test]
+fn a_sweep_has_a_level_everywhere() {
+    let (mut sdr, _) = open(Fake::new(&FAST, Some(HIGH_SPEED), LONGEST));
+    let config = crate::SweepConfig {
+        span: Some((2_400e6, 2_500e6)),
+        ..crate::SweepConfig::default()
+    };
+    let sweep = crate::Sweep::new(&sdr, &config).unwrap();
+    assert_eq!((sweep.profile().id, sweep.start()), (900, 2_400e6));
+    assert_eq!(sweep.resolution(), 78_125.0);
+    assert_eq!(sweep.values(), 1280);
+    let levels = sweep.run(&mut sdr).unwrap();
+    assert!(levels.iter().all(|l| l.is_finite()));
+    assert!(
+        sweep
+            .step(&mut sdr, sweep.steps(), &mut vec![0.0; 1280])
+            .is_err()
+    );
+    let too_fine = crate::SweepConfig {
+        resolution: 100.0,
+        ..config
+    };
+    assert!(crate::Sweep::new(&sdr, &too_fine).is_err());
+}
+
+#[test]
 fn a_loop_is_loaded_whole_and_ends_after_its_repeats() {
     for packet in [None, Some(HIGH_SPEED)] {
         let (mut sdr, seen) = open(Fake::new(&FAST, packet, LONGEST));
