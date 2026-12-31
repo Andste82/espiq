@@ -15,6 +15,9 @@ const CREDIT: u64 = 100_000;
 /// Id, rate, formats and `max_samples` of a profile.
 type Profile = (u16, u32, u8, u32);
 
+/// The lowest frequency, and the one after a restart.
+const LOWEST: u64 = 2_180_000_000;
+
 const CI8: u8 = 1;
 const CI10: u8 = 2;
 
@@ -58,6 +61,10 @@ struct Fake {
     count: u64,
     /// Damages the first stream: a lost frame.
     lossy: bool,
+    /// Restarts before the first `START`: the settings are lost.
+    restarts: bool,
+    /// The centre frequency of RX.
+    freq: u64,
 }
 
 fn lock(m: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
@@ -89,6 +96,8 @@ impl Fake {
             open: 0,
             count: 0,
             lossy: false,
+            restarts: false,
+            freq: LOWEST,
         }
     }
 
@@ -120,7 +129,7 @@ impl Fake {
         let max = self.max_payload.to_le_bytes();
         put_item(&mut b, key::INFO_MAX_PAYLOAD, 0xFF, &max);
         for sid in 0..2 {
-            let mut band = 2_180_000_000u64.to_le_bytes().to_vec();
+            let mut band = LOWEST.to_le_bytes().to_vec();
             band.extend(2_910_000_000u64.to_le_bytes());
             put_item(&mut b, key::CAP_FREQ_RANGE, sid, &band);
             for (id, rate, formats, max) in &self.profiles {
@@ -152,7 +161,8 @@ impl Fake {
         p.extend([st, 0, 0, 0]);
         if sid == 0 {
             p.extend(self.index.to_le_bytes());
-            p.extend([0; 12]);
+            p.extend(self.freq.to_le_bytes());
+            p.extend([0; 4]);
             self.send(kind::SINFO, 0, 0, &p);
         } else {
             let play = self.played(since, now);
@@ -189,11 +199,18 @@ impl Fake {
                             self.profile = *self.profiles.iter().find(|p| Some(p.0) == id).unwrap();
                         }
                         key::FORMAT => self.format = i.value[0],
+                        key::FREQ if i.scope == 0 => {
+                            self.freq = u64::from_le_bytes(i.value.try_into().unwrap());
+                        }
                         _ => {}
                     }
                 }
                 for i in wire::items(args) {
-                    if matches!(i.key, key::GAIN | key::FREQ | key::FREQ_CORR) {
+                    if i.key == key::FREQ && i.scope == 0 {
+                        // It rounds, each time a little.
+                        self.freq -= 2;
+                        put_item(&mut result, i.key, 0, &self.freq.to_le_bytes());
+                    } else if matches!(i.key, key::GAIN | key::FREQ | key::FREQ_CORR) {
                         put_item(&mut result, i.key, i.scope, i.value);
                     }
                 }
@@ -208,6 +225,10 @@ impl Fake {
                 }
             }
             op::START => {
+                if std::mem::take(&mut self.restarts) {
+                    (self.profile, self.format) = (self.profiles[0], CI8);
+                    self.freq = LOWEST;
+                }
                 self.running = Some((args[0], now));
                 self.tag = u32_at(args, 1).unwrap();
                 self.index = 0;
@@ -495,9 +516,9 @@ fn usb_bulk_carries_ci8_both_ways_in_frames_that_fill_a_transfer() {
 #[test]
 fn a_snapshot_is_whole_or_taken_again() {
     for packet in [None, Some(HIGH_SPEED)] {
-        for lossy in [false, true] {
+        for (lossy, restarts) in [(false, false), (true, false), (false, true)] {
             let mut f = Fake::new(&FAST, packet, LONGEST);
-            f.lossy = lossy;
+            (f.lossy, f.restarts) = (lossy, restarts);
             let (mut sdr, seen) = open(f);
             assert!(sdr.snapshot(1000).is_err(), "a continuous profile");
             sdr.set_profile(Direction::Rx, 900, None).unwrap();
@@ -514,7 +535,7 @@ fn a_snapshot_is_whole_or_taken_again() {
                 .iter()
                 .filter(|c| **c == op::START)
                 .count();
-            assert_eq!(starts, 1 + usize::from(lossy));
+            assert_eq!(starts, 1 + usize::from(lossy || restarts));
         }
     }
 }
