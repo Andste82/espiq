@@ -209,6 +209,7 @@ espiq/
 ├── host/
 │   ├── libespiq/                 C library: discovery, sessions, streams, index extension, TX pacing
 │   ├── soapy/                    SoapySDR module (C++), thin layer over libespiq
+│   ├── rust/                     Rust driver `espiq`, independent of libespiq
 │   └── cli/                      espiq: info / caps / rx / tx / bench / sweep
 ├── tests/
 │   ├── host/                     CMake project: unit tests of espiq_proto, espiq_dsp, espiq_core (fake chip)
@@ -441,10 +442,12 @@ An engine with a filter of its own (`source->span()`) replaces everything behind
   - Possible later step for slow UART links: the FFT on the chip, which sends levels instead of samples.
 - **USB vendor devices on Windows** use WinUSB without a manual driver install: the firmware provides Microsoft OS 2.0
   descriptors (WinUSB compatible ID). CDC devices need no driver on any OS.
-- **SDRk** (the owner's Rust SDR library): a driver binding libespiq or implementing `PROTOCOL.md` against the
-  golden vectors. Its priority relative to SoapySDR is the owner's decision [Open].
-- Licence: libespiq links `espiq_proto` (GPL-3.0-or-later + exception). A different host licence would need a
-  separately licensed protocol component or an independent implementation [Open, owner's decision].
+- **Rust driver** (`host/rust`, crate `espiq`): implements `PROTOCOL.md` itself and is checked with the vectors and a
+  simulated device. It offers everything the protocol has: all profiles and formats, streams, snapshots, loops,
+  frequency correction, log. It depends on no SDR framework; drivers for one are thin layers over it, such as
+  `sdrk-io-espiq` for **SDRk** (the owner's Rust SDR library).
+- Licence: libespiq links `espiq_proto` (GPL-3.0-or-later + exception). The Rust driver is MIT or Apache-2.0, so no GPL
+  code goes into it.
 
 ---
 

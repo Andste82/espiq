@@ -192,7 +192,7 @@ A host ignores unknown keys and bytes behind the known ones. Text has no termina
 | Key | Name | Scope | Value |
 |---|---|---|---|
 | 0x01 | `INFO_PROTO` | device | `u8 major`, `u8 minor`: 1, 0. A host refuses another `major` |
-| 0x02 | `INFO_CHIP` | device | `u16 chip` (`esp_chip_model_t` of ESP-IDF: 1 ESP32, 13 ESP32-C6, 23 ESP32-C5), `u16 revision` (major × 100 + minor); for display |
+| 0x02 | `INFO_CHIP` | device | `u16 chip` (`esp_chip_model_t` of ESP-IDF: 1 ESP32, 13 ESP32-C6, 23 ESP32-C5, 32 ESP32-S31), `u16 revision` (major × 100 + minor); for display |
 | 0x03 | `INFO_FW` | device | text: version of the firmware |
 | 0x04 | `INFO_SERIAL` | device | text: unique for every device |
 | 0x05 | `INFO_MAX_PAYLOAD` | device | `u16`: longest payload of `DATA` to the device |
@@ -285,7 +285,8 @@ A report with 0, 3, 4 or 5 is the last one of its stream. The host ignores repor
 
 ### 6.2 Received samples
 
-- `DATA` has 1024 bytes, over USB bulk 16 384. The last frame before the end or before a gap can be shorter.
+- `DATA` has 1024 bytes, over USB bulk 16 384, in `CI10` the nearest number of whole pairs below. The last frame before
+  the end or before a gap can be shorter.
 - `aux` has only 24 bits of the index. The full index is the one with these low bits that is nearest to the expected
   one, the end of the frame before.
 - `DATA` before the first report with the own `tag` belongs to an earlier stream.
@@ -344,8 +345,9 @@ offset size field
 `TXSTAT` comes at the start, when the output begins, at the end, and in between so often that the host can use the
 credit: eight times while all buffered samples go out, but every 2 ms to 100 ms.
 
-The payload of a frame should be a multiple of 512 bytes, over USB bulk `INFO_MAX_PAYLOAD`: others
-fill the memory of the device before the credit is used up, and samples get lost.
+The payload of a frame should be a multiple of 512 bytes, over USB bulk `INFO_MAX_PAYLOAD`, in `CI10` the
+nearest number of whole pairs below: others fill the memory of the device before the credit is used up, and samples get
+lost.
 
 ### 7.3 Missing samples
 
