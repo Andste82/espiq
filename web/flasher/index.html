@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md) -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'self'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Install ESPIQ</title>
+<meta name="description" content="Flash an ESP32 board with the SDR firmware ESPIQ in the browser.">
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f3f5f4, #121715);
+  --panel: light-dark(#ffffff, #1b2220);
+  --line: light-dark(#d5dcd9, #313b38);
+  --text: light-dark(#17201d, #e6edea);
+  --quiet: light-dark(#55635e, #9aa9a3);
+  --accent: light-dark(#0b6e58, #4fc3a4);
+  --on-accent: light-dark(#ffffff, #0c1a16);
+  --warn: light-dark(#a33a12, #ff9a70);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0 auto; padding: 1.25rem 1rem 4rem; max-width: 46rem;
+  background: var(--page); color: var(--text);
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+header { margin-bottom: 1rem; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+p { margin: 0 0 .75rem; }
+a { color: var(--accent); }
+section {
+  background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem; margin-bottom: 1rem;
+}
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+legend { padding: 0; font-weight: 600; }
+button, select {
+  font: inherit; color: inherit; min-height: 2.5rem; border-radius: .4rem; border: 1px solid var(--line);
+  background: var(--page); padding: .3rem .7rem;
+}
+input[type=radio] { margin: .35rem 0 0; accent-color: var(--accent); }
+button { cursor: pointer; }
+button.main { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+:disabled { cursor: default; }
+button:disabled, fieldset:disabled { opacity: .55; }
+fieldset:disabled button { opacity: 1; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.quiet { color: var(--quiet); font-size: .9rem; }
+.warn, .error { color: var(--warn); }
+.group { margin-bottom: 1rem; }
+.field { display: flex; flex-direction: column; gap: .25rem; margin-bottom: .75rem; }
+.field > label { font-weight: 600; }
+.field select { width: 100%; }
+.option { display: flex; gap: .6rem; align-items: flex-start; padding: .3rem 0; }
+.option span { color: var(--quiet); font-size: .9rem; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.message { margin: .75rem 0 0; }
+.message:empty { display: none; }
+.message.good { color: var(--accent); }
+#progress { margin-top: 1rem; }
+#progress .row { justify-content: space-between; }
+#percent { font-variant-numeric: tabular-nums; }
+progress { width: 100%; height: .8rem; accent-color: var(--accent); }
+#log {
+  height: 20rem; overflow: auto; margin: 0 0 .5rem; padding: .6rem .75rem; border-radius: .4rem;
+  background: #06100d; color: #cfe3da; font: .82rem/1.45 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#log .note { color: #4fc3a4; }
+#log .error { color: #ff9a70; }
+.title { display: flex; gap: .5rem; align-items: center; margin-bottom: .75rem; }
+.title h2 { flex: 1; margin: 0; }
+.title button { min-height: 2rem; padding: .1rem .6rem; font-size: .9rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Install ESPIQ</h1>
+  <div class="quiet">
+    Small SDR transceiver on an ESP32. <a href="https://github.com/Andste82/espiq">Project on GitHub</a>
+  </div>
+</header>
+
+<section id="unsupported" class="warn" role="alert" hidden>
+  This browser cannot reach serial ports. Use one with Web Serial, for example Chrome or Edge on a computer.
+</section>
+
+<section>
+  <h2>1. Flash</h2>
+  <fieldset id="choice">
+    <div class="field">
+      <label for="chip">Chip</label>
+      <select id="chip"></select>
+    </div>
+    <fieldset class="group">
+      <legend>Version</legend>
+      <label class="option">
+        <input type="radio" name="channel" value="release" disabled>
+        <div>Release <span id="release-name"></span></div>
+      </label>
+      <label class="option">
+        <input type="radio" name="channel" value="nightly" disabled>
+        <div>Nightly <span id="nightly-name"></span><br>
+          <span>Newest development version, only tested automatically</span></div>
+      </label>
+    </fieldset>
+  </fieldset>
+  <p id="connection" class="quiet"></p>
+  <p>Flashing replaces everything on the board.</p>
+  <button class="main" id="flash" disabled>Flash</button>
+  <div id="progress" hidden>
+    <div class="row"><span id="phase" role="status"></span><span id="percent"></span></div>
+    <progress id="bar" max="1" aria-labelledby="phase"></progress>
+  </div>
+  <div id="message" class="message" role="alert"></div>
+</section>
+
+<section>
+  <div class="title">
+    <h2>Log</h2>
+    <button id="copy">Copy</button>
+  </div>
+  <div id="log" tabindex="0" role="region" aria-label="Output while flashing"></div>
+</section>
+
+<section>
+  <h2>2. Receive</h2>
+  <p>Build the host tools as described in the
+    <a href="https://github.com/Andste82/espiq#quick-start">README</a>. <code>espiq caps</code> then shows what the
+    board can do.</p>
+</section>
+
+<script type="module" src="flasher.js"></script>
+</body>
+</html>

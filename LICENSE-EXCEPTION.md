@@ -24,6 +24,7 @@ GPL-3.0 is not covered unless they grant the same permission.
 | BLOC (`https://github.com/Andste82/bloc`), when included | MIT | keeps its own licence notice; MIT is compatible with GPL-3.0 |
 | Protocol test vectors, `tests/vectors/` | CC0-1.0 | own work, free for every implementation |
 | ESP-IDF (Espressif) | Apache-2.0 | compatible with GPL-3.0 |
+| esptool-js (Espressif), on the page for flashing | Apache-2.0 | downloaded when the page is built, not in the repository |
 | Espressif PHY/RF binary libraries | Apache-2.0, object form only | covered by the additional permission above |
 
 Facts (register addresses, bit fields, call sequences, measured values) were taken from the GPL-3.0 projects

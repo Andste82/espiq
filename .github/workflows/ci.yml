@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # Versions such as v0.3.0, see job `release`
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libsoapysdr-dev libusb-1.0-0-dev
+      - name: Firmware components
+        run: |
+          cmake -S tests/host -B build/host -G Ninja
+          ninja -C build/host
+          ctest --test-dir build/host --output-on-failure
+      - name: Host tools
+        run: |
+          cmake -S host -B build/hostside -G Ninja
+          ninja -C build/hostside
+          ctest --test-dir build/hostside --output-on-failure
+
+  rust-driver:
+    name: Rust driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: host/rust
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --no-default-features -- -D warnings
+      - run: cargo test
+
+  firmware:
+    name: Firmware (${{ matrix.chip }})
+    runs-on: ubuntu-latest
+    # The revision in firmware/chips/*/chip_pre.cmake
+    container:
+      image: espressif/idf:v6.1
+      # Unused SDKs of the runner, see "Free disk space"
+      volumes:
+        - /usr/local/lib/android:/unused/android
+        - /usr/share/dotnet:/unused/dotnet
+        - /usr/share/swift:/unused/swift
+        - /usr/local/.ghcup:/unused/ghcup
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: [esp32, esp32c5, esp32c6, esp32s31]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CHIP: ${{ matrix.chip }}
+    steps:
+      - uses: actions/checkout@v7
+      # The ESP-IDF image alone nearly fills the disk of the runner.
+      - name: Free disk space
+        run: df -h / && rm -rf /unused/*/* && df -h /
+      - name: Build
+        working-directory: firmware
+        run: |
+          . "$IDF_PATH/export.sh"
+          cmake --preset "$CHIP"
+          cmake --build --preset "$CHIP" --target all merge-bin
+      # One image from address 0. The build puts its parts at the offsets of the chip.
+      - name: Name the image after the release or the commit
+        run: |
+          version="${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          mkdir release-files
+          cp "build/$CHIP/merged-binary.bin" "release-files/espiq-$version-$CHIP.bin"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ matrix.chip }}
+          path: release-files
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: [unit-tests, rust-driver, firmware]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with the version of the firmware
+        run: grep -qxF "set(PROJECT_VER \"${TAG#v}\")" firmware/CMakeLists.txt
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: firmware-*
+          path: release-files
+          merge-multiple: true
+      - name: Create the release
+        run: |
+          (cd release-files && sha256sum espiq-*.bin > SHA256SUMS)
+          options=(--verify-tag --generate-notes)
+          if [[ "$TAG" == v0.* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" "${options[@]}" release-files/*

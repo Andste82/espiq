@@ -216,6 +216,8 @@ espiq/
 │   ├── link/                     libespiq against a simulated device on a pseudo terminal (built by host/)
 │   ├── vectors/                  golden frames, items, receiver cases and sequences (PROTOCOL.md 9)
 │   └── hw/                       hardware acceptance scripts (HackRF as reference), usage at the top of each
+├── web/                          page that flashes a board from the browser, and the script that builds it
+├── .github/workflows/            CI, releases, publishing the page
 └── tools/                        local only, not in the repository (.gitignore)
     └── c5-probe/                 proof-of-concept firmware and measurement scripts used for the analysis
 ```
