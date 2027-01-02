@@ -83,7 +83,7 @@ impl Io {
             transport,
             receiver: Receiver::new(longest),
             max_payload: 0,
-            input: vec![0; 16384],
+            input: vec![0; 65536],
             out: Vec::new(),
             out_pos: 0,
             last_input: now,
@@ -604,6 +604,10 @@ impl Connection {
                 continue;
             }
             let seq = st.submit_with(opcode, args, timeout, Origin::Caller, tries);
+            // Otherwise the command would wait for the next samples.
+            if let Slot::Thread(h) = &*slot {
+                h.thread().unpark();
+            }
             drop(slot);
             loop {
                 if let Some(r) = st.take_reply(seq) {

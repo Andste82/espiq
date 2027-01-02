@@ -68,7 +68,9 @@ pub trait Transport: Send {
     fn properties(&self) -> Properties;
 
     /// Sends from `out` and receives into `input`. Returns as soon as either
-    /// makes progress, or after `timeout`.
+    /// makes progress, or after `timeout`. May return earlier without
+    /// progress; a transport that waits for long should, when the thread is
+    /// unparked: then a command is due.
     ///
     /// # Errors
     /// `Disconnected` when the device went away, `Io` for other failures.
