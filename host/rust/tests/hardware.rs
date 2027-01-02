@@ -142,7 +142,8 @@ fn every_band(d: &mut Device) {
             .iter()
             .flat_map(|b| [b.0, b.1])
         {
-            assert_eq!(d.set_frequency(dir, hz).unwrap(), hz);
+            // The answer is the nearest step of the tuner.
+            assert!(d.set_frequency(dir, hz).unwrap().abs_diff(hz) < 1000);
             if dir == Direction::Rx {
                 let mut rx = d.start_rx().unwrap();
                 let mut buf = [0; 4000];

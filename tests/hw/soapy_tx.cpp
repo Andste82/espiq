@@ -103,13 +103,18 @@ try {
     d->setSampleRate(SOAPY_SDR_TX, 0, rates[1]);
     SoapySDR::Stream *s = d->setupStream(SOAPY_SDR_TX, SOAPY_SDR_CF32);
     std::vector<std::complex<float>> burst(500, 0.5f);
-    const void *const buffs[] = {burst.data()};
-    int flags = SOAPY_SDR_END_BURST;
     d->activateStream(s);
     const double t0 = now();
-    const int n = d->writeStream(s, buffs, burst.size(), flags, 0, 500000);
+    size_t n = 0;
+    while (n < burst.size()) {                 /* a call may take less: whole frames */
+        const void *const buffs[] = {burst.data() + n};
+        int flags = SOAPY_SDR_END_BURST;
+        const int k = d->writeStream(s, buffs, burst.size() - n, flags, 0, 500000);
+        if (k <= 0) break;
+        n += static_cast<size_t>(k);
+    }
     d->deactivateStream(s);
-    check(n == 500 && now() - t0 < 1.5, "a burst shorter than the buffer goes out and ends");
+    check(n == burst.size() && now() - t0 < 1.5, "a burst shorter than the buffer goes out and ends");
     d->closeStream(s);
 
     const long some = static_cast<long>(std::min(200000.0, 2 * rates[1]));
@@ -118,6 +123,7 @@ try {
     std::vector<std::complex<float>> in(1024);
     void *const rb[] = {in.data()};
     long got = 0, long_time = 0;                           /* reads without a sample */
+    int flags = 0;
     long long t;
     d->activateStream(r);
     while (got < some && long_time < 3) {
