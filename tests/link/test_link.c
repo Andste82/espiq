@@ -304,6 +304,7 @@ static void send_stream(fake_t *f, uint16_t profile, uint8_t format, double rate
     const uint32_t bytes = format == ESPIQ_FMT_CI8 ? 2 : 4;
     static uint8_t block[8192 * 4];
     double longest = 0;
+    uint64_t most = 0;
     while (espiq_tx_active(d) && q->sent < start.count) {
         uint32_t n = 8192;
         if (n > start.count - q->sent) n = (uint32_t)(start.count - q->sent);
@@ -313,7 +314,9 @@ static void send_stream(fake_t *f, uint16_t profile, uint8_t format, double rate
         CHECK(k >= 0);
         if (k < 0) break;
         if (now_s() - t > longest) longest = now_s() - t;
+        if (fill && q->sent - q->play > most) most = q->sent - q->play;
     }
+    CHECK(most <= fill);                               /* also before the output begins */
     CHECK_EQ(espiq_tx_poll(d, 3000), ESPIQ_E_OK);
     CHECK_EQ(q->state, ESPIQ_STATE_ENDED);
     const fake_stats_t s = fake_stats(f);
@@ -388,6 +391,34 @@ static void test_tx(void)
     fake_stop(f);
     f = fake_start(&(fake_config_t){.baud = 921600, .fastest = 3000000});
     send_stream(f, 0, ESPIQ_FMT_CI8, 125000, 2, 0);
+    fake_stop(f);
+}
+
+/* Less on the way than a frame holds: shorter frames, not none. */
+static void test_tx_short_fill(void)
+{
+    static const uint8_t block[1024 * 4];
+    fake_t *f = fake_start(&(fake_config_t){.baud = 0, .max_payload = 2048});
+    espiq_dev_t *d = NULL;
+    uint16_t st = 0xffff;
+    CHECK_EQ(espiq_open(&d, fake_path(f)), ESPIQ_E_OK);
+    if (d) {
+        set(d, 1, 0, ESPIQ_FMT_CI16);
+        CHECK(espiq_tx_frame_samples(d, ESPIQ_FMT_CI16) > 200);
+        CHECK_EQ(espiq_tx_start(d, &(espiq_tx_start_t){.fill = 200, .prebuf = 200}, &st), ESPIQ_E_OK);
+        const double end = now_s() + 1;
+        long sent = 0;
+        while (now_s() < end) {
+            const long k = espiq_tx_write(d, block, 1024, 2);
+            CHECK(k >= 0);
+            if (k < 0) break;
+            sent += k;
+        }
+        CHECK(sent > 2000);
+        espiq_stop(d, &st);
+        espiq_tx_poll(d, 2000);
+    }
+    espiq_close(d);
     fake_stop(f);
 }
 
@@ -561,6 +592,7 @@ int main(void)
     RUN(test_rx);
     RUN(test_ci10);
     RUN(test_tx);
+    RUN(test_tx_short_fill);
     RUN(test_tx_lost_end);
     RUN(test_tx_lost_commands);
     RUN(test_torn_end);
