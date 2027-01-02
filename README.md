@@ -79,10 +79,11 @@ through its socket for USB-Serial/JTAG. Both ways replace everything on the boar
 
 ```sh
 pip install esptool
-esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.0-esp32c5.bin
-esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.0-esp32c6.bin
-esptool --chip esp32s31 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.0-esp32s31.bin
-esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.3.0-esp32.bin
+esptool --chip esp32c5 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.1-esp32c5.bin
+esptool --chip esp32c6 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.1-esp32c6.bin
+esptool --chip esp32s3 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.1-esp32s3.bin
+esptool --chip esp32s31 -p /dev/ttyACM0 write-flash 0x0 espiq-0.3.1-esp32s31.bin
+esptool --chip esp32 -p /dev/ttyUSB0 write-flash 0x0 espiq-0.3.1-esp32.bin
 ```
 
 **2. Host tools**, on Linux. You need a C and C++ compiler, CMake and Ninja, `libsoapysdr-dev` if you want the
