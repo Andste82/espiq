@@ -49,7 +49,7 @@ The chip documents are the specification; this table only decides the order.
 | Chip | Basis | RX continuous | TX | Tier |
 |---|---|---|---|---|
 | **ESP32-C5** | [HW], `HARDWARE-ACCESS-ESP32C5.md` | yes: bank rotation + on-chip CIC2/FIR (C5 §3, §8) | loop playback and streamed TX, the same rates as RX (C5 §10) | A |
-| ESP32-S3 | [Ref+M], `HARDWARE-ACCESS-ESP32S3.md`; nothing measured on our own board yet | ring over three banks + filter on core 1 (S3 §3.3, §8) | loop, and stream by changing the bank (S3 §10); to verify first (S3 §13.2) | A |
+| ESP32-S3 | [HW], `HARDWARE-ACCESS-ESP32S3.md` | ring over two banks + FIRs on the vector unit of core 1 (S3 §3.3, §8) | loop, and stream by changing the bank [HW] (S3 §10) | A |
 | ESP32-S31 | [HW], `HARDWARE-ACCESS-ESP32S31.md` | bank ring (S31 §3.7), PARLIO in the backlog (10.2) | loop (periodic bursts later, not in protocol 1.0); stream by gate rotation [HW] (S31 §5.5) | A (performance) |
 | ESP32-C6 | [HW], `HARDWARE-ACCESS-ESP32C6.md` | IQ estimator as the first filter stage (C6 §8); the ring is too fast for the CPU | loop; stream through the DC register or by playback with rotation (C6 §10) | B |
 | ESP32-C61 | [Ref], document to be written | ring [Ref] | [Open] | B |
@@ -57,10 +57,9 @@ The chip documents are the specification; this table only decides the order.
 | S2, C2, C3, H2 | [Ref], documents to be written | no (snapshot only) | [Open] | C |
 
 The classic ESP32 has no USB of its own. Its default link is UART0 through the bridge of the board; an extra bridge on
-UART2 is an option (ESP32 §9). The C5 and C6 listen at their USB and at UART0, the S31
-at both of its USB sockets. **There is one firmware per chip**, not
-one per board or bridge: rate and port are found out at run time (`PROTOCOL.md` 2.4), and the rate decides which
-profiles are offered.
+UART2 is an option (ESP32 §9). The C5, C6 and S3 listen at their USB and at UART0, the S31 at both of its USB sockets.
+**There is one firmware per chip**, not one per board or bridge: rate and port are found out at run time (`PROTOCOL.md`
+2.4), and the rate decides which profiles are offered.
 
 Tier A: RX and TX, full support. Tier B: continuous RX first, TX after research. Tier C: snapshot profiles only.
 
@@ -284,9 +283,10 @@ Host side: `cmake -S tests/host -B build/host -G Ninja && ninja -C build/host &&
   packet to the host; between harvests it calls `control()`, which reads at most one packet, parses complete `CMD`
   frames and answers them (live settings, `STOP`, `PING`). For a retune interrupts are on. C5 §8 shows why: the driver path missed deadlines at 20 MSa/s, the polled path did not.
 - **Streaming on dual cores (ESP32, S3, S31)**: core 1 runs the stream engine bare-metal with interrupts masked; core 0
-  keeps FreeRTOS, the USB/Ethernet stack and the control loop. On the S31 the cores are swapped: only its core 1 has the
-  vector unit, which filters and demodulation need (S31 §3.7). Buffers cross between the cores through lock-free
-  single-producer/single-consumer rings of BLOC handles; each pool is used by one core at a time (6.3).
+  keeps FreeRTOS, the USB/Ethernet stack and the control loop. On the S3 each core has a vector unit, so core 1 also
+  does all the filtering (S3 §8). On the S31 the cores are swapped: only its core 1 has the vector unit, which filters
+  and demodulation need (S31 §3.7). Buffers cross between the cores through lock-free single-producer/single-consumer
+  rings of BLOC handles; each pool is used by one core at a time (6.3).
 - **UART**: one interrupt moves all bytes, in every state of the program. Received frames wait for the control task in a
   queue (samples) and a mailbox (commands). Only where a receive stream masks the interrupts, on a single core, the
   engine's `service()` does the work of the interrupt instead (`uart_link.h`, `uhci_driver.c`).
@@ -333,14 +333,15 @@ raw words (chip engine) ─▶ pairs added ─▶ CIC2 R = 16 | 12 pairs ─▶
 - Profiles are static tables per chip and transport (`caps.c`): input rate, kernel chain, output rate, usable
   bandwidth, formats. A profile enters the table only after its hardware tests (section 9) passed; its measured alias
   rejection and load are in the chip document.
-- **One raster of stream rates for all chips:** 1 MSa/s divided by 48, 24, 16, 12, 8, 6, 4 and 3. The id of a profile
-  is its rate: kSa/s of a stream, MSa/s of a snapshot or loop, the same on every chip. The link decides how far up the
+- **One raster of stream rates for all chips:** 1 MSa/s divided by 48, 24, 16, 12, 8, 6, 4 and 3. The id of a profile is
+  its rate: kSa/s of a stream, MSa/s of a snapshot or loop, the same on every chip. The link decides how far up the
   raster goes (ESP32 §8.3): USB-Serial/JTAG to 333 kSa/s in `ci8` and 167 kSa/s in `ci16`. What a chip can do beyond
-  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6, 1.25
-  to 20 MSa/s on the S31.
+  that stays as an extra profile: 417 and 208 kSa/s on the C5 and C6, 400 kSa/s on the C6 and from the S3, 1.25 to 20
+  MSa/s on the S31.
 - **UART0 is a link on every chip but the S31**, with the profiles of its baud rate: the same on all chips
-  (`espiq/lines.h`), on the C6 up to 5 Mbaud (C6 §9.1). The second link of the S31 is its USB-Serial/JTAG, with the
-  profiles that link carries. `two_links.c` switches between the two links of a chip while no stream runs.
+  (`espiq/lines.h`), on the C6 and S3 up to 5 Mbaud (C6 §9.1, S3 §9.2). The second link of the S31 is its
+  USB-Serial/JTAG, with the profiles that link carries. `two_links.c` switches between the two links of a chip while no
+  stream runs.
 - **Input rate rule**: continuous profiles use the lowest native rate that the analog filter protects against folding.
   Each chip's rates are fold-tested, also with its narrowest analog filter setting, before profiles are defined; a
   lower clean input rate frees CPU time for better filters (C5 §5, §7).
@@ -490,7 +491,7 @@ Transmitting tests run at minimum level, at short range or into a load, with a H
 | 2 | host: libespiq complete, SoapyESPIQ, full CLI including `sweep` | SDR++ and GQRX receive from the C5 for 10 minutes without gaps |
 | 3 | C5 TX: loop playback, paced/streamed TX with credit | T8 passes on 2.4 and 5 GHz; GNU Radio transmits through SoapySDR |
 | 4 | ESP32: engines on core 1, UART transport, search for serial ports on the host | T1–T9 pass on UART0 and UART2 |
-| 5 | S3: hardware document, `fam_dump33`, RX ring + FIR on core 1, USB vendor FS transport, TX playback and bank flip | S3 passes T1–T9 |
+| 5 | S3: hardware document, RX ring + FIRs on the vector unit of core 1, TX by changing the bank, USB-Serial/JTAG and UART0 | S3 passes T1–T9 |
 | 6 | S31: USB High-Speed on chip and host, bank rotation for RX and TX, filtered profiles, packed 10-bit format (10.1) | S31 passes T1–T9 in all its profiles |
 | 7 | C6: RX stream through the IQ estimator, TX loop, TX stream; C61 on `fam_modem`: RX ring, TX research | T1–T7 per chip |
 | 8 | tier C chips: snapshot profiles | T1–T3 per chip |

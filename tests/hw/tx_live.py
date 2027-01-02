@@ -19,17 +19,22 @@ ap.add_argument("--vga", type=int, default=20)
 args = ap.parse_args()
 hw.use(args)
 path, center = os.path.join(hw.TMP, "live.cs8"), args.mhz * 1e6 - 350e3
-hw.hackrf_reset()
-ears = subprocess.Popen(["hackrf_transfer", "-r", path, "-f", "%.0f" % center, "-s", str(RATE), "-l", "8",
-                         "-g", str(args.vga), "-a", "0", "-n", str(SECONDS * RATE)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-try:
-    build = os.path.dirname(hw.ESPIQ)
-    p = subprocess.run([os.path.join(build, "soapy_tx_live"), args.port or "", "%.0f" % (args.mhz * 1e6),
-                        str(args.level), str(args.rate)], capture_output=True, text=True, timeout=SECONDS + 10,
-                       env=dict(os.environ, SOAPY_SDR_PLUGIN_PATH=os.path.join(build, "soapy")))
-finally:
-    ears.wait(SECONDS + 10)
+for attempt in range(4):                                 # the HackRF sometimes stops early
+    hw.hackrf_reset()
+    ears = subprocess.Popen(["hackrf_transfer", "-r", path, "-f", "%.0f" % center, "-s", str(RATE), "-l", "8",
+                             "-g", str(args.vga), "-a", "0", "-n", str(SECONDS * RATE)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        build = os.path.dirname(hw.ESPIQ)
+        p = subprocess.run([os.path.join(build, "soapy_tx_live"), args.port or "", "%.0f" % (args.mhz * 1e6),
+                            str(args.level), str(args.rate)], capture_output=True, text=True, timeout=SECONDS + 10,
+                           env=dict(os.environ, SOAPY_SDR_PLUGIN_PATH=os.path.join(build, "soapy")))
+    finally:
+        ears.wait(SECONDS + 10)
+    if os.path.getsize(path) >= 2 * SECONDS * RATE - 65536:
+        break
+else:
+    sys.exit("the HackRF delivers nothing")
 steps = [(float(t), name, float(f)) for t, name, f in (x.split() for x in p.stdout.splitlines() if x[:1].isdigit())]
 if p.stderr.strip():
     print("      " + p.stderr.strip().replace("\n", "\n      "))

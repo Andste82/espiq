@@ -64,8 +64,10 @@ try {
           "one transmit channel, half duplex");
     const auto rates = d->listSampleRates(SOAPY_SDR_TX, 0);
     bool all = true;
-    for (const double rx : d->listSampleRates(SOAPY_SDR_RX, 0)) all &= std::count(rates.begin(), rates.end(), rx) == 1;
-    check(all, "every sample rate of receive also in transmit");
+    /* USB can be slower towards the chip: ESP32-S3 §9.1 */
+    for (const double rx : d->listSampleRates(SOAPY_SDR_RX, 0))
+        all &= rx > *std::max_element(rates.begin(), rates.end()) || std::count(rates.begin(), rates.end(), rx) == 1;
+    check(all && !rates.empty(), "every sample rate of receive up to the fastest one of transmit also there");
     d->setFrequency(SOAPY_SDR_TX, 0, mhz * 1e6);
     d->setGain(SOAPY_SDR_TX, 0, level);
     check(std::fabs(d->getGain(SOAPY_SDR_TX, 0) - level) < 0.02 && d->getFrequency(SOAPY_SDR_TX, 0) == mhz * 1e6,

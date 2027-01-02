@@ -96,3 +96,16 @@ add_executable(test_esp32_tx test_esp32_tx.c ${ESP32}/tx_filter.c ${ESP32}/tx_lo
 target_include_directories(test_esp32_tx PRIVATE ${ESP32} ${FW}/espiq_hal/include)
 target_link_libraries(test_esp32_tx espiq_dsp m)
 add_test(NAME esp32_tx COMMAND test_esp32_tx)
+
+# The receiver of the ESP32-S3 on a simulated capture engine
+set(ESP32S3 ${CMAKE_CURRENT_SOURCE_DIR}/../../firmware/chips/esp32s3)
+add_executable(test_esp32s3_rx test_esp32s3_rx.c ${ESP32S3}/rx.c ${ESP32S3}/rx_loop.c)
+target_include_directories(test_esp32s3_rx PRIVATE ${ESP32S3} ${FW}/espiq_hal/include)
+target_link_libraries(test_esp32s3_rx espiq_proto m)
+add_test(NAME esp32s3_rx COMMAND test_esp32s3_rx)
+
+# The transmitter of the ESP32-S3 on a simulated playback engine
+add_executable(test_esp32s3_tx test_esp32s3_tx.c ${ESP32S3}/tx.c ${ESP32S3}/tx_loop.c)
+target_include_directories(test_esp32s3_tx PRIVATE ${ESP32S3} ${FW}/espiq_hal/include)
+target_link_libraries(test_esp32s3_tx espiq_dsp m)
+add_test(NAME esp32s3_tx COMMAND test_esp32s3_tx)

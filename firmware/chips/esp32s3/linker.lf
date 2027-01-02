@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# Everything the loops of core 1 run or read lies in internal RAM (§2.3).
+[mapping:espiq_esp32s3]
+archive: libesp32s3.a
+entries:
+    core1 (noflash)
+    rx_loop (noflash)
+    tx_loop (noflash)

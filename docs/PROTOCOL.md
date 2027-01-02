@@ -192,7 +192,7 @@ A host ignores unknown keys and bytes behind the known ones. Text has no termina
 | Key | Name | Scope | Value |
 |---|---|---|---|
 | 0x01 | `INFO_PROTO` | device | `u8 major`, `u8 minor`: 1, 0. A host refuses another `major` |
-| 0x02 | `INFO_CHIP` | device | `u16 chip` (`esp_chip_model_t` of ESP-IDF: 1 ESP32, 13 ESP32-C6, 23 ESP32-C5, 32 ESP32-S31), `u16 revision` (major × 100 + minor); for display |
+| 0x02 | `INFO_CHIP` | device | `u16 chip` (`esp_chip_model_t` of ESP-IDF: 1 ESP32, 9 ESP32-S3, 13 ESP32-C6, 23 ESP32-C5, 32 ESP32-S31), `u16 revision` (major × 100 + minor); for display |
 | 0x03 | `INFO_FW` | device | text: version of the firmware |
 | 0x04 | `INFO_SERIAL` | device | text: unique for every device |
 | 0x05 | `INFO_MAX_PAYLOAD` | device | `u16`: longest payload of `DATA` to the device |
