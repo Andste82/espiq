@@ -38,6 +38,7 @@
 #define REQUESTS_MAX     128     /* more than the link ever has open */
 #define CUT_MS           100     /* a pause inside a frame: its rest was lost (3.3) */
 #define TX_PING_MS       150     /* the device gives up after 500 ms of silence (7.4) */
+#define TX_ROUNDS        7       /* of TX_PING_MS: 1 s, as the fullest line needs 0.9 s */
 
 struct espiq_dev {
     link_t link;
@@ -71,6 +72,8 @@ struct espiq_dev {
     /* TX stream */
     bool tx_armed, tx_open;
     uint32_t tx_fill;
+    uint32_t tx_rounds;          /* without an answer, all of them sent */
+    uint32_t tx_first;           /* most samples before the output begins; 0: the credit */
     uint64_t tx_ahead;           /* samples of reserve to build after an underrun */
     bool tx_late;                /* jump before the next sample */
     uint32_t tx_want;            /* samples of the next frame */
@@ -608,7 +611,8 @@ static uint64_t tx_free(const espiq_dev_t *d)
 {
     const espiq_tx_status_t *s = &d->tx_st;
     uint64_t end = s->credit;
-    if (d->tx_fill && s->state == ESPIQ_STATE_RUNNING && end > s->play + d->tx_fill) end = s->play + d->tx_fill;
+    const uint64_t ahead = s->state == ESPIQ_STATE_PREBUF ? d->tx_first : d->tx_fill;
+    if (ahead && end > s->play + ahead) end = s->play + ahead;
     return d->tx_open && end > s->sent ? end - s->sent : 0;
 }
 
@@ -632,6 +636,9 @@ int espiq_tx_start(espiq_dev_t *d, const espiq_tx_start_t *start, uint16_t *stat
         r = espiq_command(d, ESPIQ_OP_PING, NULL, 0, NULL, 0, NULL, status);
     if (r) return r;
     d->tx_fill = start->fill + start->fill % espiq_format_step(d->tx_st.format);
+    d->tx_first = !start->fill || !start->prebuf ? 0 : start->fill > start->prebuf ? start->fill : start->prebuf;
+    d->tx_first += d->tx_first % espiq_format_step(d->tx_st.format);
+    d->tx_rounds = 0;
     d->tx_ahead = d->tx_resume = 0;
     d->tx_late = false;
     d->tx_last_len = 0;
@@ -652,6 +659,8 @@ static int tx_ping(espiq_dev_t *d)
     if (now_ms() - d->tx_spoke < TX_PING_MS) return ESPIQ_E_OK;
     if (d->tx_st.state == ESPIQ_STATE_PREBUF && d->tx_last_len) {
         d->tx_spoke = now_ms();
+        /* Or the device wants more than tx_first to begin. At a UART the line alone can take some of these rounds. */
+        if (d->tx_st.sent >= d->tx_first && ++d->tx_rounds >= TX_ROUNDS) d->tx_first = 0;
         return send_all(d, d->tx_last, d->tx_last_len);
     }
     espiq_put_u16(pl, ESPIQ_OP_PING);
@@ -708,7 +717,15 @@ static int tx_batch(const espiq_dev_t *d)
 long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout_ms)
 {
     const uint8_t format = d->tx_st.format;
-    const uint32_t frame = espiq_tx_frame_samples(d, format);
+    uint32_t frame = espiq_tx_frame_samples(d, format);
+    /* At a low rate the next report can come only after 100 ms (7.2), and room for less than a frame stays empty until
+     * then: with long frames a short fill would run out. */
+    if (d->tx_fill && frame > d->tx_fill / 8u) {
+        const uint32_t step = espiq_format_step(format), whole = espiq_format_samples(format, 512);
+        frame = d->tx_fill / 8u;
+        frame -= frame % (format != ESPIQ_FMT_CI10 && frame >= whole ? whole : step);
+        if (!frame) frame = step;
+    }
     if (n % espiq_format_step(format)) return ESPIQ_E_ARG;
     const int batch = tx_batch(d);
     const long long end = now_ms() + timeout_ms;
@@ -727,7 +744,7 @@ long espiq_tx_write(espiq_dev_t *d, const void *samples, uint32_t n, int timeout
         for (int i = 0; i < batch && done < n && tx_room(d); i++) {
             uint32_t k = frame;
             if (k > n - done) k = n - done;
-            if (k > tx_free(d)) k = (uint32_t)tx_free(d);
+            if (k > tx_free(d)) k = (uint32_t)tx_free(d);      /* only before the output begins */
             last = m;
             m += espiq_frame_encode(fr + m, sizeof fr - m, ESPIQ_KIND_DATA, ESPIQ_SID_TX,
                                     (uint32_t)d->tx_st.sent & 0xffffffu,

@@ -39,7 +39,7 @@ namespace {
 
 constexpr double QUEUE_SECONDS = 1.0;     /* older samples are dropped if the application does not read */
 constexpr size_t MTU = 1024;
-constexpr size_t TX_MTU = 8192;      /* large writes use USB best; the fastest profile needs them */
+constexpr size_t TX_MTU = 8192;      /* at most: large writes use USB best; the fastest profile needs them */
 constexpr double TX_SECONDS = 0.15;       /* samples on their way to the antenna: delay against safety */
 constexpr double TX_SECONDS_UART = 0.25;  /* the bridge and its driver hold up to 50 ms of them */
 /* The end of a stream comes behind all samples the device still holds: up to 0.9 s at 921600 baud. */
@@ -280,7 +280,11 @@ public:
     }
     size_t getStreamMTU(SoapySDR::Stream *stream) const override
     {
-        return reinterpret_cast<const Side *>(stream) == &side_[SOAPY_SDR_TX] ? TX_MTU : MTU;
+        const Side &d = *reinterpret_cast<const Side *>(stream);
+        if (&d != &side_[SOAPY_SDR_TX]) return MTU;
+        /* Whole frames: a short one behind them takes as much of the device's memory as a long one. */
+        const size_t frame = espiq_tx_frame_samples(dev_, cached([&] { return d.format; }));
+        return frame > TX_MTU ? TX_MTU : TX_MTU - TX_MTU % frame;
     }
 
     SoapySDR::Stream *setupStream(const int dir, const std::string &format, const std::vector<size_t> &channels,
