@@ -22,12 +22,16 @@ use std::time::{Duration, Instant};
 /// Class, subclass and protocol of the interface (2.2). Product ids can
 /// change.
 const INTERFACE: (u8, u8, u8) = (0xFF, 0x45, 0x01);
-/// Bytes of a transfer: the longest frame with its header.
+/// Bytes of a transfer to the device: the longest frame with its header.
 const TRANSFER: usize = 16384;
+/// Bytes of a request to read. The device sends frame after frame without an
+/// end in between, and ends the transfer when it has nothing left: a long
+/// request saves work at high rates and does not wait to be filled at low ones.
+const REQUEST: usize = 65536;
 /// Room for the byte that ends a transfer.
 const END: usize = 1;
 const TX_TRANSFERS: usize = 32;
-const RX_TRANSFERS: usize = 64;
+const RX_TRANSFERS: usize = 16;
 /// The longest time between two requests to read while the caller sends.
 const SELDOM: Duration = Duration::from_millis(20);
 
@@ -165,9 +169,7 @@ impl UsbPort {
             free_out: (0..TX_TRANSFERS)
                 .map(|_| output.allocate(TRANSFER + END))
                 .collect(),
-            free_in: (0..RX_TRANSFERS)
-                .map(|_| input.allocate(TRANSFER))
-                .collect(),
+            free_in: (0..RX_TRANSFERS).map(|_| input.allocate(REQUEST)).collect(),
             output,
             input,
             rest: None,
@@ -195,7 +197,7 @@ impl UsbPort {
                 return;
             };
             b.clear();
-            b.set_requested_len(TRANSFER);
+            b.set_requested_len(REQUEST);
             self.input.submit(b);
         }
     }
@@ -263,6 +265,7 @@ impl Transport for UsbPort {
         let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
         let mut cx = Context::from_waker(&waker);
         let mut p = Progress::default();
+        let mut woken = false;
         loop {
             self.reclaim(&mut cx)?;
             if !out.is_empty()
@@ -279,11 +282,13 @@ impl Transport for UsbPort {
             self.ask(requests(self.receiving, waits, self.heard.elapsed()));
             p.read = self.take(input, &mut cx)?;
             let left = end.saturating_duration_since(Instant::now());
-            if p != Progress::default() || left.is_zero() {
+            if p != Progress::default() || left.is_zero() || woken {
                 return Ok(p);
             }
-            // A transfer that ends from here on unparks this thread.
+            // A transfer that ends from here on unparks this thread, and so
+            // does a caller with a command, which goes out with the next call.
             std::thread::park_timeout(left);
+            woken = true;
         }
     }
 }
