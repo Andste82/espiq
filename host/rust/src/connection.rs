@@ -737,8 +737,9 @@ impl Connection {
         self.on_line(|l| l.rate())
     }
 
-    /// Sets the rate of the host's side and forgets what came at the old
-    /// one; `false` if the port cannot do it.
+    /// Sets the rate of the host's side and forgets what came or waited at
+    /// the old one; `false` if the port cannot do it. A bridge can get stuck
+    /// at a rate it cannot do: that is no fault of the port at the next one.
     fn host_rate(&self, baud: u32) -> Result<bool> {
         self.with_io(|io| {
             let Some(line) = io.transport.line() else {
@@ -748,6 +749,13 @@ impl Connection {
                 Ok(()) => {
                     line.flush();
                     io.receiver.reset();
+                    io.out.clear();
+                    io.out_pos = 0;
+                    io.last_write = Instant::now();
+                    let mut st = self.state();
+                    if matches!(st.failed, Some(Error::Timeout(_))) {
+                        st.failed = None;
+                    }
                     Ok(true)
                 }
                 Err(Error::Unsupported(_)) => Ok(false),

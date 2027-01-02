@@ -46,6 +46,8 @@ struct Fake {
     elsewhere: bool,
     /// The rate of the host's side of a UART.
     baud: Option<u32>,
+    /// Above this rate the bridge takes no bytes, without saying so.
+    stuck_above: u32,
     receiver: Receiver,
     out: VecDeque<u8>,
     profile: Profile,
@@ -85,6 +87,7 @@ impl Fake {
             profiles: profiles.to_vec(),
             elsewhere: false,
             baud: None,
+            stuck_above: u32::MAX,
             receiver: Receiver::new(usize::from(max_payload)),
             out: VecDeque::new(),
             profile: profiles[0],
@@ -377,6 +380,10 @@ impl Transport for Fake {
 
     fn exchange(&mut self, out: &[u8], input: &mut [u8], timeout: Duration) -> Result<Progress> {
         let now = Instant::now();
+        if self.baud.is_some_and(|b| b > self.stuck_above) {
+            std::thread::sleep(timeout);
+            return Ok(Progress::default());
+        }
         let heard = self.baud.is_none_or(|b| b == lock(&self.seen).device_baud);
         if !out.is_empty() && heard {
             self.check_transfer(out);
@@ -415,6 +422,10 @@ impl LineRate for Fake {
             return Err(Error::Unsupported("the bridge".to_owned()));
         }
         self.baud = Some(baud);
+        let mut seen = lock(&self.seen);
+        if baud == 921_600 && seen.device_baud > self.stuck_above {
+            seen.device_baud = baud; // it heard nothing there (2.4)
+        }
         Ok(())
     }
 
@@ -614,6 +625,16 @@ fn a_uart_takes_the_best_rate_of_bridge_and_device_and_goes_back() {
         assert_eq!(seen.device_baud, 921_600);
         assert_eq!(seen.commands.last(), Some(&op::LINK_BAUD));
     }
+}
+
+#[test]
+fn a_rate_at_which_the_bridge_gets_stuck_is_left_again() {
+    let mut fake = Fake::uart(&FAST, 921_600, 6_000_000);
+    fake.stuck_above = 4_000_000;
+    let (mut sdr, _) = open(fake);
+    assert_eq!(sdr.info().line_rate, Some(4_000_000));
+    let mut rx = sdr.start_rx().unwrap();
+    read_pattern(&mut rx, 10_000);
 }
 
 #[test]
