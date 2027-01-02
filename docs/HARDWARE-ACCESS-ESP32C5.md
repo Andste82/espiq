@@ -789,6 +789,10 @@ output runs in a timer interrupt (10.9). [HW]
 - A 32-byte status write costs ≈ 2 300 cycles on average (max ≈ 7 000).
 - Before entering the masked loop: `usb_serial_jtag_wait_tx_done()` and drain the driver's RX buffer. After leaving it:
   drain the hardware RX FIFO (`usb_serial_jtag_ll_rxfifo_data_available`).
+- **`usb_serial_jtag_wait_tx_done()` can return too early** when two writes follow each other: the write takes the "idle"
+  semaphore before it queues its bytes, and the interrupt of the bytes before gives it back in between. [IDF] On the S3
+  the last write then arrived after the whole stream, in 3 of 2000 starts. [HW] So also wait until the driver has
+  switched off `SERIAL_IN_EMPTY` in the interrupt enable register; it does that only when its buffer is empty.
 - **Never touch the FIFOs while the driver ISR is active.** The chip then hangs until a reset over the UART bridge.
 - Masking interrupts while still using the driver loses packets.
 

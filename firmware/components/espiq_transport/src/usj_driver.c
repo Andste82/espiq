@@ -106,6 +106,19 @@ static void ESPIQ_HOT service(void)
     full_packet = !room;
 }
 
+/* Until the host has everything the driver was given, or nobody reads for 100 ms. usb_serial_jtag_wait_tx_done() alone
+ * can return too early: usb_serial_jtag_write_bytes() takes the "idle" semaphore before it queues the bytes, and an
+ * interrupt in between, for the bytes before, gives it back. The start report would then follow after the whole
+ * stream. The driver switches this interrupt off only when its buffer is empty. */
+static void wait_driver_sent(void)
+{
+    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    for (uint32_t ms = 0; ms < 100u; ms++) {
+        if (!(usb_serial_jtag_ll_get_intr_ena_status() & USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY)) return;
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+}
+
 /* A DATA frame the core has left open, and what could not be sent, end here. */
 static void set_frame_size(uint32_t payload)
 {
@@ -121,7 +134,7 @@ static void enter_polled(uint32_t data_payload)
 {
     /* If nobody reads, the wait runs out and the driver keeps its bytes until leave(); a frame may then be cut, which
      * the receiver's resynchronisation covers. */
-    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    wait_driver_sent();
     set_frame_size(data_payload);
     irq_state = espiq_stream_mask();
     polled = true;
@@ -171,7 +184,7 @@ static struct {
 
 static void enter_tx(void)
 {
-    usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+    wait_driver_sent();
     set_frame_size(ESPIQ_FI_BLOCK);
     driver_interrupts = usb_serial_jtag_ll_get_intr_ena_status();
     usb_serial_jtag_ll_disable_intr_mask(driver_interrupts);
