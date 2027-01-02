@@ -56,7 +56,7 @@ static uint32_t irq_state;
 static volatile uint32_t last_rx_cycles;
 static uint32_t overflows;
 
-static inline void fence(void) { __asm__ volatile("fence rw,rw" ::: "memory"); }
+static inline void fence(void) { __sync_synchronize(); }
 
 /* ---------- interrupt, or masked ---------- */
 
@@ -233,8 +233,8 @@ static espiq_err_t open_link(void)
     task = xTaskGetCurrentTaskHandle();
     wait_sent();                                             /* the last text of the console */
     uart_ll_disable_intr_mask(uart, UART_LL_INTR_MASK);
-    PERIPH_RCC_ATOMIC() { uart_ll_set_sclk(uart, (soc_module_clk_t)UART_SCLK_PLL_F80M); }
-    if (esp_clk_tree_src_get_freq_hz((soc_module_clk_t)UART_SCLK_PLL_F80M, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
+    PERIPH_RCC_ATOMIC() { uart_ll_set_sclk(uart, (soc_module_clk_t)UART_SCLK_DEFAULT); }
+    if (esp_clk_tree_src_get_freq_hz((soc_module_clk_t)UART_SCLK_DEFAULT, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
                                      &clock_hz) != ESP_OK) return ESPIQ_ERR_HW;
     uart_ll_set_mode_normal(uart);
     uart_ll_set_data_bit_num(uart, UART_DATA_8_BITS);

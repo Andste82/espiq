@@ -61,7 +61,7 @@ Each document has one job:
 | [`HARDWARE-ACCESS-ESP32.md`](docs/HARDWARE-ACCESS-ESP32.md) | the same for the classic ESP32 |
 | [`HARDWARE-ACCESS-ESP32C6.md`](docs/HARDWARE-ACCESS-ESP32C6.md) | the same for the ESP32-C6 |
 | [`HARDWARE-ACCESS-ESP32S31.md`](docs/HARDWARE-ACCESS-ESP32S31.md) | the same for the ESP32-S31 |
-| [`HARDWARE-ACCESS-ESP32S3.md`](docs/HARDWARE-ACCESS-ESP32S3.md) | the same for the ESP32-S3, not measured yet |
+| [`HARDWARE-ACCESS-ESP32S3.md`](docs/HARDWARE-ACCESS-ESP32S3.md) | the same for the ESP32-S3 |
 
 **None of them is a changelog.** They record no history at all, with or without dates. They describe how things are now.
 What changed, what went wrong on the way and how a test run went belongs in the commit message. If something is

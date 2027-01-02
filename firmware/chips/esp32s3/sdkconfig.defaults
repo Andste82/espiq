@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later (with the linking exception in LICENSE-EXCEPTION.md)
+# ESP32-S3 options; reasons in docs/HARDWARE-ACCESS-ESP32S3.md §2.2.
+CONFIG_IDF_TARGET="esp32s3"
+# logs on UART0 until ESPIQ listens there; the native USB port carries only protocol frames (PROTOCOL.md 2.1)
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_ESP_PHY_ENABLE_CERT_TEST=y
+CONFIG_ESP_PHY_ENABLE_USB=y
+# its timer would use the bus of the radio while the control task tunes
+CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y
+CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=n
+# No PSRAM: modules have it with four data lines, with eight or not at all, and one firmware has to run on all of them.
+CONFIG_SPIRAM=n
+
+# Internal RAM for the samples
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
+CONFIG_ESP_TIMER_IN_IRAM=n
+CONFIG_LOG_IN_IRAM=n
+CONFIG_LOG_TAG_LEVEL_IMPL_NONE=y
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
+CONFIG_GDMA_ISR_HANDLER_IN_IRAM=n
+CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP=n

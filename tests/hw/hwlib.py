@@ -33,6 +33,7 @@ def cli(*args):
 # dB: what folds into the usable band of an RX profile is weaker by this much (HARDWARE-ACCESS-*.md); 30 for all others
 ALIAS = {"ESP32-C5": {21: 38, 42: 38, 63: 38, 83: 38, 125: 38, 167: 38, 20: 10, 40: 24, 80: 24},
          "ESP32-C6": {80: 24, 40: 27},
+         "ESP32-S3": dict.fromkeys((21, 42, 63, 83, 125, 167, 250, 333, 400), 50) | {80: 24},
          "ESP32-S31": {21: 38, 42: 38, 63: 38, 83: 38, 125: 38, 167: 38, 40: 24, 80: 24},
          "ESP32": {16: 32, 40: 27, 80: 34, 21: 50, 42: 50, 63: 50, 83: 50, 125: 47, 167: 43}}
 _caps = None

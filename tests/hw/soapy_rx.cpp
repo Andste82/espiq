@@ -94,7 +94,9 @@ try {
     d->setSampleRate(SOAPY_SDR_RX, 0, rates[0]);
     d->setFrequency(SOAPY_SDR_RX, 0, base);
     d->setGain(SOAPY_SDR_RX, 0, g_low);
-    check(d->getFrequency(SOAPY_SDR_RX, 0) == base && std::fabs(d->getGain(SOAPY_SDR_RX, 0) - g_low) < 0.01,
+    /* the device says what its PLL reaches: on the ESP32-S3 up to 458 Hz lower */
+    check(std::fabs(d->getFrequency(SOAPY_SDR_RX, 0) - base) < 500 &&
+          std::fabs(d->getGain(SOAPY_SDR_RX, 0) - g_low) < 0.01,
           "settings read back");
     check(d->activateStream(s) == 0, "activate");
     judge("first rate", receive(d, s, seconds), rates[0]);
