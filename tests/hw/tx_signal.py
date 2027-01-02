@@ -133,7 +133,7 @@ def one(args, profile):
     path = tone_file(rate, fmt, loop, 7 if not hwlib.caps().uart else 10)
     for _ in range(3):
         p = sender(args, profile, path, args.level, ("-r", "0") if loop else ())
-        time.sleep(1.5 if not hwlib.caps().uart else 3)   # a full buffer of the slowest profile lasts 0.8 s
+        time.sleep(1.5 if not hwlib.caps().uart else 4)   # a full buffer of the slowest profile lasts 0.8 s
         x, peak = receive(lo_rx, 8 * N, hw_rate)
         if p.poll() is None:
             break                                         # else the HackRF took so long that the stream was over
@@ -186,7 +186,7 @@ def level_and_death(args):
     path = tone_file(rate, fmt, False, 8)
     for level in (args.level, args.level - 6, args.level - 12):
         p = sender(args, next(iter(TX.profiles)), path, level)
-        time.sleep(1.2 if not hwlib.caps().uart else 2.5)
+        time.sleep(1.2 if not hwlib.caps().uart else 4)
         lo_rx = args.freq * 1e6 - 300e3
         # the weakest of three: packets of others are short
         levels[level] = min(max(spectrum(receive(lo_rx, 2 * N)[0])[100:N - 100]) for _ in range(3))
