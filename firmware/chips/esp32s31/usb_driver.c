@@ -68,6 +68,7 @@ static bool in_full_packet;               /* the host waits for more until a sho
 static bloc_handle_t sending;             /* the frame that is partly copied */
 static const uint8_t *send_pos;
 static uint32_t send_left;
+static bool send_answer;                  /* it is an RSP */
 
 /* From the host. A slot begins with a cache line for BLOC's handle and the head of the block. The transfer starts at the
  * second line with the header of the frame, whose place the end of the block's head takes afterwards. The longest frame
@@ -208,16 +209,22 @@ static void submit_in(void)
     espiq_irq_restore(state);
 }
 
+static bool take_frame(void)
+{
+    if (!sending && (sending = espiq_fo_next())) {
+        send_pos = bloc_data(sending);
+        send_left = bloc_len(sending);
+        send_answer = send_pos[1] >> 4 == ESPIQ_KIND_RSP;
+    }
+    return sending;
+}
+
 /* Loads the next bytes to be copied into the cache, while the CPU does something else. Without it copying from PSRAM
  * takes three times as long, and a waiting queue would never get shorter at 40 MB/s with the filter running. */
 static void preload(void)
 {
     if (!s31_rx_cfg.ring) return;                    /* core 0 needs the unit */
-    if (!sending && (sending = espiq_fo_next())) {
-        send_pos = bloc_data(sending);
-        send_left = bloc_len(sending);
-    }
-    if (sending) s31_preload(send_pos, send_left < IN_BYTES ? send_left : IN_BYTES);
+    if (take_frame()) s31_preload(send_pos, send_left < IN_BYTES ? send_left : IN_BYTES);
 }
 
 /* Moves waiting frames into the next slot of the ring. A slot that is not full goes out only when no other one is on its
@@ -228,13 +235,8 @@ static void service(void)
     if (!open || changed || in_head - in_tail >= IN_SLOTS) return;
     /* While the next bytes are on their way into the cache, there is better work than to wait for them. */
     if (s31_rx_cfg.ring && in_head - in_tail >= IN_SLOTS / 2u && !s31_preload_done()) return;
-    while (in_fill < IN_BYTES) {
-        if (!sending) {
-            sending = espiq_fo_next();
-            if (!sending) break;
-            send_pos = bloc_data(sending);
-            send_left = bloc_len(sending);
-        }
+    bool answered = false;
+    while (in_fill < IN_BYTES && !answered && take_frame()) {
         const uint32_t room = IN_BYTES - in_fill, n = send_left < room ? send_left : room;
         memcpy(in_mem[in_head % IN_SLOTS] + in_fill, send_pos, n);
         in_fill += n;
@@ -243,9 +245,10 @@ static void service(void)
         if (!send_left) {
             bloc_release(sending);
             sending = NULL;
+            answered = send_answer;
         }
     }
-    if (in_fill < IN_BYTES && (in_head != in_tail || (!in_fill && !in_full_packet))) return;
+    if (in_fill < IN_BYTES && !answered && (in_head != in_tail || (!in_fill && !in_full_packet))) return;
     submit_in();                                     /* with nothing to send: an empty packet */
     preload();
 }
